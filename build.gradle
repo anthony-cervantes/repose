@@ -8,13 +8,13 @@ buildscript {
 
     dependencies {
         classpath 'org.unbroken-dome.gradle-plugins:gradle-testsets-plugin:4.1.0'
-        classpath 'com.netflix.nebula:nebula-dependency-recommender:14.2.3'
+        classpath 'com.netflix.nebula:nebula-dependency-recommender:14.4.1'
         classpath 'org.scoverage:gradle-scoverage:9.1'
         classpath 'com.gradleup.shadow:shadow-gradle-plugin:9.6.1'
         classpath 'com.github.alisiikh:gradle-scalastyle-plugin:3.5.0'
         classpath 'gradle.plugin.com.hierynomus.gradle.plugins:license-gradle-plugin:0.16.1'
         classpath 'com.netflix.nebula:nebula-publishing-plugin:23.2.0'
-        classpath 'org.owasp:dependency-check-gradle:13.0.0'
+        classpath 'org.owasp:dependency-check-gradle:13.1.0'
     }
 }
 
