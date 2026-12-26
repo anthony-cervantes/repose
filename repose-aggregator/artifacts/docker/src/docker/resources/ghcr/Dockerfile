@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
-# Install the patched Temurin runtime from its signed repository. The official
-# 27-jre container tag does not yet include this out-of-cycle patch.
+# Match the signed Temurin repository to the Ubuntu base image.
 ARG TEMURIN_VERSION=27.0.1.1.0+4-0
 RUN apt-get update -qq && apt-get install -qq -y --no-install-recommends ca-certificates wget \
     && wget -q -O /usr/share/keyrings/adoptium.asc https://packages.adoptium.net/artifactory/api/gpg/key/public \
-    && echo 'deb [signed-by=/usr/share/keyrings/adoptium.asc] https://packages.adoptium.net/artifactory/deb noble main' > /etc/apt/sources.list.d/adoptium.list \
+    && . /etc/os-release \
+    && echo "deb [signed-by=/usr/share/keyrings/adoptium.asc] https://packages.adoptium.net/artifactory/deb ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/adoptium.list \
     && apt-get update -qq && apt-get install -qq -y --no-install-recommends "temurin-27-jre=${TEMURIN_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
 
