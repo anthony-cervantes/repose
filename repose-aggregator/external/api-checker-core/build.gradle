@@ -9,6 +9,10 @@ dependencies {
     api "commons-codec:commons-codec"
     api "com.fasterxml.jackson.module:jackson-module-scala_$scalaMajDotMin"
     api "com.github.java-json-tools:json-schema-validator:2.2.14"
+    constraints {
+        // The JSON schema validator requests Joda-Time 2.10.5 when the server is absent.
+        api(libs.joda.time.joda.time)
+    }
     api "io.lemonlabs:scala-uri_$scalaMajDotMin:4.0.3"
     optimizerXslt "net.sf.saxon:Saxon-EE"
     testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
