@@ -129,6 +129,7 @@ xalan-xalan = { module = "xalan:xalan", version = "2.7.3" }
 # The xml-schema-1.1 classifier is required; the default JAR is XSD 1.0 only.
 xerces-xsd11 = { module = "org.exist-db.thirdparty.xerces:xercesImpl", version = "2.12.2" }
 eclipse-wst-xpath2 = { module = "org.exist-db.thirdparty.org.eclipse.wst.xml:xpath2", version = "1.2.0" }
+icu4j = { module = "com.ibm.icu:icu4j", version = "79.1" }
 java-cup = { module = "edu.princeton.cup:java-cup", version = "10k" }
 xml-resolver = { module = "xml-resolver:xml-resolver", version = "1.2" }
 # Test integrations are separate artifacts in ScalaTest 3.2 and Spock 2.

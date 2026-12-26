@@ -52,12 +52,15 @@ class XmlRuntimeProbe {
                 <xs:complexType>
                   <xs:attribute name="start" type="xs:int" use="required"/>
                   <xs:attribute name="end" type="xs:int" use="required"/>
+                  <xs:attribute name="methods" type="xs:string"/>
                   <xs:assert test="@start lt @end"/>
+                  <xs:assert test="empty(@methods) or string-length(string(@methods)) gt 0"/>
                 </xs:complexType>
               </xs:element>
             </xs:schema>
             """));
-        schema.newValidator().validate(xml("<range start='1' end='3'/>"));
+        schema.newValidator().validate(xml("<range start='1' end='3' methods='GET'/>"));
+        reject(schema, "<range start='1' end='3' methods=''/>");
         reject(schema, "<range start='3' end='1'/>");
         reject(schema, "<range start='1' end='1'/>");
 
@@ -142,7 +145,7 @@ def verify(root):
                     with archive.open(member) as origin, target.open("wb") as output:
                         shutil.copyfileobj(origin, output)
                     paths.append(target)
-                    if name.startswith(("xercesImpl-", "xpath2-", "java-cup-")):
+                    if name.startswith(("xercesImpl-", "xpath2-", "icu4j-", "java-cup-")):
                         with target.open("rb") as stream:
                             digest = hashlib.file_digest(stream, "sha256").hexdigest()
                         print(f"{bundle}: {name} SHA-256 {digest}", flush=True)

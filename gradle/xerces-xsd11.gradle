@@ -9,6 +9,8 @@ def runtimeScope = testOnly ? 'testRuntimeOnly' : 'runtimeOnly'
 dependencies {
     add(compileScope, "org.exist-db.thirdparty.xerces:xercesImpl:${rootProject.versionProperties.get('org.exist-db.thirdparty.xerces:xercesImpl')}:xml-schema-1.1")
     add(runtimeScope, "org.exist-db.thirdparty.org.eclipse.wst.xml:xpath2:${rootProject.versionProperties.get('org.exist-db.thirdparty.org.eclipse.wst.xml:xpath2')}")
+    // XPath2 uses ICU for string-length() and other Unicode functions but omits it from its POM.
+    add(runtimeScope, libs.icu4j)
     add(runtimeScope, "edu.princeton.cup:java-cup:${rootProject.versionProperties.get('edu.princeton.cup:java-cup')}")
     add(runtimeScope, "xml-resolver:xml-resolver:${rootProject.versionProperties.get('xml-resolver:xml-resolver')}")
     // Xalan 2.7.3's published POM omits serializer (XALANJ-2649).

@@ -122,7 +122,8 @@ bash scripts/build-container.sh local/repose:dev
 The standard Maven Central `xerces:xercesImpl` JAR does not implement XSD 1.1.
 Use Apache Xerces 2.12.2's XSD 1.1 classifier, published to Maven Central by
 eXist-db (https://central.sonatype.com/artifact/org.exist-db.thirdparty.xerces/xercesImpl/2.12.2),
-with the explicit XPath2 processor, CUP and XML Resolver dependencies.
+with the explicit XPath2 processor, ICU4J, CUP and XML Resolver dependencies.
+XPath2 needs ICU4J for string functions used in filter configuration assertions.
 The shared dependency declaration is `gradle/xerces-xsd11.gradle`.
 Java 27 provides the XML APIs instead of the patched legacy XML APIs JAR.
 The normal Docker build runs schema 1.0/1.1 assertions and parser feature probes

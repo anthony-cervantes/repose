@@ -21,6 +21,7 @@ class StageContainerTest(unittest.TestCase):
         self.write(valve / "build/libs/repose.jar", b"jar")
         self.write(valve / "src/config/filters/container.cfg.xml", b"@docsHome@\n")
         self.write(valve / "src/config/docs/DEPENDENCIES.txt", b"dependencies")
+        self.write(valve / "src/config/docs/ICU-LICENSE.txt", b"Unicode license")
         for name in BUNDLES:
             bundle = self.artifacts / name
             archive = bundle / f"build/distributions/{name}-{self.version}.ear"
@@ -39,6 +40,7 @@ class StageContainerTest(unittest.TestCase):
         context = stage(self.root, self.version)
         rootfs = context / "rootfs"
         self.assertEqual((rootfs / "usr/share/repose/repose.jar").read_bytes(), b"jar")
+        self.assertEqual((rootfs / "usr/share/doc/repose/ICU-LICENSE.txt").read_bytes(), b"Unicode license")
         for name in BUNDLES:
             self.assertTrue((rootfs / f"usr/share/repose/filters/{name}-{self.version}.ear").is_file())
             self.assertTrue((rootfs / f"etc/repose/examples/{name}.cfg.xml").is_file())

@@ -65,5 +65,6 @@ xalan                                               xalan                     2.
 xalan                                               serializer                2.7.3            Apache License Version 2.0  http://xalan.apache.org/old/xalan-j/index.html
 org.exist-db.thirdparty.xerces                      xercesImpl (xml-schema-1.1) 2.12.2           Apache License Version 2.0  https://xerces.apache.org/
 org.exist-db.thirdparty.org.eclipse.wst.xml          xpath2                    1.2.0            Eclipse Public License 1.0 https://www.eclipse.org/legal/epl-v10.html
+com.ibm.icu                                         icu4j                     79.1             Unicode-3.0                 https://github.com/unicode-org/icu/blob/maint/maint-79/LICENSE
 edu.princeton.cup                                  java-cup                  10k              CUP Parser Generator License https://www.cs.princeton.edu/~appel/modern/java/CUP/#LICENSE
 xml-resolver                                        xml-resolver              1.2              Apache License Version 2.0  https://xerces.apache.org/xml-commons/

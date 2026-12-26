@@ -66,6 +66,7 @@ def stage(root: Path, version: str) -> Path:
         configs(valve, config, substitute=True)
         configs(valve, config / "examples", substitute=True)
         notices(valve, "repose")
+        copy(valve / "src/config/docs/ICU-LICENSE.txt", filesystem / "usr/share/doc/repose/ICU-LICENSE.txt")
 
         for name in BUNDLES:
             project = artifacts / name

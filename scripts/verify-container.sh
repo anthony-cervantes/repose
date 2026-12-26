@@ -33,6 +33,7 @@ docker run --rm --entrypoint /bin/sh "$image" -ec '
             test -r "/usr/share/doc/$package/$notice"
         done
     done
+    test -r /usr/share/doc/repose/ICU-LICENSE.txt
     test -r /etc/repose/examples/empty-request-filter.cfg.xml
     test -w /etc/repose
     test -w /var/repose
