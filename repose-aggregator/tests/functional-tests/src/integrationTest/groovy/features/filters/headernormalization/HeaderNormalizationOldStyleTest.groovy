@@ -26,13 +26,8 @@ import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
 import spock.lang.Unroll
 
-/**
- * This will go away with v10.0.0.0.
- */
 @Tag("scaffold.category.Filters")
 class HeaderNormalizationOldStyleTest extends ReposeValveTest {
-
-    static Map params = [:]
 
     def headers = [
         'user1'             : 'usertest1',
@@ -46,7 +41,7 @@ class HeaderNormalizationOldStyleTest extends ReposeValveTest {
     ]
 
     def setupSpec() {
-        params = properties.getDefaultTemplateParams()
+        def params = properties.getDefaultTemplateParams()
         repose.configurationProvider.applyConfigs("common", params)
         repose.configurationProvider.applyConfigs("features/filters/headerNormalization", params)
         repose.configurationProvider.applyConfigs("features/filters/headerNormalization/oldStyle", params)
@@ -55,10 +50,11 @@ class HeaderNormalizationOldStyleTest extends ReposeValveTest {
         deproxy.addEndpoint(properties.targetPort)
     }
 
-    def "Make sure the incompatibility warnings are presented"() {
+    def "legacy rules log guidance for moving targets and request lists"() {
         expect:
-        reposeLogSearch.searchByString("Your Header Normalization configuration will not be compatible with v10.0.0.0.")
-        reposeLogSearch.searchByString("Please refer to the documentation to update your Header Normalization configuration accordingly.")
+        reposeLogSearch.searchByString("Deprecated header normalization rules").any {
+            it.contains("targets directly under header-normalization") && it.contains("lists inside request")
+        }
     }
 
     def "When Filtering Based on URI and Method"() {

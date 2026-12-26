@@ -51,6 +51,11 @@ class HeaderNormalizationTest extends ReposeValveTest {
         deproxy.addEndpoint(port: properties.targetPort, defaultHandler: { new Response(200, null, HEADERS) })
     }
 
+    def "current request and response rules do not log a migration warning"() {
+        expect:
+        reposeLogSearch.searchByString("Deprecated header normalization rules").empty
+    }
+
     def "When Filtering Based on URI and Method"() {
         when:
         MessageChain mc =
