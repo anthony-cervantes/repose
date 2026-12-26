@@ -3,8 +3,8 @@ dependencies {
     api project(":repose-aggregator:commons:commons-utilities")
     api "com.typesafe.scala-logging:scala-logging_$scalaMajDotMin"
 
-    // Script engines are discovered at runtime through JSR 223.
-    runtimeOnly "org.python:jython-standalone"
+    // Only Jython requires engine-specific initialization in the filter.
+    implementation "org.python:jython-standalone"
     runtimeOnly("org.apache.groovy:groovy-all") {
         // Keep the scripting libraries, but omit the IDE, CLI and test tools.
         ['groovy-ant', 'groovy-cli-picocli', 'groovy-console', 'groovy-docgenerator',

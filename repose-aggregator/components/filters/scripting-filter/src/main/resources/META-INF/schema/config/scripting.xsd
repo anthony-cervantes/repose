@@ -52,7 +52,6 @@
             <xs:enumeration value="jython"/>
             <xs:enumeration value="javascript"/>
             <xs:enumeration value="groovy"/>
-            <!--<xs:enumeration value="scala"/>-->
         </xs:restriction>
     </xs:simpleType>
 </xs:schema>
