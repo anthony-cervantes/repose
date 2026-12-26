@@ -92,7 +92,6 @@ org-apache-logging-log4j-log4j-jul = { module = "org.apache.logging.log4j:log4j-
 org-apache-logging-log4j-log4j-slf4j2-impl = { module = "org.apache.logging.log4j:log4j-slf4j2-impl", version.ref = "log4jVersion" }
 org-apache-httpcomponents-httpclient = { module = "org.apache.httpcomponents:httpclient", version.ref = "httpClientVersion" }
 org-apache-httpcomponents-httpcore = { module = "org.apache.httpcomponents:httpcore", version.ref = "httpCoreVersion" }
-org-asciidoctor-asciidoctorj-diagram = { module = "org.asciidoctor:asciidoctorj-diagram", version = "3.2.1" }
 # Deproxy 0.21 requires the classic call-site API retained by Groovy 5.
 org-apache-groovy-groovy-all = { module = "org.apache.groovy:groovy-all", version = "5.1.3" }
 org-eclipse-jetty-jetty-server = { module = "org.eclipse.jetty:jetty-server", version.ref = "jettyVersion" }

@@ -23,23 +23,19 @@ components. These components can be leveraged by service developers to perform
 common API processing tasks. By using *Repose*'s components rather than creating their
 own, service developers can focus on the unique features of their services.
 
-*Repose* is run as a standalone application (either as a Linux service or using the
-JAR directly). *Repose* can be run on the same server or on a different server, and
-it can be run across multiple servers for horizontal scaling. At its core, *Repose* is a
-proxy that allows services to use Enterprise Integration Patterns (EIP).
-
-For more information, check out our link:repose-aggregator/docs/src/asciibinder/recipes/getting-started.adoc[Getting Started with *Repose*] guide.
+*Repose* runs as a reverse proxy between clients and origin services.
+The link:repose-aggregator/docs/src/asciibinder/recipes/quick-start.adoc[Docker Quick Start] walks you through running the published image.
+For configuration, see the link:repose-aggregator/docs/src/asciibinder/recipes/getting-started.adoc[Getting Started] guide.
+To render and check the guides locally, follow the link:repose-aggregator/docs/README.adoc[documentation instructions].
 
 
 == Benefits
 
 * *Scalable*. *Repose* is incredibly scalable because it is designed to be stateless.
-* *Flexible*. *Repose* is run as a link:repose-aggregator/docs/src/asciibinder/recipes/valve-installation.adoc[standalone Linux service (Valve)].
 * *Extensible*. New link:repose-aggregator/docs/src/asciibinder/filters/index.adoc[components]
   are being added all of the time, and you can even build your own
   link:repose-aggregator/docs/src/asciibinder/recipes/custom-filter-for-repose.adoc[custom component].
 * *High performance*. *Repose* can handle link:repose-aggregator/docs/src/asciibinder/recipes/performance-best-practices.adoc[high loads] with high accuracy.
-* *Improving*. *Repose* continues to be under https://github.com/rackerlabs/repose/releases[active development].
 
 
 == *Repose* Components
