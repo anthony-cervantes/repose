@@ -4,9 +4,5 @@ license {
               "**/xml.xsd"])
 }
 
-jacocoTestCoverageVerification {
-    violationRules {
-        // All classes are generated via xjc, and thus do not have coverage.
-        setFailOnViolation(false)
-    }
-}
+// All classes are generated via xjc, and thus do not have coverage.
+jacocoTestCoverageVerification.violationRules.failOnViolation = false

@@ -299,7 +299,6 @@ subprojects {
         toolVersion = "4.0.0"
     }
 
-    //todo: write a good one of these plugins, because this is garbage
     scalastyle {
         config = file("$rootDir/repose-aggregator/src/config/styles/scalastyle_config.xml")
         failOnWarning = true
@@ -315,7 +314,6 @@ subprojects {
         sourceSets = sourceSets.matching {it.name != 'generated'}
     }
 
-    //todo: for some reason jacoco freaks when we do clean and build together
     jacoco {
         toolVersion = "0.8.16"
     }
@@ -324,14 +322,12 @@ subprojects {
         scoverageVersion = '2.5.2'
     }
 
-    jacocoTestReport {
-        afterEvaluate {
-            sourceDirectories.setFrom files([sourceSets.main.java.srcDirs, sourceSets.generated.java.srcDirs])
-            classDirectories.setFrom files([sourceSets.main.java.classesDirectory, sourceSets.generated.java.classesDirectory])
-            classDirectories.setFrom files(classDirectories.files.collect { classDirectory ->
-                fileTree(dir: classDirectory, excludes: ['**/ObjectFactory.class'])
-            })
-        }
+    tasks.withType(JacocoReportBase).configureEach {
+        def javaSources = [sourceSets.main.java, sourceSets.generated.java]
+        sourceDirectories.setFrom(javaSources.collect { it.srcDirs })
+        classDirectories.setFrom(javaSources.collect { source ->
+            source.classesDirectory.asFileTree.matching { exclude '**/ObjectFactory.class' }
+        })
     }
 
     test {
@@ -402,36 +398,19 @@ subprojects {
         }
     }
 
-    if (project.hasProperty("minCoverageRatio")) {
-        def minCoverageRatio = (project.findProperty("minCoverageRatio") ?: "0.75") as double
+    if (project.hasProperty('minCoverageRatio')) {
+        def minimumRatio = (project.findProperty('minCoverageRatio') ?: '0.75') as BigDecimal
+        scoverage.minimumRate = minimumRatio
 
-        // Configure the JaCoCo test coverage verification
-        jacocoTestCoverageVerification {
-            violationRules {
+        // Read each project's instruction coverage baseline after its build script runs.
+        afterEvaluate {
+            def baseline = project.ext.has('jacocoMinimum') ? project.jacocoMinimum : minimumRatio
+            jacocoTestCoverageVerification.violationRules {
                 rule {
-                    limit {
-                        minimum = minCoverageRatio
-                    }
+                    limit { minimum = baseline }
                 }
             }
-            afterEvaluate {
-                sourceDirectories.setFrom files([sourceSets.main.java.srcDirs, sourceSets.generated.java.srcDirs])
-                classDirectories.setFrom files([sourceSets.main.java.classesDirectory, sourceSets.generated.java.classesDirectory])
-                classDirectories.setFrom files(classDirectories.files.collect { classDirectory ->
-                    fileTree(dir: classDirectory, excludes: ['**/ObjectFactory.class'])
-                })
-            }
         }
-
-        // Configure the Scoverage test coverage verification
-        scoverage {
-            minimumRate = minCoverageRatio
-        }
-
-        // Wire in test coverage verification tasks
-        //
-        // Note: To take advantage of Scoverage aggregation, the check dependency on
-        // Scoverage was placed in the repose-aggregator sub-project.
         check.dependsOn jacocoTestCoverageVerification
     }
 

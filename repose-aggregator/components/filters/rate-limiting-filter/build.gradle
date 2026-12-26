@@ -37,15 +37,4 @@ license {
               "**/limits-json.xsl", "**/limits-combine.xsl"])
 }
 
-jacocoTestCoverageVerification {
-    violationRules {
-        rules.forEach { rule ->
-            rule.limits.forEach { limit ->
-                if (limit.counter == 'INSTRUCTION' && limit.value == 'COVEREDRATIO') {
-                    // todo: set to the current coverage -- need more coverage, but we don't want the build to fail for the baseline
-                    limit.minimum = 0.54
-                }
-            }
-        }
-    }
-}
+ext.jacocoMinimum = 0.54

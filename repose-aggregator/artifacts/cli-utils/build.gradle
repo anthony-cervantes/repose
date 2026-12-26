@@ -41,9 +41,5 @@ publishing {
     }
 }
 
-jacocoTestCoverageVerification {
-    violationRules {
-        // todo: coverage is currently around 9% -- it is known, but should not fail the build
-        setFailOnViolation(false)
-    }
-}
+// Coverage for the developer CLI is advisory.
+jacocoTestCoverageVerification.violationRules.failOnViolation = false
