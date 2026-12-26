@@ -47,7 +47,7 @@
     src: mocks/{{ item }}
     dest: /opt/mocks/{{ item | basename }}
     mode: 0640
-  with_items: "{{ mock.backends }}"
+  with_items: "{{ mock.backends + ['origin.js'] }}"
 
 - name: Copy the package.json
   copy: src=mocks/{{ mock.npm_package_file }} dest=/opt/mocks/package.json
