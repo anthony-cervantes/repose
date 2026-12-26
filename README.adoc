@@ -66,7 +66,8 @@ Custom filters use the Jakarta Servlet, Jakarta Inject, and Jakarta REST APIs
 (`jakarta.servlet`, `jakarta.inject`, and `jakarta.ws.rs`).
 The mock service uses Jersey 4 with Servlet 6.1 and Jakarta REST 4 directly.
 
-Java and Scala sources target Java 27; Scala modules use Scala 3.10.
+Java and Scala sources target Java 27. Scala modules use Scala 3.10.
+The Valve supplies the Scala standard library to the bundled filters through their parent class loader.
 Rebuild custom filters with this toolchain and the Jakarta APIs before upgrading.
 The WADL API checker, WADL tools, and HTTP delegation protocol are built from
 source in this repository against Jakarta APIs. The Atom feed service uses

@@ -12,8 +12,11 @@ BUNDLES = ("filter-bundle", "extensions-filter-bundle", "experimental-filter-bun
 
 
 def check_bundle(path: Path) -> None:
-    # The container supplies the server. Only its API belongs in a filter bundle.
-    forbidden = ("lib/jetty-server-", "lib/junit-", "lib/groovy-test-")
+    # The Valve supplies the server and the Scala runtime.
+    forbidden = (
+        "lib/jetty-server-", "lib/scala-library-", "lib/scala3-library_3-",
+        "lib/junit-", "lib/groovy-test-",
+    )
     with ZipFile(path) as archive:
         for member in archive.namelist():
             if member.startswith(forbidden) or re.match(r"lib/repose-core-\d", member):

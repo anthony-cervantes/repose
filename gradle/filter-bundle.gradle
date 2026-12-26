@@ -1,5 +1,11 @@
 apply plugin: 'ear'
 
+// The parent Valve class loader provides the Scala runtime for every bundled filter.
+configurations.earlib {
+    exclude group: 'org.scala-lang', module: 'scala-library'
+    exclude group: 'org.scala-lang', module: 'scala3-library_3'
+}
+
 ear {
     destinationDirectory = project.layout.buildDirectory.dir('distributions')
     archiveFileName = "${project.name}-${project.version}.ear"
