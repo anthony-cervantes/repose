@@ -15,51 +15,31 @@
  */
 package com.rackspace.com.papi.components.checker.util
 
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.databind.JsonNode
-
-import net.sf.saxon.s9api.Processor
-import net.sf.saxon.s9api.XQueryEvaluator
-import net.sf.saxon.s9api.QName
-import net.sf.saxon.s9api.XdmAtomicValue
-
+import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper, ObjectReader, ObjectWriter}
 import net.sf.saxon.om.Sequence
+import net.sf.saxon.s9api.{Processor, QName, XdmAtomicValue}
 
-import XQueryEvaluatorPool._
+import scala.util.Using
 
 object JSONConverter {
-  private val mapper = new ObjectMapper
-  private val processor   = new Processor(false)
-  private val compiler    = {
-    val c = processor.newXQueryCompiler()
-    c
-  }
+  // Readers and writers are immutable and can be shared across requests.
+  private val mapper = new ObjectMapper()
+  private[checker] val reader: ObjectReader = mapper.readerFor(classOf[JsonNode])
+  private[checker] val writer: ObjectWriter = mapper.writer()
+
   private val query = "/xq/load-json.xq"
-  private val executable  = compiler.compile(getClass.getResourceAsStream(query))
+  private lazy val executable = Using.resource(getClass.getResourceAsStream(query)) { source =>
+    new Processor(false).newXQueryCompiler().compile(source)
+  }
 
-
-  /**
-   * Convert a Jackson JsonNode into a Sequence that can be used by Saxon.
-   *
-   */
-  def convert (node : JsonNode) : Sequence = {
-    //
-    // The process of converting a JsonNode needed by Jackson and
-    // tools like the JSONSchema validator to a Sequence needed by
-    // Saxon in complicated.
-    //
-    // There are efforts to make the process simpler, and these should
-    // be released in upcomming verisons of Saxon.  While we wait, the
-    // easy thing to do is to simply have Saxon reparse the JSON
-    // rather than doing an actual conversion.
-    //
-    var evaluator : XQueryEvaluator = null;
+  /** Convert a Jackson tree to a Saxon sequence for XPath and XQuery evaluation. */
+  def convert(node: JsonNode): Sequence = {
+    val evaluator = XQueryEvaluatorPool.borrowEvaluator(query, executable)
     try {
-      evaluator = borrowEvaluator(query, executable)
-      evaluator.setExternalVariable(new QName("__JSON__"), new XdmAtomicValue(mapper.writeValueAsString(node)))
+      evaluator.setExternalVariable(new QName("__JSON__"), new XdmAtomicValue(writer.writeValueAsString(node)))
       evaluator.evaluate().getUnderlyingValue()
     } finally {
-      if (evaluator != null) returnEvaluator(query, evaluator)
+      XQueryEvaluatorPool.returnEvaluator(query, evaluator)
     }
   }
 }

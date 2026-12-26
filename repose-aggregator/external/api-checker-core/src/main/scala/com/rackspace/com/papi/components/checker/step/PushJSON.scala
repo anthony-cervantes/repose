@@ -15,12 +15,9 @@
  */
 package com.rackspace.com.papi.components.checker.step
 
-import com.fasterxml.jackson.databind.ObjectMapper
-
 import com.rackspace.com.papi.components.checker.servlet._
 import com.rackspace.com.papi.components.checker.step.base.{Step, PushRepresentation, RepresentationException}
-import com.rackspace.com.papi.components.checker.util.ImmutableNamespaceContext
-import com.rackspace.com.papi.components.checker.util.ObjectMapperPool.{borrowParser, returnParser}
+import com.rackspace.com.papi.components.checker.util.{ImmutableNamespaceContext, JSONConverter}
 
 class PushJSON(id : String, label : String, name : String, expression : String,
                nc : ImmutableNamespaceContext, version : Int, priority : Long,
@@ -28,21 +25,10 @@ class PushJSON(id : String, label : String, name : String, expression : String,
     PushRepresentation (id, label, name, expression, nc, version, priority, true, "JSON", next) {
 
   override def pushRepresentation(req : CheckerServletRequest, rep : String) : Unit = {
-    var parser : ObjectMapper = null
-    try {
-      parser = borrowParser
-      val jnode = parser.readTree(rep)
-      //
-      //  Doc says that parser will return null on empty JSON. In
-      //  theory, we should never get to this code path on empty JSON,
-      //  but just in case...
-      //
-      if (jnode == null) {
-        throw new RepresentationException(s"Expecting $repCommonName at $expression but got an empty string.")
-      }
-      req.pushRepresentation(jnode)
-    } finally {
-      if (parser != null) returnParser(parser)
+    val node = JSONConverter.reader.readTree(rep)
+    if (node == null) {
+      throw new RepresentationException(s"Expecting $repCommonName at $expression but got an empty string.")
     }
+    req.pushRepresentation(node)
   }
 }

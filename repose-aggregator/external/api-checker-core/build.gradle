@@ -16,6 +16,7 @@ dependencies {
     testImplementation "junit:junit"
     testImplementation "org.mockito:mockito-core"
     testImplementation "org.springframework:spring-test"
+    testRuntimeOnly "org.slf4j:jcl-over-slf4j"
 }
 
 ['removeDups': '', 'headerJoin': '.header', 'commonJoin': '.common', 'joinSetup': '.setup'].each { name, suffix ->

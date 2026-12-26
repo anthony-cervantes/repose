@@ -33,8 +33,7 @@ import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import io.lemonlabs.uri.encoding.PercentEncoder
 import com.rackspace.com.papi.components.checker.servlet.RequestAttributes._
 import com.rackspace.com.papi.components.checker.util.IdentityTransformPool._
-import com.rackspace.com.papi.components.checker.util.{DateUtils, HeaderMap, ObjectMapperPool}
-import com.rackspace.com.papi.components.checker.util.JSONConverter
+import com.rackspace.com.papi.components.checker.util.{DateUtils, HeaderMap, JSONConverter}
 import com.typesafe.scalalogging.LazyLogging
 import org.w3c.dom.Document
 import net.sf.saxon.om.Sequence
@@ -332,15 +331,10 @@ class CheckerServletRequest(val request : HttpServletRequest) extends HttpServle
         returnTransformer(transformer)
       }
     } else if (parsedJSON != null) {
-      var om : ObjectMapper = null
       try {
-        om = ObjectMapperPool.borrowParser
-        new ByteArrayServletInputStream(om.writeValueAsBytes(parsedJSON))
+        new ByteArrayServletInputStream(JSONConverter.writer.writeValueAsBytes(parsedJSON))
       } finally {
         clearParsedRepresentation
-        if (om != null) {
-          ObjectMapperPool.returnParser(om)
-        }
       }
     } else {
       super.getInputStream

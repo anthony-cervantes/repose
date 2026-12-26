@@ -24,13 +24,13 @@ import javax.xml.transform.stream.StreamSource
 import javax.xml.validation.{Schema, SchemaFactory}
 import javax.xml.xpath.XPathExpression
 
-import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
+import com.fasterxml.jackson.databind.JsonNode
 import com.github.fge.jsonschema.main.JsonSchemaFactory
 import com.github.fge.jsonschema.core.report.{ListReportProvider, LogLevel}
 import com.rackspace.com.papi.components.checker.Config
 import com.rackspace.com.papi.components.checker.step.base.{ConnectedStep, Step}
 import com.rackspace.com.papi.components.checker.step.startend._
-import com.rackspace.com.papi.components.checker.util.{ImmutableNamespaceContext, ObjectMapperPool, XPathExpressionPool}
+import com.rackspace.com.papi.components.checker.util.{ImmutableNamespaceContext, JSONConverter, XPathExpressionPool}
 import net.sf.saxon.TransformerFactoryImpl
 import org.w3c.dom.Document
 import org.xml.sax.{Attributes, ContentHandler, InputSource, Locator, SAXParseException}
@@ -83,7 +83,7 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
   //
   // JSON Schema buffer
   //
-  private[this] var jsonBuffer : StringBuilder = new StringBuilder()
+  private val jsonBuffer = new StringBuilder()
   //
   // Should we be processing the JSON buffer
   //
@@ -360,13 +360,7 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
       }
       case "SCHEMA_JSON" => {
         if (href != null) {
-          var om : ObjectMapper = null
-          try {
-            om = ObjectMapperPool.borrowParser
-            jsonGrammar = om.readValue(new URL(href), classOf[JsonNode])
-          } finally {
-            if (om != null) ObjectMapperPool.returnParser(om)
-          }
+          jsonGrammar = JSONConverter.reader.readValue[JsonNode](new URL(href))
         } else {
           processJSONBuffer = true
         }
@@ -374,20 +368,11 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
     }
   }
 
-  //
-  //  Grammar section ends
-  //
-  private[this] def endGrammar : Unit = {
+  private def endGrammar: Unit = {
     if (processJSONBuffer) {
-      var om : ObjectMapper = null
-      try {
-        om = ObjectMapperPool.borrowParser
-        jsonGrammar = om.readValue(jsonBuffer.toString, classOf[JsonNode])
-        jsonBuffer.setLength(0)
-        processJSONBuffer = false
-      } finally {
-        if (om != null) ObjectMapperPool.returnParser(om)
-      }
+      jsonGrammar = JSONConverter.reader.readValue[JsonNode](jsonBuffer.toString)
+      jsonBuffer.setLength(0)
+      processJSONBuffer = false
     }
   }
 
