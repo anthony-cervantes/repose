@@ -66,8 +66,6 @@ class JettyConfigTest extends ReposeValveTest {
 
         where:
         methodOrig << ["oPtIoNs", "gEt", "HEad", "PoSt", "Put", "delETE", "tRaCe"]
-        // TODO: Legacy RFC7230 support will be disabled in v10.0.0.0. (REP-7598)
-        // TODO: All methods should then arrive at the origin in the original format.
         methodExpected << ["OPTIONS", "GET", "HEAD", "POST", "PUT", "DELETE", "TRACE"]
     }
 

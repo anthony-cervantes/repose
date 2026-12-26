@@ -325,12 +325,10 @@ class ReposeJettyServerTest extends FunSpec with Matchers with MockitoSugar {
       null,
       null
     )
-    println(s"app context active: ${server.appContext.isActive}")
 
     server.start()
     server.shutdown()
 
-    println(s"app context active: ${server.appContext.isActive}")
 
     //TODO: handle this!
     intercept[Exception] {
