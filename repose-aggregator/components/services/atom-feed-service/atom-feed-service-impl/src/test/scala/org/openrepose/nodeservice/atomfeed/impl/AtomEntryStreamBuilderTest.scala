@@ -31,8 +31,8 @@ import org.apache.abdera.model.Feed
 import org.apache.http.client.HttpClient
 import org.apache.http.impl.client.HttpClients
 import org.junit.runner.RunWith
-import org.mockito.ArgumentMatchers._
-import org.mockito.Mockito._
+import org.mockito.ArgumentMatchers.any
+import org.mockito.Mockito.{reset, times, verify, when}
 import org.mockito.{AdditionalAnswers, ArgumentCaptor}
 import org.openrepose.commons.utils.http.CommonHttpHeader
 import org.openrepose.nodeservice.atomfeed.impl.auth.AuthenticationRequestContextImpl

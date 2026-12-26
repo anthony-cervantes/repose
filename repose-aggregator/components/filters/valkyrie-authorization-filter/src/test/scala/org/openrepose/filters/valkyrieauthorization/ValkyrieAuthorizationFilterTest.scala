@@ -38,7 +38,6 @@ import org.apache.http.protocol.HttpContext
 import org.apache.http.{Header, HttpEntity, HttpVersion}
 import org.hamcrest.{Matchers => HC}
 import org.junit.runner.RunWith
-import org.mockito.AdditionalMatchers._
 import org.mockito.ArgumentMatchers._
 import org.mockito.hamcrest.MockitoHamcrest.argThat
 import org.mockito.invocation.InvocationOnMock
@@ -87,14 +86,14 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     Mockito.reset(httpClient)
     Mockito.reset(httpClientService)
 
-    Mockito.when(httpClientService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(httpClient)
+    Mockito.when(httpClientService.getClient(nullable(classOf[String]))).thenReturn(httpClient)
   }
 
   describe("when the configuration is updated") {
     it("should obtain a client to use") {
       val firstHttpClient = mock[HttpClientServiceClient]
       val secondHttpClient = mock[HttpClientServiceClient]
-      Mockito.when(httpClientService.getClient(or(anyString(), isNull.asInstanceOf[String])))
+      Mockito.when(httpClientService.getClient(nullable(classOf[String])))
         .thenReturn(firstHttpClient)
         .thenReturn(secondHttpClient)
 
@@ -104,7 +103,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       filter.doConfigurationUpdated(configuration)
       filter.doConfigurationUpdated(configuration)
 
-      Mockito.verify(httpClientService, Mockito.times(2)).getClient(or(anyString(), isNull.asInstanceOf[String]))
+      Mockito.verify(httpClientService, Mockito.times(2)).getClient(nullable(classOf[String]))
     }
   }
 
@@ -746,7 +745,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     val filterChain = mock[FilterChain]
     var mockServletRequest = new MockHttpServletRequest
     var mockServletResponse = new MockHttpServletResponse
-    Mockito.when(httpClientService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(httpClient)
+    Mockito.when(httpClientService.getClient(nullable(classOf[String]))).thenReturn(httpClient)
     val filter = new ValkyrieAuthorizationFilter(mock[ConfigurationService], httpClientService, mockDatastoreService)
     filter.configurationUpdated(config)
 

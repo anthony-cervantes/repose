@@ -30,10 +30,9 @@ import org.apache.http.client.methods.{CloseableHttpResponse, HttpPost, HttpUriR
 import org.apache.http.message.BasicHttpResponse
 import org.apache.http.protocol.HttpContext
 import org.junit.runner.RunWith
-import org.mockito.AdditionalMatchers._
 import org.mockito.ArgumentCaptor
-import org.mockito.ArgumentMatchers._
-import org.mockito.Mockito._
+import org.mockito.ArgumentMatchers.{any, nullable}
+import org.mockito.Mockito.{times, verify, when}
 import org.openrepose.commons.utils.http.CommonHttpHeader
 import org.openrepose.core.services.httpclient.{HttpClientService, HttpClientServiceClient}
 import org.openrepose.docs.repose.atom_feed_service.v1.{AtomFeedConfigType, OpenStackIdentityV2AuthenticationType}
@@ -63,7 +62,7 @@ class OpenStackIdentityV2AuthenticatedRequestFactoryTest
 
   describe("authenticateRequest") {
     def finishSetup(): Unit = {
-      when(mockHttpClientService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(mockHttpClient)
+      when(mockHttpClientService.getClient(nullable(classOf[String]))).thenReturn(mockHttpClient)
 
       val afct = new AtomFeedConfigType
       val osiat = new OpenStackIdentityV2AuthenticationType
@@ -158,7 +157,7 @@ class OpenStackIdentityV2AuthenticatedRequestFactoryTest
 
         when(mockHttpClient.execute(any[HttpUriRequest], any[HttpContext]))
           .thenReturn(response)
-        when(mockHttpClientService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(mockHttpClient)
+        when(mockHttpClientService.getClient(nullable(classOf[String]))).thenReturn(mockHttpClient)
       }
       finishSetup()
       resetHttpClient

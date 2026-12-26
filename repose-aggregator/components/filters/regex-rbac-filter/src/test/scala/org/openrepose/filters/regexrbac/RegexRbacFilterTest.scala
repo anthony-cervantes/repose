@@ -31,7 +31,7 @@ import org.apache.logging.log4j.core.LoggerContext
 import org.apache.logging.log4j.core.test.appender.ListAppender
 import org.hamcrest.Matchers.{endsWith, hasProperty}
 import org.junit.runner.RunWith
-import org.mockito.ArgumentMatchers.{any, anyString, argThat, same, eq => eql}
+import org.mockito.ArgumentMatchers.{any, anyString, same, eq => eql}
 import org.mockito.Mockito
 import org.mockito.Mockito.{when => whenMock, _}
 import org.openrepose.commons.config.manager.UpdateFailedException

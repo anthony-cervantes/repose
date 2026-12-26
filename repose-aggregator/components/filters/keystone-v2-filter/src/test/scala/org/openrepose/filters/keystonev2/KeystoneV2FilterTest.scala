@@ -39,10 +39,9 @@ import org.hamcrest.Matchers.{both, greaterThanOrEqualTo, lessThanOrEqualTo}
 import org.hamcrest.{Matchers => HC}
 import org.joda.time.DateTime
 import org.junit.runner.RunWith
-import org.mockito.AdditionalMatchers._
 import org.mockito.ArgumentCaptor
-import org.mockito.ArgumentMatchers.{eq => mockitoEq, _}
-import org.mockito.Mockito._
+import org.mockito.ArgumentMatchers.{any, anyString, eq => mockitoEq, isA, nullable}
+import org.mockito.Mockito.{doAnswer, never, only, reset, times, verify, when}
 import org.mockito.hamcrest.MockitoHamcrest.{argThat, intThat}
 import org.mockito.invocation.InvocationOnMock
 import org.mockito.stubbing.Answer
@@ -82,7 +81,7 @@ with HttpDelegationManager {
   private final val dateTime = DateTime.now().plusHours(1)
   private val mockHttpClient = mock[HttpClientServiceClient]
   private val mockHttpClientService = mock[HttpClientService]
-  when(mockHttpClientService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(mockHttpClient)
+  when(mockHttpClientService.getClient(nullable(classOf[String]))).thenReturn(mockHttpClient)
   private val mockDatastore = mock[Datastore]
   private val mockDatastoreService = mock[DatastoreService]
   private val mockConfigurationService = mock[ConfigurationService]
@@ -150,7 +149,7 @@ with HttpDelegationManager {
 
       val mockHttpClient = mock[HttpClientServiceClient]
       val mockHttpService = mock[HttpClientService]
-      when(mockHttpService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(mockHttpClient)
+      when(mockHttpService.getClient(nullable(classOf[String]))).thenReturn(mockHttpClient)
       val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
       filter.configurationUpdated(configuration)
 

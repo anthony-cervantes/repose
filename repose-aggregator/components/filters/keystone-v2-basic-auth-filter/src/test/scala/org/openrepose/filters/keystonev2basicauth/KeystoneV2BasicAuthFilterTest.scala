@@ -28,9 +28,8 @@ import org.apache.logging.log4j.LogManager
 import org.apache.logging.log4j.core.LoggerContext
 import org.apache.logging.log4j.core.test.appender.ListAppender
 import org.junit.runner.RunWith
-import org.mockito.AdditionalMatchers._
-import org.mockito.ArgumentMatchers._
-import org.mockito.Mockito._
+import org.mockito.ArgumentMatchers.{anyString, nullable}
+import org.mockito.Mockito.{times, verify, when}
 import org.openrepose.commons.utils.servlet.filter.FilterAction
 import org.openrepose.commons.utils.servlet.http.HttpServletRequestWrapper
 import org.openrepose.core.services.config.ConfigurationService
@@ -69,9 +68,9 @@ class KeystoneV2BasicAuthFilterTest extends FunSpec with BeforeAndAfterEach with
     config = new KeystoneV2BasicAuthConfig
     filter = new KeystoneV2BasicAuthFilter(mockConfigService, mockHttpClientService, mockDatastoreService)
 
-    when(mockDatastore.get(anyString)).thenReturn(null, Nil: _*)
+    when(mockDatastore.get(anyString())).thenReturn(null, Nil: _*)
     when(mockDatastoreService.getDefaultDatastore).thenReturn(mockDatastore)
-    when(mockHttpClientService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(mockHttpClient)
+    when(mockHttpClientService.getClient(nullable(classOf[String]))).thenReturn(mockHttpClient)
   }
 
   describe("the init method") {
@@ -101,7 +100,7 @@ class KeystoneV2BasicAuthFilterTest extends FunSpec with BeforeAndAfterEach with
       // given: two different clients will be returned on subsequent calls to the factory to create new instances
       val firstHttpClient = mock[HttpClientServiceClient]
       val secondHttpClient = mock[HttpClientServiceClient]
-      when(mockHttpClientService.getClient(or(anyString(), isNull.asInstanceOf[String])))
+      when(mockHttpClientService.getClient(nullable(classOf[String])))
         .thenReturn(firstHttpClient)
         .thenReturn(secondHttpClient)
 
@@ -110,7 +109,7 @@ class KeystoneV2BasicAuthFilterTest extends FunSpec with BeforeAndAfterEach with
       filter.configurationUpdated(config)
 
       // then: the service is used twice
-      verify(mockHttpClientService, times(2)).getClient(or(anyString(), isNull.asInstanceOf[String]))
+      verify(mockHttpClientService, times(2)).getClient(nullable(classOf[String]))
     }
   }
 

@@ -25,10 +25,9 @@ import org.scalatest.matchers.should.Matchers
 import java.util.concurrent.TimeUnit
 
 import org.junit.runner.RunWith
-import org.mockito.AdditionalMatchers._
-import org.mockito.ArgumentMatchers.{any => mockitoAny, eq => mockitoEq, _}
 import org.mockito.Mockito
-import org.mockito.Mockito._
+import org.mockito.ArgumentMatchers.{any => mockitoAny, anyString, eq => mockitoEq, nullable}
+import org.mockito.Mockito.{never, reset, times, verify, when}
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.services.datastore.types.PatchableSet
 import org.openrepose.core.services.datastore.{Datastore, DatastoreService}
@@ -51,7 +50,7 @@ with BeforeAndAfterEach {
   private val mockConfigurationService = mock[ConfigurationService]
   private val mockHttpClient = mock[HttpClientServiceClient]
   private val mockHttpClientService = mock[HttpClientService]
-  when(mockHttpClientService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(mockHttpClient)
+  when(mockHttpClientService.getClient(nullable(classOf[String]))).thenReturn(mockHttpClient)
   private val mockDatastoreService = mock[DatastoreService]
   private val mockDatastore = mock[Datastore]
   Mockito.when(mockDatastoreService.getDefaultDatastore).thenReturn(mockDatastore)

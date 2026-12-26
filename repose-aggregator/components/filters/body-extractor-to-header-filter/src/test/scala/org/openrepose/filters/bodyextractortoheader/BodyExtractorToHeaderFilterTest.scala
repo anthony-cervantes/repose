@@ -28,8 +28,8 @@ import jakarta.servlet.http.{HttpServletRequest, HttpServletResponse}
 
 import org.junit.Assert.{assertFalse, assertTrue}
 import org.junit.runner.RunWith
-import org.mockito.ArgumentMatchers._
-import org.mockito.Mockito._
+import org.mockito.ArgumentMatchers.{any, anyString}
+import org.mockito.Mockito.{reset, verify}
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.filters.bodyextractortoheader.config.{BodyExtractorToHeaderConfig, Extractor}
 import org.scalatestplus.junit.JUnitRunner

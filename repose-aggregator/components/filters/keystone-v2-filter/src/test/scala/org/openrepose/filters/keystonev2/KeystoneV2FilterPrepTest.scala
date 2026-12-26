@@ -27,7 +27,6 @@ import org.apache.logging.log4j.LogManager
 import org.apache.logging.log4j.core.LoggerContext
 import org.apache.logging.log4j.core.test.appender.ListAppender
 import org.junit.runner.RunWith
-import org.mockito.AdditionalMatchers._
 import org.mockito.ArgumentMatchers._
 import org.mockito.{ArgumentCaptor, Mockito, ArgumentMatchers => MockitoMatcher}
 import org.openrepose.core.services.config.ConfigurationService
@@ -66,7 +65,7 @@ class KeystoneV2FilterPrepTest extends FunSpec with Matchers with MockitoSugar w
       val mockHttpClient = mock[HttpClientServiceClient]
       val mockHttpClientService = mock[HttpClientService]
       val mockConfigurationService = mock[ConfigurationService]
-      Mockito.when(mockHttpClientService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(mockHttpClient)
+      Mockito.when(mockHttpClientService.getClient(nullable(classOf[String]))).thenReturn(mockHttpClient)
       val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
 
       val config = new MockFilterConfig("KeystoneV2Filter")
@@ -93,7 +92,7 @@ class KeystoneV2FilterPrepTest extends FunSpec with Matchers with MockitoSugar w
       val mockHttpClient = mock[HttpClientServiceClient]
       val mockHttpClientService = mock[HttpClientService]
       val mockConfigurationService = mock[ConfigurationService]
-      Mockito.when(mockHttpClientService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(mockHttpClient)
+      Mockito.when(mockHttpClientService.getClient(nullable(classOf[String]))).thenReturn(mockHttpClient)
       val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
 
       val config = new MockFilterConfig("KeystoneV2Filter")
