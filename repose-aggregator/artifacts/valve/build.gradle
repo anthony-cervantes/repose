@@ -29,9 +29,9 @@ dependencies {
 }
 
 processResources {
-    inputs.property('reposeVersion', version.toString())
-    inputs.property('jettyVersion', versionProperties.get('jettyVersion'))
-    expand(reposeVersion: version, jettyVersion: versionProperties.get('jettyVersion'))
+    def tokens = [reposeVersion: version.toString(), jettyVersion: libs.versions.jettyVersion.get()]
+    inputs.properties(tokens)
+    expand(tokens)
 }
 
 jar {

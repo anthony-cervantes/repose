@@ -85,41 +85,28 @@ sourceSets.test.java.srcDirs = []
 
 compileTestGroovy.dependsOn compileTestScala
 
-task copyEars() {
-    description "Copies over ears needed for tests"
-    dependsOn(":repose-aggregator:tests:test-bundles:core-test-filter-bundle:ear",
-              ":repose-aggregator:tests:test-bundles:busted-application-name-ear:ear",
-              ":repose-aggregator:tests:test-bundles:busted-web-fragment-ear:ear",
-              ":repose-aggregator:tests:test-bundles:second-filter-bundle:ear")
-    ext.outputDir = "$buildDir/earFiles/"
-    inputs.files(configurations.testEar)
-    outputs.dir outputDir
-
-    doLast {
-        file(outputDir).mkdirs()
-        copy {
-            from configurations.testEar.files
-            into outputDir
-        }
-    }
+def earDirectory = layout.buildDirectory.dir('earFiles')
+def copyEars = tasks.register('copyEars', Sync) {
+    from configurations.testEar
+    include '*.ear'
+    into earDirectory
 }
 
-test.dependsOn copyEars
-
 test {
+    dependsOn copyEars
     systemProperty 'repose.expectedVersion', version.toString()
 }
 
 processResources {
-    inputs.property('reposeVersion', version.toString())
-    inputs.property('reposeVersionName', reposeCodename)
-    expand(reposeVersion: version, reposeVersionName: reposeCodename)
+    def tokens = [reposeVersion: version.toString(), reposeVersionName: 'Falco']
+    inputs.properties(tokens)
+    expand(tokens)
 }
 
 processTestResources {
-    inputs.property('earDirectory', copyEars.outputDir.toString())
-    inputs.property('earVersion', version.toString())
-    expand(earDirectory: copyEars.outputDir, earVersion: version)
+    def tokens = [earDirectory: earDirectory.get().asFile.path, earVersion: version.toString()]
+    inputs.properties(tokens)
+    expand(tokens)
 }
 
 license {
