@@ -6,8 +6,18 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 BUNDLES = ("filter-bundle", "extensions-filter-bundle", "experimental-filter-bundle")
+
+
+def check_bundle(path: Path) -> None:
+    # The container supplies the server. Only its API belongs in a filter bundle.
+    forbidden = ("lib/jetty-server-", "lib/junit-", "lib/groovy-test-")
+    with ZipFile(path) as archive:
+        for member in archive.namelist():
+            if member.startswith(forbidden) or re.match(r"lib/repose-core-\d", member):
+                raise ValueError(f"Unexpected server or test dependency in {path.name}: {member}")
 
 
 def stage(root: Path, version: str) -> Path:
@@ -60,8 +70,9 @@ def stage(root: Path, version: str) -> Path:
 
         for name in BUNDLES:
             project = artifacts / name
-            archive = f"{name}-{version}.ear"
-            copy(project / "build/distributions" / archive, application / "filters" / archive)
+            archive = application / "filters" / f"{name}-{version}.ear"
+            copy(project / "build/distributions" / archive.name, archive)
+            check_bundle(archive)
             configs(project, config / "examples")
             notices(project, f"repose-{name}")
 
@@ -77,5 +88,5 @@ if __name__ == "__main__":
         sys.exit("Usage: stage_container.py VERSION")
     try:
         print(f"Staged Docker context: {stage(Path(__file__).resolve().parents[1], sys.argv[1])}")
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, BadZipFile) as error:
         sys.exit(str(error))

@@ -3,9 +3,17 @@ dependencies {
     api project(":repose-aggregator:commons:commons-utilities")
     api "org.scala-lang:scala-library"
     api "com.typesafe.scala-logging:scala-logging_$scalaMajDotMin"
-    api "org.python:jython-standalone"
-    api "org.apache.groovy:groovy-all"
-    api "org.luaj:luaj-jse"
+
+    // Script engines are discovered at runtime through JSR 223.
+    runtimeOnly "org.python:jython-standalone"
+    runtimeOnly("org.apache.groovy:groovy-all") {
+        // Keep the scripting libraries, but omit the IDE, CLI and test tools.
+        ['groovy-ant', 'groovy-cli-picocli', 'groovy-console', 'groovy-docgenerator',
+         'groovy-groovydoc', 'groovy-groovysh', 'groovy-swing', 'groovy-test', 'groovy-test-junit5'].each {
+            exclude group: 'org.apache.groovy', module: it
+        }
+    }
+    runtimeOnly "org.luaj:luaj-jse"
     runtimeOnly "org.openjdk.nashorn:nashorn-core"
 
     compileOnly "jakarta.servlet:jakarta.servlet-api"
