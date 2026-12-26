@@ -99,6 +99,7 @@ class ReposeValveLauncher extends ReposeLauncher {
         }
 
         if (killOthersBeforeStarting) {
+            stop(5000, false)
             CHILDREN.each { child -> stopProcess(child, 5000, false) }
         }
 

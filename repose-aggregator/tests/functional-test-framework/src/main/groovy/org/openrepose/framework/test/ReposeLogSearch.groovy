@@ -19,111 +19,50 @@
  */
 package org.openrepose.framework.test
 
-import org.slf4j.LoggerFactory
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.regex.Pattern
 
-import java.util.concurrent.*
-
-/**
- * Responsible for searching log file for an instance of Repose
- */
 class ReposeLogSearch {
-
-    private final LOG = LoggerFactory.getLogger(this.getClass())
-
-    String logFileLocation;
+    final String logFileLocation
 
     ReposeLogSearch(String logFileLocation) {
         this.logFileLocation = logFileLocation
     }
 
-    /**
-     * Search the repose log file using the properties log locations specified
-     * @param searchString is used to search log file for matches
-     */
-    public List<String> searchByString(String searchString) {
-        File logFile = new File(logFileLocation);
+    List<String> searchByString(String searchString) {
+        findLines(Pattern.compile(searchString))
+    }
 
-        def foundMatches = []
-        logFile.eachLine { ln ->
-            if (ln =~ searchString) {
-                foundMatches << "${ln}"
+    private List<String> findLines(Pattern pattern) {
+        def matches = []
+        new File(logFileLocation).eachLine { line ->
+            if (pattern.matcher(line).find()) matches << line
+        }
+        matches
+    }
+
+    List<String> awaitByString(String searchString, int atLeast = 1, long duration = 3,
+                               TimeUnit timeUnit = TimeUnit.SECONDS) throws TimeoutException {
+        def pattern = Pattern.compile(searchString)
+        long deadline = System.nanoTime() + timeUnit.toNanos(duration)
+        while (true) {
+            try {
+                def matches = findLines(pattern)
+                if (matches.size() >= atLeast) return matches
+            } catch (FileNotFoundException ignored) {
+                // The server may still be starting or rotating the log.
             }
-        }
-
-        return foundMatches;
-    }
-
-    /**
-     * A mechanism to provide a blocking awaitable for log lines. It will wait for at least the specified number of
-     * log lines, and it will wait for the specified period of time. If unable to get that, it'll throw an
-     * TimeoutException or an ExecutionException if the work threw some other exception
-     * @param searchString
-     * @param atLeast
-     * @param duration
-     * @param timeUnit
-     * @return
-     */
-    public List<String> awaitByString(String searchString, int atLeast = 1, long duration = 3, TimeUnit timeUnit = TimeUnit.SECONDS) throws TimeoutException, ExecutionException {
-
-        def ec = Executors.newFixedThreadPool(1)
-        def logSearchFuture = ec.submit(new Callable<List<String>>() {
-            @Override
-            List<String> call() throws Exception {
-                boolean stopSearching = false
-                def foundMatches = []
-                while (!stopSearching) {
-                    try {
-                        foundMatches = searchByString(searchString)
-                        if (foundMatches.size() >= atLeast) {
-                            stopSearching = true
-                            return foundMatches
-                        }
-                    } catch (InterruptedException e) {
-                        LOG.trace("Interrupted, so being terminated")
-                        stopSearching = true
-                    } catch (Exception e) {
-                        LOG.trace("Exception caught when searching for log lines", e)
-                    } finally {
-                        Thread.sleep(100)
-                    }
-                }
-                return foundMatches;
+            long remaining = deadline - System.nanoTime()
+            if (remaining <= 0) {
+                throw new TimeoutException("Expected $atLeast lines matching $pattern in $logFileLocation")
             }
-        })
-
-        try {
-            def result = logSearchFuture.get(duration, timeUnit)
-
-            return result
-        } catch (Exception e) {
-            logSearchFuture.cancel(true)
-            throw e
+            TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(100)))
         }
     }
 
-    public List<String> printLog() {
-        File logFile = new File(logFileLocation);
-        logFile.eachLine {
-            println it
-        }
-    }
-
-    public String logToString() {
-        File logFile = new File(logFileLocation);
-        String log = new String()
-        logFile.eachLine {
-            log += it.trim()
-        }
-        return log
-    }
-
-    public def cleanLog() {
-        println("============================== Cleaning log file ==============================")
-        def logFile = new File(logFileLocation)
-        if (logFile.exists() && logFile.canWrite()) {
-            new FileOutputStream(logFile).getChannel().truncate(0).close()
-            System.out.println("Truncated ${logFile}")
-        }
-        println("================================== COMPLETED ==================================")
+    void cleanLog() {
+        def file = new File(logFileLocation)
+        if (file.isFile() && file.canWrite()) file.text = ''
     }
 }
