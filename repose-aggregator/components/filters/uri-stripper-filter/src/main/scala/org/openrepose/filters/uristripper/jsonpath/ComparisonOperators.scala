@@ -16,7 +16,7 @@
 
 package org.openrepose.filters.uristripper.jsonpath
 
-import com.fasterxml.jackson.core.JsonParser.NumberType
+import com.fasterxml.jackson.core.JsonParser.NumberType._
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.JsonNodeType._
 
@@ -33,75 +33,21 @@ sealed trait ComparisonWithOrderingOperator extends ComparisonOperator {
     lhs.getNodeType match {
       case STRING  => rhs.getNodeType == STRING && compare(lhs.textValue, rhs.textValue)
       case BOOLEAN => rhs.getNodeType == BOOLEAN && compare(lhs.booleanValue, rhs.booleanValue)
-      case NUMBER => rhs.getNodeType match {
-        case NUMBER =>
-          lhs.numberType match {
-            case NumberType.INT =>
-              rhs.numberType match {
-                case NumberType.INT         => compare(lhs.intValue, rhs.intValue)
-                case NumberType.LONG        => compare(lhs.longValue, rhs.longValue)
-                case NumberType.DOUBLE      => compare(lhs.doubleValue, rhs.doubleValue)
-                case NumberType.FLOAT       => compare(lhs.floatValue, rhs.floatValue)
-                case NumberType.BIG_INTEGER => compare(lhs.bigIntegerValue, rhs.bigIntegerValue)
-                case NumberType.BIG_DECIMAL => compare(lhs.decimalValue, rhs.decimalValue)
-              }
-
-            case NumberType.LONG =>
-              rhs.numberType match {
-                case NumberType.INT         => compare(lhs.longValue, rhs.longValue)
-                case NumberType.LONG        => compare(lhs.longValue, rhs.longValue)
-                case NumberType.DOUBLE      => compare(lhs.doubleValue, rhs.doubleValue)
-                case NumberType.FLOAT       => compare(lhs.floatValue, rhs.floatValue)
-                case NumberType.BIG_INTEGER => compare(lhs.bigIntegerValue, rhs.bigIntegerValue)
-                case NumberType.BIG_DECIMAL => compare(lhs.decimalValue, rhs.decimalValue)
-              }
-
-            case NumberType.FLOAT =>
-              rhs.numberType match {
-                case NumberType.INT         => compare(lhs.floatValue, rhs.floatValue)
-                case NumberType.LONG        => compare(lhs.floatValue, rhs.floatValue)
-                case NumberType.DOUBLE      => compare(lhs.doubleValue, rhs.doubleValue)
-                case NumberType.FLOAT       => compare(lhs.floatValue, rhs.floatValue)
-                case NumberType.BIG_INTEGER => compare(lhs.decimalValue, rhs.decimalValue)
-                case NumberType.BIG_DECIMAL => compare(lhs.decimalValue, rhs.decimalValue)
-              }
-
-            case NumberType.DOUBLE =>
-              rhs.numberType match {
-                case NumberType.INT         => compare(lhs.doubleValue, rhs.doubleValue)
-                case NumberType.LONG        => compare(lhs.doubleValue, rhs.doubleValue)
-                case NumberType.DOUBLE      => compare(lhs.doubleValue, rhs.doubleValue)
-                case NumberType.FLOAT       => compare(lhs.doubleValue, rhs.doubleValue)
-                case NumberType.BIG_INTEGER => compare(lhs.decimalValue, rhs.decimalValue)
-                case NumberType.BIG_DECIMAL => compare(lhs.decimalValue, rhs.decimalValue)
-              }
-
-            case NumberType.BIG_INTEGER =>
-              rhs.numberType match {
-                case NumberType.INT         => compare(lhs.bigIntegerValue, rhs.bigIntegerValue)
-                case NumberType.LONG        => compare(lhs.bigIntegerValue, rhs.bigIntegerValue)
-                case NumberType.DOUBLE      => compare(lhs.decimalValue, rhs.decimalValue)
-                case NumberType.FLOAT       => compare(lhs.decimalValue, rhs.decimalValue)
-                case NumberType.BIG_INTEGER => compare(lhs.bigIntegerValue, rhs.bigIntegerValue)
-                case NumberType.BIG_DECIMAL => compare(lhs.decimalValue, rhs.decimalValue)
-              }
-
-            case NumberType.BIG_DECIMAL =>
-              rhs.numberType match {
-                case NumberType.INT         => compare(lhs.decimalValue, rhs.decimalValue)
-                case NumberType.LONG        => compare(lhs.decimalValue, rhs.decimalValue)
-                case NumberType.DOUBLE      => compare(lhs.decimalValue, rhs.decimalValue)
-                case NumberType.FLOAT       => compare(lhs.decimalValue, rhs.decimalValue)
-                case NumberType.BIG_INTEGER => compare(lhs.decimalValue, rhs.decimalValue)
-                case NumberType.BIG_DECIMAL => compare(lhs.decimalValue, rhs.decimalValue)
-              }
-
-            case _ => false
-          }
-        case _ => false
-      }
-
+      case NUMBER  => rhs.isNumber && compareNumbers(lhs, rhs)
       case _ => false
+    }
+
+  private def compareNumbers(lhs: JsonNode, rhs: JsonNode): Boolean =
+    (lhs.numberType, rhs.numberType) match {
+      // An arbitrary-precision integer and a floating-point value need a common decimal type.
+      case (BIG_DECIMAL, _) | (_, BIG_DECIMAL) |
+           (BIG_INTEGER, DOUBLE | FLOAT) | (DOUBLE | FLOAT, BIG_INTEGER) =>
+        compare(lhs.decimalValue, rhs.decimalValue)
+      case (BIG_INTEGER, _) | (_, BIG_INTEGER) => compare(lhs.bigIntegerValue, rhs.bigIntegerValue)
+      case (DOUBLE, _) | (_, DOUBLE)           => compare(lhs.doubleValue, rhs.doubleValue)
+      case (FLOAT, _) | (_, FLOAT)             => compare(lhs.floatValue, rhs.floatValue)
+      case (LONG, _) | (_, LONG)               => compare(lhs.longValue, rhs.longValue)
+      case (INT, INT)                          => compare(lhs.intValue, rhs.intValue)
     }
 }
 
