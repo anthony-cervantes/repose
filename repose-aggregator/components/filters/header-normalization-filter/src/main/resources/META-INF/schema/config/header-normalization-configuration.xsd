@@ -41,17 +41,15 @@
         </xs:annotation>
 
         <xs:sequence>
-            <!-- TODO for v10.0.0.0: remove the deprecated header-filters element. -->
             <xs:element name="header-filters" type="hnorm:HeaderFilterList" minOccurs="0" maxOccurs="1">
                 <xs:annotation>
                     <xs:documentation>
                         <html:p>
-                            Deprecated: This element is deprecated. Simply remove it and bring the `target`'s up a level.
+                            Deprecated: Place each target directly under header-normalization.
                         </html:p>
                     </xs:documentation>
                 </xs:annotation>
             </xs:element>
-            <!-- TODO for v10.0.0.0: the target element's min needs to be One (1). -->
             <xs:element name="target" type="hnorm:Target" minOccurs="0" maxOccurs="unbounded"/>
         </xs:sequence>
         <xs:assert vc:minVersion="1.1"
@@ -66,8 +64,7 @@
         <xs:annotation>
             <xs:documentation>
                 <html:p>
-                    Contains a list of targets that are processed in the order defined. The first target that matches is
-                    the only one that modifies the Request headers.
+                    All matching targets modify request headers in the order they appear.
                 </html:p>
             </xs:documentation>
         </xs:annotation>
@@ -85,7 +82,6 @@
         </xs:annotation>
         <xs:sequence>
             <xs:choice>
-                <!-- TODO for v10.0.0.0: remove these legacy whitelist and blacklist definitions. -->
                 <xs:element name="whitelist" type="hnorm:HttpHeaderList" minOccurs="0" maxOccurs="unbounded"/>
                 <xs:element name="blacklist" type="hnorm:HttpHeaderList" minOccurs="0" maxOccurs="unbounded"/>
             </xs:choice>
@@ -114,7 +110,6 @@
                 </xs:documentation>
             </xs:annotation>
         </xs:attribute>
-        <!-- TODO for v10.0.0.0: remove these deprecated assertions. -->
         <xs:assert vc:minVersion="1.1"
                    xpathDefaultNamespace="##targetNamespace"
                    test="not(whitelist and request)"
@@ -139,18 +134,10 @@
                    xerces:message="Cannot define the deprecated blacklist at this level along side the new response"
                    saxon:message="Cannot define the deprecated blacklist at this level along side the new response"
         />
-        <!-- TODO for v10.0.0.0: add an assertion to ensure at least one of these is defined. -->
-        <!--xs:assert vc:minVersion="1.1"
-                   xpathDefaultNamespace="##targetNamespace"
-                   test="count(*)>=1"
-                   xerces:message="Must define at lest a request or response"
-                   saxon:message="Must define at lest a request or response"
-        /-->
     </xs:complexType>
 
     <xs:complexType name="RequestResponse">
         <xs:choice>
-            <!-- TODO for v10.0.0.0: remove the min/maxOccurs to ensure at least one of these is present. -->
             <xs:element name="whitelist" type="hnorm:HttpHeaderList" minOccurs="0" maxOccurs="1"/>
             <xs:element name="blacklist" type="hnorm:HttpHeaderList" minOccurs="0" maxOccurs="1"/>
         </xs:choice>
@@ -167,12 +154,11 @@
             <xs:element name="header" type="hnorm:HttpHeader" minOccurs="1" maxOccurs="unbounded"/>
         </xs:sequence>
 
-        <!-- TODO for v10.0.0.0: The whitelist/blacklist element's id attribute should be removed. -->
         <xs:attribute name="id" type="xs:string" use="optional">
             <xs:annotation>
                 <xs:documentation>
                     <html:p>
-                        Deprecated: This attribute is deprecated and will be removed in the next major release.
+                        Deprecated: Omit this attribute. Header lists are selected by their target.
                     </html:p>
                 </xs:documentation>
             </xs:annotation>
