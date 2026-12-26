@@ -20,8 +20,12 @@
 
 package org.openrepose.framework.test
 
+import groovy.transform.PackageScope
+
+@Singleton(strict = false)
 class PortFinder {
-    static final PortFinder instance = new PortFinder()
+    @PackageScope
+    PortFinder() {}
 
     int startPort = 10000
     int maxPort = 65535
