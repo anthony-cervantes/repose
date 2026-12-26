@@ -9,7 +9,7 @@ Install Temurin JDK 27.0.1.1+4 and set `JAVA_HOME` to that installation before u
 CI and the GHCR image pin this patch. The image installs the signed Temurin
 package from the Adoptium repository for its Ubuntu 26.04 base.
 The container smoke check verifies `27.0.1.1+4` before publication.
-The wrapper pins Gradle 9.9.0 and verifies its distribution checksum.
+The wrapper pins Gradle 9.9.4 and verifies its distribution checksum.
 Application Java and Scala sources, including generated XML-binding classes,
 compile to Java 27 class-file version 71. Scala application modules use Scala 3.10.
 

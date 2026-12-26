@@ -19,7 +19,7 @@ In an attempt to provide the most meaningful data possible, the following test c
 === Design
 
 The repository contains an Ansible/Gatling harness for comparing requests through *Repose* with requests sent directly to a mock origin.
-It builds simulations with JDK 27 and resolves Gatling 3.16 libraries through Gradle.
+It builds simulations with JDK 27 and resolves Gatling 3.17 libraries through Gradle.
 
 The following diagram describes the original hosted pipeline.
 Jenkins, cloud accounts, InfluxDB, and Grafana are external infrastructure; cloning this repository does not configure those services.
@@ -53,10 +53,9 @@ Resource cleanup is a separate playbook unless `site.yml` is used.
 
 ==== Gatling
 
-The checked-in `roles/gatling/templates/gatling.conf` still requests the legacy `graphite` writer.
-Gatling 3.16 does not provide that writer.
-Before running the harness, change the template to `writers = [console, file]` for local reports, or supply a compatible metrics integration.
-The historical Graphite/InfluxDB examples below describe the original integration; they do not establish working live reporting with the current Gatling runtime.
+Gatling writes the console summary and local reports using the `console` and `file` writers.
+Gatling 3.17 no longer includes the Graphite writer.
+The Graphite and InfluxDB examples below describe the original hosted integration.
 
 The original integration transported Gatling data to InfluxDB using the Graphite line protocol.
 The data being transferred will include numerous statistics calculated for a distinct time.
