@@ -31,29 +31,20 @@ import org.openrepose.commons.config.manager.UpdateListener
 import org.openrepose.core.filter.FilterConfigHelper
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.external.pjlcompression.CompressingFilter
-import org.openrepose.filters.compression.CompressionFilter.CompressionParameters.CompressionParameters
 import org.openrepose.filters.compression.config.ContentCompressionConfig
 
 import scala.jdk.CollectionConverters._
-import scala.language.implicitConversions
-import scala.util.{Failure, Success, Try}
+import scala.util.control.NonFatal
 
 @Named
 class CompressionFilter @Inject()(configurationService: ConfigurationService, compressingFilterFactory: CompressingFilterFactory)
   extends Filter with UpdateListener[ContentCompressionConfig] with StrictLogging {
 
   import CompressionFilter._
-  import CompressionParameters._
 
   private var configurationFile: String = DEFAULT_CONFIG
-  private var initialized = false
-
-  // keep it around so we can initialize the filter that's doing the actual work
   private var filterConfig: FilterConfig = _
-
-  // filter that's doing the actual work
-  private var actualFilter: CompressingFilter = _
-
+  @volatile private var actualFilter: CompressingFilter = _
 
   override def init(filterConfig: FilterConfig): Unit = {
     logger.trace("Compression filter initializing...")
@@ -68,30 +59,24 @@ class CompressionFilter @Inject()(configurationService: ConfigurationService, co
   }
 
   override def doFilter(request: ServletRequest, response: ServletResponse, filterChain: FilterChain): Unit = {
-    if (!isInitialized) {
+    val delegate = actualFilter
+    val httpResponse = response.asInstanceOf[HttpServletResponse]
+    if (delegate == null) {
       logger.error("Filter has not yet initialized... Please check your configuration files and your artifacts directory.")
-      response.asInstanceOf[HttpServletResponse].sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE)
-    } else {
-      val httpResponse = response.asInstanceOf[HttpServletResponse]
+      httpResponse.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE)
+      return
+    }
 
-      val filterResult: ActualFilterResult = Try(actualFilter.doFilter(request, httpResponse, filterChain)) match {
-        case Success(_) => Pass
-        case Failure(ioe: IOException) if "Not in GZIP format".equalsIgnoreCase(ioe.getMessage) => BadRequest(ioe)
-        case Failure(ioe: IOException) if classOf[EOFException] == ioe.getClass => BadRequest(ioe)
-        case Failure(ioe: IOException) => InternalError(ioe)
-        case Failure(e: Exception) => InternalError(e)
-      }
-
-      filterResult match {
-        case Pass => // do nothing
-        case BadRequest(e: Exception) =>
-          logger.warn("Unable to decompress message. Bad request body or content-encoding")
-          logger.debug("Exception: ", e)
-          httpResponse.setStatus(HttpServletResponse.SC_BAD_REQUEST)
-        case InternalError(e: Exception) =>
-          logger.error("Error with the CompressingFilter", e)
-          httpResponse.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR)
-      }
+    try {
+      delegate.doFilter(request, httpResponse, filterChain)
+    } catch {
+      case e: IOException if e.getClass == classOf[EOFException] || "Not in GZIP format".equalsIgnoreCase(e.getMessage) =>
+        logger.warn("Unable to decompress message. Bad request body or content-encoding")
+        logger.debug("Exception: ", e)
+        httpResponse.setStatus(HttpServletResponse.SC_BAD_REQUEST)
+      case NonFatal(e) =>
+        logger.error("Error with the CompressingFilter", e)
+        httpResponse.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR)
     }
   }
 
@@ -103,50 +88,25 @@ class CompressionFilter @Inject()(configurationService: ConfigurationService, co
     val compConfig = config.getCompression
 
     val actualFilterConfig = new CompressingFilterConfig(filterConfig)
-    actualFilterConfig.setInitParameter(StatsEnabled, compConfig.isStatsEnabled.toString)
-    actualFilterConfig.setInitParameter(JavaUtilLogger, logger.underlying.getName)
-    actualFilterConfig.setInitParameter(Debug, compConfig.isDebug.toString)
-    actualFilterConfig.setInitParameter(CompressionThreshold, compConfig.getCompressionThreshold.toString)
+    actualFilterConfig.setInitParameter("statsEnabled", compConfig.isStatsEnabled.toString)
+    actualFilterConfig.setInitParameter("javaUtilLogger", logger.underlying.getName)
+    actualFilterConfig.setInitParameter("debug", compConfig.isDebug.toString)
+    actualFilterConfig.setInitParameter("compressionThreshold", compConfig.getCompressionThreshold.toString)
 
-    (compConfig.getIncludeContentTypes.isEmpty, compConfig.getExcludeContentTypes.isEmpty) match {
-      case (false, _) => actualFilterConfig.setInitParameter(IncludeContentTypes, compConfig.getIncludeContentTypes.asScala.mkString(","))
-      case (true, false) => actualFilterConfig.setInitParameter(ExcludeContentTypes, compConfig.getExcludeContentTypes.asScala.mkString(","))
-      case (true, true) => // do nothing
+    def setPatterns(key: String, include: java.util.List[String], exclude: java.util.List[String]): Unit = {
+      if (!include.isEmpty) actualFilterConfig.setInitParameter(s"include$key", include.asScala.mkString(","))
+      else if (!exclude.isEmpty) actualFilterConfig.setInitParameter(s"exclude$key", exclude.asScala.mkString(","))
     }
 
-    (compConfig.getIncludeUserAgentPatterns.isEmpty, compConfig.getExcludeUserAgentPatterns.isEmpty) match {
-      case (false, _) => actualFilterConfig.setInitParameter(IncludeUserAgentPatterns, compConfig.getIncludeUserAgentPatterns.asScala.mkString(","))
-      case (true, false) => actualFilterConfig.setInitParameter(ExcludeUserAgentPatterns, compConfig.getExcludeUserAgentPatterns.asScala.mkString(","))
-      case (true, true) => // do nothing
-    }
-
+    setPatterns("ContentTypes", compConfig.getIncludeContentTypes, compConfig.getExcludeContentTypes)
+    setPatterns("UserAgentPatterns", compConfig.getIncludeUserAgentPatterns, compConfig.getExcludeUserAgentPatterns)
     actualFilter = compressingFilterFactory.newCompressingFilter(actualFilterConfig)
-    initialized = true
   }
 
-  override def isInitialized: Boolean = initialized
+  override def isInitialized: Boolean = actualFilter != null
 }
 
 object CompressionFilter {
   private final val DEFAULT_CONFIG = "compression.cfg.xml"
   private final val SCHEMA_FILE_NAME = "/META-INF/schema/config/content-compression-configuration.xsd"
-
-  implicit def autoCompressionParameterToString(param: CompressionParameters): String = param.toString
-
-  sealed trait ActualFilterResult
-  object Pass extends ActualFilterResult
-  case class BadRequest(e: Exception) extends ActualFilterResult
-  case class InternalError(e: Exception) extends ActualFilterResult
-
-  object CompressionParameters extends Enumeration {
-    type CompressionParameters = Value
-    val Debug = Value("debug")
-    val CompressionThreshold = Value("compressionThreshold")
-    val StatsEnabled = Value("statsEnabled")
-    val IncludeContentTypes = Value("includeContentTypes")
-    val ExcludeContentTypes = Value("excludeContentTypes")
-    val IncludeUserAgentPatterns = Value("includeUserAgentPatterns")
-    val ExcludeUserAgentPatterns = Value("excludeUserAgentPatterns")
-    val JavaUtilLogger = Value("javaUtilLogger")
-  }
 }

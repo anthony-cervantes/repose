@@ -22,18 +22,13 @@ package org.openrepose.filters.compression
 
 import jakarta.servlet.{ServletContext, FilterConfig}
 
+import scala.collection.mutable
 import scala.jdk.CollectionConverters._
 
 class CompressingFilterConfig(config: FilterConfig) extends FilterConfig {
-  private var params: Map[String, String] = Map.empty
-
-  wrapFilterConfig()
-
-  private def wrapFilterConfig(): Unit = {
-    config.getInitParameterNames.asScala.foreach { name =>
-      params = params + (name -> config.getInitParameter(name))
-    }
-  }
+  private val params = mutable.Map.from(config.getInitParameterNames.asScala.map { name =>
+    name -> config.getInitParameter(name)
+  })
 
   override def getFilterName: String = config.getFilterName
 
@@ -44,5 +39,5 @@ class CompressingFilterConfig(config: FilterConfig) extends FilterConfig {
 
   override def getInitParameterNames: java.util.Enumeration[String] = params.keysIterator.asJavaEnumeration
 
-  def setInitParameter(key: String, value: String): Unit = params = params + (key -> value)
+  def setInitParameter(key: String, value: String): Unit = params.update(key, value)
 }
