@@ -21,127 +21,66 @@ package org.openrepose.core.services.ratelimit;
 
 import org.openrepose.core.services.ratelimit.cache.CachedRateLimit;
 import org.openrepose.core.services.ratelimit.config.*;
-import org.slf4j.Logger;
 
-import javax.xml.datatype.DatatypeConfigurationException;
 import javax.xml.datatype.DatatypeFactory;
 import java.util.*;
 
 public class RateLimitListBuilder {
-
-    private static final Logger LOG = org.slf4j.LoggerFactory.getLogger(RateLimitListBuilder.class);
-    private static final DatatypeFactory DATATYPE_FACTORY;
-
-    // TODO: Clean this up with a static initializer method
-    static {
-        DatatypeFactory factory = null;
-
-        try {
-            factory = DatatypeFactory.newInstance();
-        } catch (DatatypeConfigurationException dce) {
-            LOG.error("Unable to create a new DatatypeFactory instance. Reason: " + dce.getMessage(), dce);
-        } finally {
-            DATATYPE_FACTORY = factory;
-        }
-    }
+    private static final DatatypeFactory DATATYPE_FACTORY = DatatypeFactory.newDefaultInstance();
 
     private final Map<String, CachedRateLimit> cachedRateLimits;
-    private final Map<String, ResourceRateLimits> liveRateLimitMap;
     private final List<ConfiguredLimitGroup> configuredLimitGroups;
 
     public RateLimitListBuilder(Map<String, CachedRateLimit> cachedRateLimits, ConfiguredLimitGroup configuredLimitGroup) {
-        this(cachedRateLimits, asList(configuredLimitGroup));
+        this(cachedRateLimits, Collections.singletonList(configuredLimitGroup));
     }
 
     public RateLimitListBuilder(Map<String, CachedRateLimit> cachedRateLimits, List<ConfiguredLimitGroup> configuredLimitGroups) {
         this.cachedRateLimits = cachedRateLimits;
         this.configuredLimitGroups = configuredLimitGroups;
-
-        liveRateLimitMap = new HashMap<>();
-    }
-
-    //TODO: Remove this after refactoring tests
-    private static List<ConfiguredLimitGroup> asList(ConfiguredLimitGroup group) {
-        final List<ConfiguredLimitGroup> list = new LinkedList<>();
-        list.add(group);
-
-        return list;
     }
 
     public RateLimitList toRateLimitList() {
-        if (DATATYPE_FACTORY == null) {
-            throw new IllegalStateException("DatatypeFactory for producing limits responses is not set. This is a runtime error.");
+        // Cache keys can include capture groups. Preserve the first match for each configuration.
+        Map<String, CachedRateLimit> byId = new HashMap<>();
+        for (CachedRateLimit cached : cachedRateLimits.values()) {
+            byId.putIfAbsent(cached.getConfigId(), cached);
         }
 
-        final RateLimitList rateLimitList = new RateLimitList();
-
-        final Calendar cal = GregorianCalendar.getInstance();
-        cal.setTimeZone(TimeZone.getTimeZone("GMT"));
-
-        // Process limit returns for each limit group the client's group belongs to
-        for (ConfiguredLimitGroup configuredLimitGroup : configuredLimitGroups) {
-            for (ConfiguredRatelimit configuredRateLimit : configuredLimitGroup.getLimit()) {
-                final CachedRateLimit cachedLimit = getCachedRateLimitFromSet(configuredRateLimit, cachedRateLimits.values());
-
-                processLiveRateLimits(configuredRateLimit, cal, cachedLimit);
+        Map<String, ResourceRateLimits> resources = new HashMap<>();
+        GregorianCalendar nextAvailable = new GregorianCalendar(TimeZone.getTimeZone("GMT"));
+        for (ConfiguredLimitGroup group : configuredLimitGroups) {
+            for (ConfiguredRatelimit config : group.getLimit()) {
+                ResourceRateLimits resource = resources.computeIfAbsent(config.getId(), id -> newResource(config));
+                appendLimits(resource, config, byId.get(config.getId()), nextAvailable);
             }
         }
 
-        for (ResourceRateLimits resourceScopedLimits : liveRateLimitMap.values()) {
-            rateLimitList.getRate().add(resourceScopedLimits);
-        }
-
-        return rateLimitList;
+        RateLimitList result = new RateLimitList();
+        result.getRate().addAll(resources.values());
+        return result;
     }
 
-    private CachedRateLimit getCachedRateLimitFromSet(ConfiguredRatelimit configuredRatelimit, Collection<CachedRateLimit> limitSet) {
-        for (CachedRateLimit cachedRateLimit : limitSet) {
-            if (cachedRateLimit.getConfigId().equals(configuredRatelimit.getId())) {
-                return cachedRateLimit;
-            }
-        }
-
-        return null;
+    private static ResourceRateLimits newResource(ConfiguredRatelimit config) {
+        ResourceRateLimits resource = new ResourceRateLimits();
+        resource.setRegex(config.getUriRegex());
+        resource.setUri(config.getUri());
+        return resource;
     }
 
-    private void processLiveRateLimits(ConfiguredRatelimit configuredRateLimit, Calendar cal, CachedRateLimit cachedLimit) {
-        List<HttpMethod> httpMethods = configuredRateLimit.getHttpMethods();
-        if (httpMethods.isEmpty()) {
-            httpMethods = Collections.singletonList(HttpMethod.ALL);
-        }
-        // TODO remove for loop since every except the method will be the same
-        for (HttpMethod method : httpMethods) {
-            final RateLimit limit = new RateLimit();
-
-            limit.setValue(configuredRateLimit.getValue());
-            limit.setUnit(configuredRateLimit.getUnit());
+    private static void appendLimits(ResourceRateLimits resource, ConfiguredRatelimit config,
+                                     CachedRateLimit cached, GregorianCalendar nextAvailable) {
+        nextAvailable.setTimeInMillis(cached == null ? System.currentTimeMillis() : cached.getNextExpirationTime());
+        int remaining = cached == null ? config.getValue() : cached.maxAmount() - cached.amount();
+        List<HttpMethod> methods = config.getHttpMethods();
+        for (HttpMethod method : methods.isEmpty() ? List.of(HttpMethod.ALL) : methods) {
+            RateLimit limit = new RateLimit();
+            limit.setValue(config.getValue());
+            limit.setUnit(config.getUnit());
             limit.setVerb(method);
-
-            long earliestExpirationDate = System.currentTimeMillis();
-            int remainingRequests = configuredRateLimit.getValue();
-
-            if (cachedLimit != null) {
-                earliestExpirationDate = cachedLimit.getNextExpirationTime();
-                remainingRequests = cachedLimit.maxAmount() - cachedLimit.amount();
-            }
-
-            cal.setTimeInMillis(earliestExpirationDate);
-
-            limit.setRemaining(remainingRequests);
-            limit.setNextAvailable(DATATYPE_FACTORY.newXMLGregorianCalendar((GregorianCalendar) cal));
-
-            final String configId = configuredRateLimit.getId();
-            ResourceRateLimits rateLimits = liveRateLimitMap.get(configId);
-
-            if (rateLimits == null) {
-                rateLimits = new ResourceRateLimits();
-                rateLimits.setRegex(configuredRateLimit.getUriRegex());
-                rateLimits.setUri(configuredRateLimit.getUri());
-
-                liveRateLimitMap.put(configId, rateLimits);
-            }
-
-            rateLimits.getLimit().add(limit);
+            limit.setRemaining(remaining);
+            limit.setNextAvailable(DATATYPE_FACTORY.newXMLGregorianCalendar(nextAvailable));
+            resource.getLimit().add(limit);
         }
     }
 }
