@@ -38,22 +38,7 @@ class ValkyrieFilterSimulation extends AbstractReposeSimulation {
     "contactId" -> randomId()
   ))
 
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .feed(feeder)
-    .forever {
-      exec(getResourceWithDeviceId)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("Valkyrie Filter Test")
-    .feed(feeder)
-    .forever {
-      exec(getResourceWithDeviceId)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("Valkyrie Filter Test")(_.feed(feeder).forever(getResourceWithDeviceId))
 
   def getResourceWithDeviceId: HttpRequestBuilder = {
     http(session => session.scenario)

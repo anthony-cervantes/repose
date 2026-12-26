@@ -20,7 +20,6 @@
 package services.httplogging
 
 import io.gatling.core.Predef._
-import io.gatling.core.structure.ScenarioBuilder
 import io.gatling.http.Predef._
 import io.gatling.http.request.builder.HttpRequestBuilder
 import org.openrepose.performance.test.AbstractReposeSimulation
@@ -29,20 +28,7 @@ import org.openrepose.performance.test.AbstractReposeSimulation
   * Simple http-logging performance simulation.
   */
 class HttpLoggingServiceSimulation extends AbstractReposeSimulation {
-  // Set up the warm up scenario
-  override val warmupScenario: ScenarioBuilder = scenario("Warmup")
-    .forever {
-      exec(getRequest)
-    }
-
-  // Set up the main scenario
-  override val mainScenario: ScenarioBuilder = scenario("Http Logging Service Test")
-    .forever {
-      exec(getRequest)
-    }
-
-  // Run the scenarios
-  runScenarios()
+  runScenarios("Http Logging Service Test")(_.forever(getRequest))
 
   def getRequest: HttpRequestBuilder = {
     http(session => session.scenario)

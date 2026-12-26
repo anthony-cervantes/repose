@@ -28,20 +28,7 @@ import org.openrepose.performance.test.AbstractReposeSimulation
   * Split Header filter performance simulation.
   */
 class SplitHeaderFilterSimulation extends AbstractReposeSimulation {
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .forever {
-      exec(getRequest)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("Split Header Filter Test")
-    .forever {
-      exec(getRequest)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("Split Header Filter Test")(_.forever(getRequest))
 
   def getRequest: HttpRequestBuilder = {
     http(session => session.scenario)

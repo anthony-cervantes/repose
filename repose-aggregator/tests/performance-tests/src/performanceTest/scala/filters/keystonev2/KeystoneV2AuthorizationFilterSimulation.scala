@@ -46,20 +46,7 @@ class KeystoneV2AuthorizationFilterSimulation extends AbstractReposeSimulation {
       |}
     """.stripMargin.getBytes)
 
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .forever {
-      exec(getRequest)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("Keystone v2 Filter Test")
-    .forever {
-      exec(getRequest)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("Keystone v2 Filter Test")(_.forever(getRequest))
 
   def getRequest: HttpRequestBuilder = {
     http(session => session.scenario)

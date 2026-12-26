@@ -22,7 +22,6 @@ package filters.openapivalidator
 
 import filters.openapivalidator.OpenApiValidatorFilterSimulation._
 import io.gatling.core.Predef._
-import io.gatling.core.structure.ScenarioBuilder
 import io.gatling.http.Predef._
 import io.gatling.http.request.builder.HttpRequestBuilder
 import org.openrepose.performance.test.AbstractReposeSimulation
@@ -31,7 +30,7 @@ import org.openrepose.performance.test.AbstractReposeSimulation
   * OpenAPI Validator filter performance simulation.
   */
 class OpenApiValidatorFilterSimulation extends AbstractReposeSimulation {
-  var feederGet: Array[Map[String, Any]] =
+  val feederGet: Array[Map[String, Any]] =
     ScenariosGet.map { case (path, respcode) =>
       Map(
         "getPath" -> path,
@@ -39,7 +38,7 @@ class OpenApiValidatorFilterSimulation extends AbstractReposeSimulation {
       )
     }
 
-  var feederPost: Array[Map[String, Any]] =
+  val feederPost: Array[Map[String, Any]] =
     ScenariosPost.map { case (path, respcode) =>
       Map(
         "postPath" -> path,
@@ -47,7 +46,7 @@ class OpenApiValidatorFilterSimulation extends AbstractReposeSimulation {
       )
     }
 
-  var feederDelete: Array[Map[String, Any]] =
+  val feederDelete: Array[Map[String, Any]] =
     ScenariosDelete.map { case (path, respcode) =>
       Map(
         "deletePath" -> path,
@@ -55,30 +54,13 @@ class OpenApiValidatorFilterSimulation extends AbstractReposeSimulation {
       )
     }
 
-  // set up the warm up scenario
-  override val warmupScenario: ScenarioBuilder = scenario("Warmup")
-    .feed(feederGet.circular)
-    .feed(feederPost.circular)
-    .feed(feederDelete.circular)
-    .forever {
-      exec(requestGet)
-      exec(requestPost)
-      exec(requestDelete)
-    }
-
-  // set up the main scenario
-  override val mainScenario: ScenarioBuilder = scenario("API Validator Filter Test")
-    .feed(feederGet.circular)
-    .feed(feederPost.circular)
-    .feed(feederDelete.circular)
-    .forever {
-      exec(requestGet)
-      exec(requestPost)
-      exec(requestDelete)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("API Validator Filter Test") { scenario =>
+    scenario
+      .feed(feederGet.circular)
+      .feed(feederPost.circular)
+      .feed(feederDelete.circular)
+      .forever(requestGet, requestPost, requestDelete)
+  }
 
   def requestGet: HttpRequestBuilder = {
     http(session => session.scenario)

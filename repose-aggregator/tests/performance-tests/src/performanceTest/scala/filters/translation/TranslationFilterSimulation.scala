@@ -29,20 +29,7 @@ import org.openrepose.performance.test.AbstractReposeSimulation
   * Translation filter performance simulation.
   */
 class TranslationFilterSimulation extends AbstractReposeSimulation {
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .forever {
-      exec(getFooBarBaz)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("Translation Filter Test")
-    .forever {
-      exec(getFooBarBaz)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("Translation Filter Test")(_.forever(getFooBarBaz))
 
   def getFooBarBaz: HttpRequestBuilder = {
     http(session => session.scenario)

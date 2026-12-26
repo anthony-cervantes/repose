@@ -29,20 +29,7 @@ import org.openrepose.performance.test.AbstractReposeSimulation
   * URI Normalization filter performance simulation.
   */
 class UriNormalizationFilterSimulation extends AbstractReposeSimulation {
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .forever {
-      exec(getRequest)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("URI Normalization Filter Test")
-    .forever {
-      exec(getRequest)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("URI Normalization Filter Test")(_.forever(getRequest))
 
   def getRequest: HttpRequestBuilder = {
     http(session => session.scenario)

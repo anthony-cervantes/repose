@@ -33,22 +33,7 @@ import scala.util.Random
 class ComplexUseCaseSimulation extends AbstractReposeSimulation {
   val feeder = Iterator.continually(Map("authToken" -> Random.alphanumeric.take(24).mkString))
 
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .feed(feeder)
-    .forever {
-      exec(getUsers)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("Complex Use Case Test")
-    .feed(feeder)
-    .forever {
-      exec(getUsers)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("Complex Use Case Test")(_.feed(feeder).forever(getUsers))
 
   def getUsers: HttpRequestBuilder = {
     http(session => session.scenario)

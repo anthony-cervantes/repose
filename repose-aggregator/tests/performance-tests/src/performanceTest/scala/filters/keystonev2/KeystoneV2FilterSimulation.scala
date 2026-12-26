@@ -33,22 +33,7 @@ import scala.util.Random
 class KeystoneV2FilterSimulation extends AbstractReposeSimulation {
   val feeder = Iterator.continually(Map("authToken" -> Random.alphanumeric.take(250).mkString))
 
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .feed(feeder)
-    .forever {
-      exec(getRequest)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("Keystone v2 Filter Test")
-    .feed(feeder)
-    .forever {
-      exec(getRequest)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("Keystone v2 Filter Test")(_.feed(feeder).forever(getRequest))
 
   def getRequest: HttpRequestBuilder = {
     http(session => session.scenario)

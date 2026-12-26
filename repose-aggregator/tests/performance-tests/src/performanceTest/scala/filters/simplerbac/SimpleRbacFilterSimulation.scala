@@ -30,7 +30,7 @@ import org.openrepose.performance.test.AbstractReposeSimulation
   * Simple RBAC filter performance simulation.
   */
 class SimpleRbacFilterSimulation extends AbstractReposeSimulation {
-  var feederGet: Array[Map[String, Any]] =
+  val feederGet: Array[Map[String, Any]] =
     ScenariosGet map { scenario =>
       val (path, roles, respcode) = scenario
       Map(
@@ -40,7 +40,7 @@ class SimpleRbacFilterSimulation extends AbstractReposeSimulation {
       )
     }
 
-  var feederPut: Array[Map[String, Any]] =
+  val feederPut: Array[Map[String, Any]] =
     ScenariosPut map { scenario =>
       val (path, roles, respcode) = scenario
       Map(
@@ -50,7 +50,7 @@ class SimpleRbacFilterSimulation extends AbstractReposeSimulation {
       )
     }
 
-  var feederPost: Array[Map[String, Any]] =
+  val feederPost: Array[Map[String, Any]] =
     ScenariosPost map { scenario =>
       val (path, roles, respcode) = scenario
       Map(
@@ -60,7 +60,7 @@ class SimpleRbacFilterSimulation extends AbstractReposeSimulation {
       )
     }
 
-  var feederDelete: Array[Map[String, Any]] =
+  val feederDelete: Array[Map[String, Any]] =
     ScenariosDelete map { scenario =>
       val (path, roles, respcode) = scenario
       Map(
@@ -70,34 +70,14 @@ class SimpleRbacFilterSimulation extends AbstractReposeSimulation {
       )
     }
 
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .feed(feederGet.circular)
-    .feed(feederPut.circular)
-    .feed(feederPost.circular)
-    .feed(feederDelete.circular)
-    .forever {
-      exec(requestGet)
-      exec(requestPut)
-      exec(requestPost)
-      exec(requestDelete)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("Simple RBAC Filter Test")
-    .feed(feederGet.circular)
-    .feed(feederPut.circular)
-    .feed(feederPost.circular)
-    .feed(feederDelete.circular)
-    .forever {
-      exec(requestGet)
-      exec(requestPut)
-      exec(requestPost)
-      exec(requestDelete)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("Simple RBAC Filter Test") { scenario =>
+    scenario
+      .feed(feederGet.circular)
+      .feed(feederPut.circular)
+      .feed(feederPost.circular)
+      .feed(feederDelete.circular)
+      .forever(requestGet, requestPut, requestPost, requestDelete)
+  }
 
   def requestGet: HttpRequestBuilder = {
     http(session => session.scenario)

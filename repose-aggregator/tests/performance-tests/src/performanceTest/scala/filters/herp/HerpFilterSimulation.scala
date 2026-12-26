@@ -40,22 +40,7 @@ class HerpFilterSimulation extends AbstractReposeSimulation {
     "impersonatorName" -> Random.alphanumeric.take(10).mkString
   ))
 
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .feed(feeder)
-    .forever {
-      exec(getResource)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("Herp Filter Test")
-    .feed(feeder)
-    .forever {
-      exec(getResource)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("Herp Filter Test")(_.feed(feeder).forever(getResource))
 
   def getResource: HttpRequestBuilder = {
     http(session => session.scenario)

@@ -29,25 +29,10 @@ import org.openrepose.performance.test.AbstractReposeSimulation
   * Simple uriredaction performance simulation.
   */
 class UriRedactionServiceSimulation extends AbstractReposeSimulation {
-  var versionLoop:Array[Map[String,String]] =
+  val versionLoop: Array[Map[String,String]] =
     (1 to 5).toArray map ( x => { Map( "version" -> x.toString) })
 
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .feed(versionLoop.circular)
-    .forever {
-      exec(getRequest)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("URI Redaction Service Test")
-    .feed(versionLoop.circular)
-    .forever {
-      exec(getRequest)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("URI Redaction Service Test")(_.feed(versionLoop.circular).forever(getRequest))
 
   def getRequest: HttpRequestBuilder = {
     http(session => session.scenario)
