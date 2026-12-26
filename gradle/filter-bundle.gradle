@@ -5,15 +5,3 @@ ear {
     archiveFileName = "${project.name}-${project.version}.ear"
     manifest.from(jar.manifest)
 }
-
-publishing {
-    publications {
-        nebula(MavenPublication) {
-            artifact source: ear, extension: 'ear'
-
-            pom.withXml {
-                asNode().appendNode('packaging', 'ear')
-            }
-        }
-    }
-}

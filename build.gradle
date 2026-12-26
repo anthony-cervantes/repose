@@ -320,6 +320,18 @@ subprojects {
         }
     }
 
+    // Give bundle consumers just the EAR. The Java plugin also produces a descriptor JAR.
+    pluginManager.withPlugin('ear') {
+        def bundle = tasks.named('ear')
+        configurations.consumable('earElements') {
+            outgoing.artifact(bundle)
+        }
+        publishing.publications.named('nebula', MavenPublication) {
+            artifact bundle
+            pom.withXml { asNode().appendNode('packaging', 'ear') }
+        }
+    }
+
     if (project.hasProperty('minCoverageRatio')) {
         def minimumRatio = (project.findProperty('minCoverageRatio') ?: '0.75') as BigDecimal
         scoverage.minimumRate = minimumRatio

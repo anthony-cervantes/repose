@@ -72,10 +72,10 @@ dependencies {
     testImplementation "io.opentracing:opentracing-mock"
     testImplementation project(":repose-aggregator:commons:commons-test")
 
-    testEar project(path: ":repose-aggregator:tests:test-bundles:core-test-filter-bundle", configuration: "archives")
-    testEar project(path: ":repose-aggregator:tests:test-bundles:busted-application-name-ear", configuration: "archives")
-    testEar project(path: ":repose-aggregator:tests:test-bundles:busted-web-fragment-ear", configuration: "archives")
-    testEar project(path: ":repose-aggregator:tests:test-bundles:second-filter-bundle", configuration: "archives")
+    testEar project(path: ":repose-aggregator:tests:test-bundles:core-test-filter-bundle", configuration: "earElements")
+    testEar project(path: ":repose-aggregator:tests:test-bundles:busted-application-name-ear", configuration: "earElements")
+    testEar project(path: ":repose-aggregator:tests:test-bundles:busted-web-fragment-ear", configuration: "earElements")
+    testEar project(path: ":repose-aggregator:tests:test-bundles:second-filter-bundle", configuration: "earElements")
 }
 
 sourceSets.main.scala.srcDir "src/main/java"
@@ -88,7 +88,6 @@ compileTestGroovy.dependsOn compileTestScala
 def earDirectory = layout.buildDirectory.dir('earFiles')
 def copyEars = tasks.register('copyEars', Sync) {
     from configurations.testEar
-    include '*.ear'
     into earDirectory
 }
 

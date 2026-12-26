@@ -6,7 +6,3 @@ dependencies {
     compileOnly 'jakarta.inject:jakarta.inject-api'
     compileOnly 'org.apache.commons:commons-lang3'
 }
-
-dependencyCheck {
-    skip = true
-}

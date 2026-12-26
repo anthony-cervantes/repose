@@ -4,7 +4,3 @@ dependencies {
     api 'org.apache.commons:commons-lang3'
     api project(':repose-aggregator:tests:test-bundles:classloader-dependency-one')
 }
-
-dependencyCheck {
-    skip = true
-}

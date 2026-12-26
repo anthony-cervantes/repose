@@ -26,14 +26,14 @@ dependencies {
 
     integrationTestRunnable project(path: ":repose-aggregator:artifacts:valve", configuration: "fatJar")
 
-    integrationTestBundle project(path: ":repose-aggregator:artifacts:filter-bundle", configuration: "archives")
-    integrationTestBundle project(path: ":repose-aggregator:artifacts:extensions-filter-bundle", configuration: "archives")
-    integrationTestBundle project(path: ":repose-aggregator:artifacts:experimental-filter-bundle", configuration: "archives")
-    integrationTestBundle project(path: ":repose-aggregator:tests:test-bundles:classloader-bundle-one", configuration: "archives")
-    integrationTestBundle project(path: ":repose-aggregator:tests:test-bundles:classloader-bundle-two", configuration: "archives")
-    integrationTestBundle project(path: ":repose-aggregator:tests:test-bundles:classloader-bundle-three", configuration: "archives")
-    integrationTestBundle project(path: ":repose-aggregator:tests:test-bundles:classloader-bundle-four", configuration: "archives")
-    integrationTestBundle project(path: ":repose-aggregator:tests:test-bundles:classloader-bundle-five", configuration: "archives")
+    integrationTestBundle project(path: ":repose-aggregator:artifacts:filter-bundle", configuration: "earElements")
+    integrationTestBundle project(path: ":repose-aggregator:artifacts:extensions-filter-bundle", configuration: "earElements")
+    integrationTestBundle project(path: ":repose-aggregator:artifacts:experimental-filter-bundle", configuration: "earElements")
+    integrationTestBundle project(path: ":repose-aggregator:tests:test-bundles:classloader-bundle-one", configuration: "earElements")
+    integrationTestBundle project(path: ":repose-aggregator:tests:test-bundles:classloader-bundle-two", configuration: "earElements")
+    integrationTestBundle project(path: ":repose-aggregator:tests:test-bundles:classloader-bundle-three", configuration: "earElements")
+    integrationTestBundle project(path: ":repose-aggregator:tests:test-bundles:classloader-bundle-four", configuration: "earElements")
+    integrationTestBundle project(path: ":repose-aggregator:tests:test-bundles:classloader-bundle-five", configuration: "earElements")
 }
 
 def reposeHome = layout.buildDirectory.dir('repose_home')
@@ -43,7 +43,6 @@ def copyArtifacts = tasks.register('copyArtifacts', Sync) {
     into reposeHome
     from configurations.integrationTestRunnable
     from(configurations.integrationTestBundle) {
-        include '*.ear'
         into 'artifacts'
     }
 }
