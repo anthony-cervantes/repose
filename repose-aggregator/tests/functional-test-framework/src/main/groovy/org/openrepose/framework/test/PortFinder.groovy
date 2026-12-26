@@ -20,51 +20,24 @@
 
 package org.openrepose.framework.test
 
-import groovy.util.logging.Log4j
-
-@Log4j
 @Singleton
 class PortFinder {
-    final int DEFAULT_START_PORT = 10000
-    final int DEFAULT_WAIT_TIME_MS = 100
-
     int maxPort = 65535
-    int sleepTime = DEFAULT_WAIT_TIME_MS
-    int startPort = DEFAULT_START_PORT
-
+    int startPort = 10000
     private int currentPort = startPort
 
     synchronized int getNextOpenPort() {
-        // todo: consider using new ServerSocket(0).getLocalPort() instead of all of this, but then you would be getting
-        // todo: ports in the range where ports are frequently handed out for such things.  It may not be safe enough to
-        // todo: count on them still being available between the time we confirm they're good in this method and the
-        // todo: time Repose actually uses it.  ¯\_(ツ)_/¯
-        if (currentPort < startPort) {
-            // startPort must have changed, update the currentPort
-            currentPort = startPort
-        }
-
+        currentPort = Math.max(currentPort, startPort)
         while (currentPort <= maxPort) {
+            int candidate = currentPort++
             try {
-                log.debug "Checking if port $currentPort is available..."
-                new Socket("localhost", currentPort)
-            } catch (ConnectException e) {
-                log.debug "...port $currentPort is available."
-                currentPort++
-                return currentPort - 1
-            } catch (IOException e) {
-                log.info "...port $currentPort does not seem to be available."
-                log.trace "Exception details: ", e
-            } catch (Exception e) {
-                log.warn "Got an exception: $e"
-                throw e
+                // Test binding locally without connecting to an unrelated service.
+                new ServerSocket(candidate).close()
+                return candidate
+            } catch (IOException ignored) {
+                // Another service is using this port.
             }
-
-            log.trace "Taking a nap before trying the next port..."
-            Thread.sleep(sleepTime)
-            currentPort++
         }
-
-        throw new SocketException("Ran out of ports")
+        throw new SocketException('Ran out of ports')
     }
 }

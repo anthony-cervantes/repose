@@ -23,13 +23,6 @@ import java.util.concurrent.TimeUnit
 
 class TestUtils {
 
-    def static String getJvmProcesses() {
-        def runningJvms = "jps -v".execute()
-        runningJvms.waitFor()
-
-        return runningJvms.in.text
-    }
-
     /**
      * Takes a boolean closure that will indicate whatever it's looking for
      * If the timeout hits, it's going to fail via throwing an exception

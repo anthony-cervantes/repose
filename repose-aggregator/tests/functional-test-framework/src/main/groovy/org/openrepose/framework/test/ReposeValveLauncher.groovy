@@ -19,13 +19,13 @@
  */
 package org.openrepose.framework.test
 
-import org.linkedin.util.clock.SystemClock
 import org.openrepose.commons.config.parser.jaxb.JaxbConfigurationParser
 import org.openrepose.commons.config.resource.impl.BufferedURLConfigurationResource
 import org.openrepose.core.systemmodel.config.SystemModel
 import org.openrepose.framework.test.client.jmx.JmxClient
 
-import javax.management.ObjectName
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
 import static org.linkedin.groovy.util.concurrent.GroovyConcurrentUtils.waitForCondition
@@ -37,16 +37,16 @@ class ReposeValveLauncher extends ReposeLauncher {
     String reposeJar
     String configDir
 
-    def clock = SystemClock.INSTANCE
-
     def reposeEndpoint
     int reposePort
 
     JmxClient jmx
     def jmxPort = null
     def debugPort = null
-    def classPaths = []
-    def additionalEnvironment = [:]
+    private final Map<String, String> additionalEnvironment = [:]
+
+    // Parallel Gradle workers may be running their own Repose instances.
+    private static final Set<Process> CHILDREN = ConcurrentHashMap.newKeySet()
 
     static def DEFAULT_REPOSE_XMX = "1024M"
     static def DEFAULT_REPOSE_XMS = "512M"
@@ -82,118 +82,66 @@ class ReposeValveLauncher extends ReposeLauncher {
 
     void start(Map params) {
 
-        boolean killOthersBeforeStarting = true
-        if (params.containsKey("killOthersBeforeStarting")) {
-            killOthersBeforeStarting = params.killOthersBeforeStarting
-        }
-        boolean waitOnJmxAfterStarting = true
-        if (params.containsKey("waitOnJmxAfterStarting")) {
-            waitOnJmxAfterStarting = params.waitOnJmxAfterStarting
-        }
-
-        String nodeId = params.get('nodeId', "")
-
-        def reposeXmx = params.get('reposeXmx', DEFAULT_REPOSE_XMX)
-        def reposeXms = params.get('reposeXms', DEFAULT_REPOSE_XMS)
-        start(killOthersBeforeStarting, waitOnJmxAfterStarting, nodeId, reposeXmx, reposeXms)
+        start(params.getOrDefault('killOthersBeforeStarting', true),
+              params.getOrDefault('waitOnJmxAfterStarting', true),
+              params.getOrDefault('nodeId', ''),
+              params.getOrDefault('reposeXmx', DEFAULT_REPOSE_XMX),
+              params.getOrDefault('reposeXms', DEFAULT_REPOSE_XMS))
     }
 
-    /**
-     * TODO: need to know what node in the system model we care about. There might be many, for multiple local node testing...
-     * @param killOthersBeforeStarting
-     * @param waitOnJmxAfterStarting
-     */
-    void start(boolean killOthersBeforeStarting, boolean waitOnJmxAfterStarting, String nodeId, String xmx = DEFAULT_REPOSE_XMX, String xms = DEFAULT_REPOSE_XMS) {
-
-        File jarFile = new File(reposeJar)
-        if (!jarFile.exists() || !jarFile.isFile()) {
-            throw new FileNotFoundException("Missing or invalid Repose Valve Jar file.")
+    void start(boolean killOthersBeforeStarting, boolean waitOnJmxAfterStarting, String nodeId,
+               String xmx = DEFAULT_REPOSE_XMX, String xms = DEFAULT_REPOSE_XMS) {
+        if (!new File(reposeJar).isFile()) {
+            throw new FileNotFoundException("Missing or invalid Repose Valve JAR: $reposeJar")
         }
-
-        File configFolder = new File(configDir)
-        if (!configFolder.exists() || !configFolder.isDirectory()) {
-            throw new FileNotFoundException("Missing or invalid configuration folder.")
+        if (!new File(configDir).isDirectory()) {
+            throw new FileNotFoundException("Missing or invalid configuration directory: $configDir")
         }
 
         if (killOthersBeforeStarting) {
-            waitForCondition(clock, '5s', '1s') {
-                killIfUp()
-                !isUp()
-            }
+            CHILDREN.each { child -> stopProcess(child, 5000, false) }
         }
 
-        def jmxprops = ""
-        def debugProps = ""
-        def jacocoProps = ""
-        def javaArgs = ""
-        def classPath = ""
-
+        jmxPort = jmxPort ?: PortFinder.instance.getNextOpenPort()
+        def command = [
+            new File(System.getProperty('java.home'), 'bin/java').absolutePath,
+            '-Djava.util.logging.manager=org.apache.logging.log4j.jul.LogManager',
+            "-Xmx$xmx", "-Xms$xms", '-XX:+HeapDumpOnOutOfMemoryError',
+            "-Dcom.sun.management.jmxremote.port=$jmxPort",
+            '-Dcom.sun.management.jmxremote.host=127.0.0.1',
+            '-Djava.rmi.server.hostname=127.0.0.1',
+            '-Dcom.sun.management.jmxremote.authenticate=false',
+            '-Dcom.sun.management.jmxremote.ssl=false',
+            '-Dcom.sun.management.jmxremote.local.only=true'
+        ]
         if (debugEnabled) {
-            if (!debugPort) {
-                debugPort = PortFinder.instance.getNextOpenPort()
-            }
-            debugProps = "-Xdebug -Xrunjdwp:transport=dt_socket,address=${debugPort},server=y,suspend="
-            if (doSuspend) {
-                debugProps += "y"
-                println("\n\n~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n\nConnect debugger to repose on port: ${debugPort}\n\n~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n\n")
-            } else {
-                debugProps += "n"
-            }
+            debugPort = debugPort ?: PortFinder.instance.getNextOpenPort()
+            command << "-agentlib:jdwp=transport=dt_socket,address=$debugPort,server=y,suspend=${doSuspend ? 'y' : 'n'}"
+            if (doSuspend) println("Connect the debugger to port $debugPort to continue")
         }
 
-        if (!jmxPort) {
-            jmxPort = PortFinder.instance.getNextOpenPort()
-        }
-        jmxprops = "-Dspock=spocktest -Dcom.sun.management.jmxremote.port=${jmxPort} -Dcom.sun.management.jmxremote.authenticate=false -Dcom.sun.management.jmxremote.ssl=false -Dcom.sun.management.jmxremote.local.only=true"
+        def coverage = System.getProperty('jacocoArguments')
+        if (coverage) command << coverage
+        command.addAll(System.getProperty('javaArguments', '').tokenize())
+        command.addAll(['-jar', reposeJar, '-c', configDir])
 
-        if (!classPaths.isEmpty()) {
-            classPath = "-cp " + (classPaths as Set).join(";")
-        }
-
-        if (System.getProperty('jacocoArguments')) {
-            jacocoProps = System.getProperty('jacocoArguments')
-        }
-
-        if (System.getProperty('javaArguments')) {
-            javaArgs = System.getProperty('javaArguments')
-        }
-
-        //TODO: possibly add a -Dlog4j.configurationFile to the guy so that we can load a different log4j config for early logging
-
-        //Prepended the JUL logging manager from log4j2 so I can capture JUL logs, which are things in the JVM (like JMX)
-        def cmd = "java -Djava.util.logging.manager=org.apache.logging.log4j.jul.LogManager -Xmx${xmx} -Xms${xms} -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp/dump-${debugPort}.hprof $classPath $debugProps $jmxprops $jacocoProps $javaArgs -jar $reposeJar -c $configDir"
-        println("Starting repose: $cmd")
-
-        def th = new Thread({
-            //Construct a new environment, including all from the previous, and then overriding with our new one
-            def newEnv = new HashMap<String, String>()
-            newEnv.putAll(System.getenv())
-
-            additionalEnvironment.each { k, v ->
-                newEnv.put(k, v) //Should override anything, if there's anything to override
-            }
-            def envList = newEnv.collect { k, v -> "$k=$v" }
-            this.process = cmd.execute(envList, null)
-            this.process.consumeProcessOutput(System.out, System.err)
-        })
-
-        th.run()
-        th.join()
-
-        def jmxUrl = "service:jmx:rmi:///jndi/rmi://localhost:${jmxPort}/jmxrmi"
+        def builder = new ProcessBuilder(command.collect { it.toString() })
+        builder.environment().putAll(additionalEnvironment)
+        Process child = builder.start()
+        this.process = child
+        CHILDREN.add(child)
+        child.onExit().thenRun { CHILDREN.remove(child) }
+        child.consumeProcessOutput(System.out, System.err)
 
         if (waitOnJmxAfterStarting) {
+            def jmxUrl = "service:jmx:rmi:///jndi/rmi://127.0.0.1:${jmxPort}/jmxrmi"
             waitForCondition(clock, '60s', '1s') {
                 connectViaJmxRemote(jmxUrl)
             }
-            if (nodeId) {
-                print("Waiting for repose node: ${nodeId} to start: ")
-            } else {
-                print("Waiting for repose auto-guessed node to start: ")
-            }
-
+            String expectedNode = nodeId ?: singleNodeId()
+            print("Waiting for Repose node ${expectedNode} to start: ")
             waitForCondition(clock, "${MAX_STARTUP_TIME}s", '1s') {
-                isReposeNodeUp(nodeId)
+                isReposeNodeUp(expectedNode)
             }
         }
     }
@@ -213,33 +161,27 @@ class ReposeValveLauncher extends ReposeLauncher {
     }
 
     void stop(Map params) {
-        def timeout = params?.timeout ?: 45000
-        def throwExceptionOnKill = true
-
-        if (params.containsKey("throwExceptionOnKill")) {
-            throwExceptionOnKill = params.throwExceptionOnKill
-        }
-
-        stop(timeout, throwExceptionOnKill)
+        stop(params.getOrDefault('timeout', 45000), params.getOrDefault('throwExceptionOnKill', true))
     }
 
     void stop(int timeout, boolean throwExceptionOnKill) {
         try {
-            println("Stopping Repose");
-            this.process?.destroy()
+            jmx?.close()
+        } catch (IOException ignored) {
+            // The child may already have exited.
+        } finally {
+            jmx = null
+            stopProcess(process, timeout, throwExceptionOnKill)
+        }
+    }
 
-            print("Waiting for Repose to shutdown")
-            waitForCondition(clock, "${timeout}", '1s') {
-                print(".")
-                !isUp()
-            }
-
-            println()
-        } catch (IOException ioex) {
-            this.process.waitForOrKill(5000)
-            killIfUp()
-            if (throwExceptionOnKill) {
-                throw new TimeoutException("An error occurred while attempting to stop Repose Controller. Reason: ${ioex.getMessage()}", ioex)
+    private static void stopProcess(Process child, int timeout, boolean throwExceptionOnKill) {
+        if (!child?.alive) return
+        child.destroy()
+        if (!child.waitFor(timeout, TimeUnit.MILLISECONDS)) {
+            child.destroyForcibly()
+            if (!child.waitFor(5, TimeUnit.SECONDS) || throwExceptionOnKill) {
+                throw new TimeoutException("Repose did not shut down within ${timeout}ms")
             }
         }
     }
@@ -255,87 +197,27 @@ class ReposeValveLauncher extends ReposeLauncher {
         this.doSuspend = true
     }
 
-    @Override
-    void addToClassPath(String path) {
-        classPaths.add(path)
-    }
-
-    /**
-     * This takes a single string and will append it to the list of environment vars to be set for the .execute() method
-     * Following docs from: http://groovy.codehaus.org/groovy-jdk/java/lang/String.html#execute%28java.util.List,%20java.io.File%29
-     * @param environmentPair
-     */
     void addToEnvironment(String key, String value) {
         additionalEnvironment.put(key, value)
     }
 
-    /**
-     * TODO: introspect the system model for expected filters in filter chain and validate that they
-     * are all present and accounted for
-     * @return
-     */
+    private String singleNodeId() {
+        def systemModel = configurationProvider.getSystemModel()
+        def xsd = getClass().getResource('/META-INF/schema/system-model/system-model.xsd')
+        def parser = new JaxbConfigurationParser(SystemModel.class, xsd, getClass().getClassLoader())
+        def nodes = parser.read(new BufferedURLConfigurationResource(systemModel.toURI().toURL())).nodes.node
+        if (nodes.size() != 1) {
+            throw new IllegalArgumentException('Specify nodeId when the system model has multiple nodes')
+        }
+        return nodes.first().id
+    }
+
     private boolean isReposeNodeUp(String nodeId) {
-        print('.')
+        def beans = jmx.getMBeans('*:001="org",002="openrepose",003="core",004="services",005="jmx",006="ConfigurationInformation"')
+        if (!beans) return false
 
-        //Marshal the SystemModel if possible, and try to get information from it about which node we care about....
-        def systemModelFile = configurationProvider.getSystemModel()
-        def systemModelXSDUrl = getClass().getResource("/META-INF/schema/system-model/system-model.xsd")
-        def parser = new JaxbConfigurationParser(SystemModel.class, systemModelXSDUrl, this.getClass().getClassLoader())
-        def systemModel = (SystemModel) parser.read(new BufferedURLConfigurationResource(systemModelFile.toURI().toURL()))
-
-        //If the systemModel didn't validate, we're going to toss an exception here, which is fine
-
-        //Get the systemModel node, if there's only one we can guess. If there's many, bad things happen.
-        if (!nodeId) {
-            def nodes = systemModel.nodes.node
-            if (nodes.size() == 1) {
-                nodeId = nodes.head().id
-            } else {
-                throw new Exception("Unable to guess what nodeID you want")
-            }
-        }
-
-        // First query for the mbean.  The name of the mbean is partially configurable, so search for a match.
-        def HashSet cfgBean = (HashSet) jmx.getMBeans('*:001=\"org\",002=\"openrepose\",003=\"core\",004=\"services\",005=\"jmx\",006=\"ConfigurationInformation\"')
-        if (cfgBean == null || cfgBean.isEmpty()) {
-            return false
-        }
-
-        def String beanName = cfgBean.iterator().next().getObjectName().toString()
-
-        //Doing the JMX invocation here, because it's kinda ugly
-        Object[] opParams = [nodeId]
-        String[] opSignature = [String.class.getName()]
-
-        //Invoke the 'is repose ready' bit on it
-        def nodeIsReady = jmx.server.invoke(new ObjectName(beanName), "isNodeReady", opParams, opSignature)
-        return nodeIsReady
-    }
-
-    @Override
-    boolean areAnyUp() {
-        println TestUtils.getJvmProcesses()
-        return TestUtils.getJvmProcesses().contains("repose.jar")
-    }
-
-    private static void killIfUp() {
-        String processes = TestUtils.getJvmProcesses()
-        def regex = /(\d*) repose.jar .*spocktest .*/
-        def matcher = (processes =~ regex)
-        if (matcher.size() > 0) {
-
-            for (int i = 1; i <= matcher.size(); i++) {
-                String pid = matcher[0][i]
-
-                if (pid != null && !pid.isEmpty()) {
-                    println("Killing running repose process: " + pid)
-                    Runtime rt = Runtime.getRuntime();
-                    if (System.getProperty("os.name").toLowerCase().indexOf("windows") > -1)
-                        rt.exec("taskkill " + pid.toInteger());
-                    else
-                        rt.exec("kill -9 " + pid.toInteger());
-                }
-            }
-        }
+        Object[] arguments = [nodeId]
+        String[] signature = [String.class.name]
+        return jmx.server.invoke(beans.first().objectName, 'isNodeReady', arguments, signature)
     }
 }

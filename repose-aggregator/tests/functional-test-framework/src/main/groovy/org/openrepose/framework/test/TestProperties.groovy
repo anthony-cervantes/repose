@@ -26,10 +26,7 @@ class TestProperties {
     String logFile
     String logFilePattern
     String configTemplates
-    String connFramework
-    String reposeContainer = "valve"
     String reposeVersion
-    String userRole
     String reposeHome
     String testRootDirectory
 
@@ -38,13 +35,6 @@ class TestProperties {
     }
 
     String reposeJar
-    String mocksWar
-
-    int reposeMajorVersion
-    int reposeMinorVersion
-    int reposeFilterVersion
-    int reposePatchVersion
-
     int reposePort
 
     // Property settings that aren't set for every test
@@ -63,79 +53,42 @@ class TestProperties {
     PortFinder portFinder = PortFinder.instance
 
     TestProperties(String testRunDirectory = null) {
-        // Open a stream of the default properties, which should always be available.
-        InputStream defaultPropertiesStream = ClassLoader.getSystemResource("default-repose-test.properties").openStream()
-
-        defaultPropertiesStream.withCloseable {
-            // Locate user properties, or throw an exception if user properties cannot be located.
-            URL userPropertiesUrl = ClassLoader.getSystemResource("repose-test.properties")
-            if (userPropertiesUrl == null) {
-                throw new RuntimeException("Failure in setup of test: unable to read property files")
-            }
-
-            // Open a stream of the user properties.
-            InputStream userPropertiesStream = userPropertiesUrl.openStream()
-
-            userPropertiesStream.withCloseable {
-                try {
-                    // Set properties
-                    Properties properties = new Properties()
-                    properties.load(defaultPropertiesStream)
-                    properties.load(userPropertiesStream)
-
-                    runDirectory = testRunDirectory ? properties.getProperty("test.root.directory") + "/test-homes/" + testRunDirectory : properties.getProperty("repose.home")
-
-                    testRootDirectory = properties.getProperty("test.root.directory")
-                    configDirectory = runDirectory + properties.getProperty("repose.config.directory")
-                    configTemplates = properties.getProperty("repose.config.templates")
-                    logFile = runDirectory + properties.getProperty("repose.log.name")
-                    logFilePattern = runDirectory + properties.getProperty("repose.log.pattern")
-
-                    connFramework = "jersey"
-                    def value = properties.getProperty("repose.container")
-                    if (value) {
-                        reposeContainer = value
-                    }
-
-                    reposeJar = properties.getProperty("repose.jar")
-
-                    int portStart = properties.getProperty("port.finder.port.start") as int
-                    int portMax = properties.getProperty("port.finder.port.max") as int
-                    def workerIdPropertyName = properties.getProperty("port.finder.property.name.worker.id")
-                    int workerId = System.getProperty(workerIdPropertyName, '1') as int
-                    int portRange = properties.getProperty("port.finder.port.range") as int
-                    portFinder.startPort = portStart + (workerId * portRange)
-                    portFinder.maxPort = portMax
-
-                    reposePort = portFinder.getNextOpenPort()
-
-
-                    targetPort = portFinder.getNextOpenPort()
-                    targetPort2 = portFinder.getNextOpenPort()
-                    identityPort = portFinder.getNextOpenPort()
-                    identityPort2 = portFinder.getNextOpenPort()
-                    valkyriePort = portFinder.getNextOpenPort()
-                    atomPort = portFinder.getNextOpenPort()
-                    atomPort2 = portFinder.getNextOpenPort()
-                    phonehomePort = portFinder.getNextOpenPort()
-                    collectorTracingPort = portFinder.getNextOpenPort()
-                    agentTracingPort = portFinder.getNextOpenPort()
-                    targetHostname = properties.getProperty("target.hostname")
-                    reposeVersion = properties.getProperty("repose.version")
-
-                    def reposeVersionMatcher = reposeVersion =~ /\.?(\d)/
-                    reposeMajorVersion = Integer.parseInt(reposeVersionMatcher[0][1] as String)
-                    reposeMinorVersion = Integer.parseInt(reposeVersionMatcher[1][1] as String)
-                    reposeFilterVersion = Integer.parseInt(reposeVersionMatcher[2][1] as String)
-                    reposePatchVersion = Integer.parseInt(reposeVersionMatcher[3][1] as String)
-                    reposeHome = properties.getProperty("repose.home")
-                    mocksWar = properties.getProperty("mocks.war")
-                    userRole = "foyer"
-                } catch (Exception e) {
-                    throw new RuntimeException("Failure in setup of test: unable to read property files", e)
-                }
-            }
+        def properties = new Properties()
+        for (String name in ['default-repose-test.properties', 'repose-test.properties']) {
+            URL resource = TestProperties.classLoader.getResource(name)
+            if (!resource) throw new FileNotFoundException("Missing test properties: $name")
+            resource.withInputStream { properties.load(it) }
         }
+
+        testRootDirectory = properties.getProperty('test.root.directory')
+        reposeHome = properties.getProperty('repose.home')
+        runDirectory = testRunDirectory ? "$testRootDirectory/test-homes/$testRunDirectory" : reposeHome
+        configDirectory = runDirectory + properties.getProperty('repose.config.directory')
+        configTemplates = properties.getProperty('repose.config.templates')
+        logFile = runDirectory + properties.getProperty('repose.log.name')
+        logFilePattern = runDirectory + properties.getProperty('repose.log.pattern')
+        reposeJar = properties.getProperty('repose.jar')
+        reposeVersion = properties.getProperty('repose.version')
+        targetHostname = properties.getProperty('target.hostname')
+
+        int portStart = properties.getProperty('port.finder.port.start') as int
+        int portRange = properties.getProperty('port.finder.port.range') as int
+        def workerProperty = properties.getProperty('port.finder.property.name.worker.id')
+        int workerId = System.getProperty(workerProperty, '1') as int
+        portFinder.startPort = portStart + (workerId * portRange)
+        portFinder.maxPort = properties.getProperty('port.finder.port.max') as int
+
+        reposePort = portFinder.getNextOpenPort()
+        targetPort = portFinder.getNextOpenPort()
+        targetPort2 = portFinder.getNextOpenPort()
+        identityPort = portFinder.getNextOpenPort()
+        identityPort2 = portFinder.getNextOpenPort()
+        valkyriePort = portFinder.getNextOpenPort()
+        atomPort = portFinder.getNextOpenPort()
+        atomPort2 = portFinder.getNextOpenPort()
+        phonehomePort = portFinder.getNextOpenPort()
+        collectorTracingPort = portFinder.getNextOpenPort()
+        agentTracingPort = portFinder.getNextOpenPort()
     }
 
     def getDefaultTemplateParams() {

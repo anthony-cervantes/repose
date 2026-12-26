@@ -25,7 +25,6 @@ dependencies {
     integrationTestImplementation "com.google.guava:guava"
 
     integrationTestRunnable project(path: ":repose-aggregator:artifacts:valve", configuration: "fatJar")
-    integrationTestRunnable project(path: ":repose-aggregator:tests:mocks-servlet", configuration: "archives")
 
     integrationTestBundle project(path: ":repose-aggregator:artifacts:filter-bundle", configuration: "archives")
     integrationTestBundle project(path: ":repose-aggregator:artifacts:extensions-filter-bundle", configuration: "archives")
@@ -37,72 +36,34 @@ dependencies {
     integrationTestBundle project(path: ":repose-aggregator:tests:test-bundles:classloader-bundle-five", configuration: "archives")
 }
 
-task copyArtifacts() {
-    dependsOn(":repose-aggregator:artifacts:valve:shadowJar",
-              ":repose-aggregator:tests:mocks-servlet:war",
-              ":repose-aggregator:tests:mocks-servlet:war",
-              ":repose-aggregator:artifacts:filter-bundle:ear",
-              ":repose-aggregator:artifacts:extensions-filter-bundle:ear",
-              ":repose-aggregator:artifacts:experimental-filter-bundle:ear",
-              ":repose-aggregator:tests:test-bundles:classloader-bundle-one:ear",
-              ":repose-aggregator:tests:test-bundles:classloader-bundle-two:ear",
-              ":repose-aggregator:tests:test-bundles:classloader-bundle-three:ear",
-              ":repose-aggregator:tests:test-bundles:classloader-bundle-four:ear",
-              ":repose-aggregator:tests:test-bundles:classloader-bundle-five:ear")
-    ext.outputDir = "$buildDir/repose_home"
-    inputs.files(configurations.integrationTestRunnable,
-                 configurations.integrationTestBundle)
-    outputs.dir outputDir
+def reposeHome = layout.buildDirectory.dir('repose_home')
+def configTemplates = layout.buildDirectory.dir('configs')
 
-    doLast {
-        //copy the runnables
-        file(outputDir).mkdirs()
-        copy {
-            from configurations.integrationTestRunnable.files
-            into outputDir
-        }
-
-        //copy the bundles
-        file("$outputDir/artifacts").mkdirs()
-        copy {
-            from configurations.integrationTestBundle.files
-            into "$outputDir/artifacts"
-        }
+def copyArtifacts = tasks.register('copyArtifacts', Sync) {
+    into reposeHome
+    from configurations.integrationTestRunnable
+    from(configurations.integrationTestBundle) {
+        include '*.ear'
+        into 'artifacts'
     }
 }
 
-task copyConfigs() {
-    ext.outputDir = "$buildDir/configs"
-    inputs.dir "$projectDir/src/integrationTest/configs"
-    outputs.dir outputDir
-
-    doLast {
-        //copy the configs
-        file(outputDir).mkdirs()
-        copy {
-            from "$projectDir/src/integrationTest/configs"
-            into outputDir
-        }
-    }
+def copyConfigs = tasks.register('copyConfigs', Sync) {
+    into configTemplates
+    from 'src/integrationTest/configs'
 }
 
 integrationTest.dependsOn copyArtifacts, copyConfigs
 
-def container = "valve"
-def targetHostName = "localhost"
-def valveFileName = tasks.getByPath(":repose-aggregator:artifacts:valve:shadowJar").archiveFileName.get()
-def mocksFileName = tasks.getByPath(":repose-aggregator:tests:mocks-servlet:war").archiveFileName.get()
+def valveFileName = tasks.getByPath(':repose-aggregator:artifacts:valve:shadowJar').archiveFileName.get()
 
 processIntegrationTestResources {
     expand(
-        reposeHome: copyArtifacts.outputDir,
+        reposeHome: reposeHome.get().asFile,
         version: version,
-        testRootDir: buildDir,
-        configTemplates: copyConfigs.outputDir,
-        reposeContainer: container,
-        valveLocation: "${copyArtifacts.outputDir}/$valveFileName",
-        mocksLocation: "${copyArtifacts.outputDir}/$mocksFileName",
-        targetHostname: targetHostName
+        testRootDir: layout.buildDirectory.get().asFile,
+        configTemplates: configTemplates.get().asFile,
+        valveLocation: reposeHome.get().file(valveFileName).asFile
     )
 }
 

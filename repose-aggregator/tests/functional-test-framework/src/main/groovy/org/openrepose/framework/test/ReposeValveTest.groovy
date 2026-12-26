@@ -22,7 +22,6 @@ package org.openrepose.framework.test
 import org.apache.commons.io.FileUtils
 import org.linkedin.util.clock.SystemClock
 import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
 import spock.lang.Shared
 import spock.lang.Specification
 
@@ -52,9 +51,6 @@ abstract class ReposeValveTest extends Specification {
     @Shared
     def ReposeLogSearch reposeLogSearch
 
-    @Shared
-    int clientId = 0
-
     def setupSpec() {
 
         String className = this.getClass().canonicalName
@@ -70,7 +66,7 @@ abstract class ReposeValveTest extends Specification {
 
         repose = new ReposeValveLauncher(reposeConfigProvider, properties)
         repose.enableDebug()
-        reposeLogSearch = new ReposeLogSearch(logFile);
+        reposeLogSearch = new ReposeLogSearch(logFile)
     }
 
     def cleanupSpec() {
@@ -82,13 +78,6 @@ abstract class ReposeValveTest extends Specification {
         FileUtils.deleteQuietly(new File(logFile))
     }
 
-    /**
-     * This needs to be the default way to determine if repose is ready to serve requests I think...
-     * @param responseCode
-     * @param throwException
-     * @param checkLogMessage
-     * @return
-     */
     def waitUntilReadyToServiceRequests(String responseCode = '200',
                                         boolean throwException = true,
                                         boolean checkLogMessage = false) {
@@ -97,7 +86,6 @@ abstract class ReposeValveTest extends Specification {
         def logSearch = new ReposeLogSearch(properties.logFile)
         if (checkLogMessage)
             logSearch.cleanLog()
-        MessageChain mc
         try {
             waitForCondition(clock, "${MAX_STARTUP_TIME}s", '1s', {
                 if (checkLogMessage &&
@@ -107,24 +95,17 @@ abstract class ReposeValveTest extends Specification {
                     return true
                 }
                 try {
-                    mc = innerDeproxy.makeRequest(url: reposeEndpoint)
-                } catch (Exception e) {
-                }
-                if (mc != null) {
-                    println mc.receivedResponse.code
-                    return mc.receivedResponse.code.equals(responseCode)
-                } else {
-                    return false
+                    innerDeproxy.makeRequest(url: reposeEndpoint).receivedResponse.code == responseCode
+                } catch (Exception ignored) {
+                    false
                 }
             })
         } catch (TimeoutException exc) {
-            if (throwException) {
-                throw exc
-            } else {
-                return false
-            }
+            if (throwException) throw exc
+            return false
+        } finally {
+            innerDeproxy.shutdown()
         }
-
     }
 
     def waitForHttpClientRequestCacheToClear(long timeoutMilliseconds = 500) {
@@ -142,10 +123,6 @@ abstract class ReposeValveTest extends Specification {
         return properties.getReposeEndpoint()
     }
 
-    def getConnFramework() {
-        return properties.getConnFramework()
-    }
-
     def getConfigTemplates() {
         return properties.getConfigTemplates()
     }
@@ -157,10 +134,4 @@ abstract class ReposeValveTest extends Specification {
     def getLogFile() {
         return properties.getLogFile()
     }
-
-    def getReposeContainer() {
-        return properties.getReposeContainer()
-    }
-
-
 }
