@@ -20,54 +20,13 @@
 package features.filters.compression
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
 import spock.lang.Unroll
 
-import java.util.zip.Deflater
-import java.util.zip.GZIPOutputStream
-
 @Tag("scaffold.category.Filters")
-class CompressionHeaderTest extends ReposeValveTest {
-    def static String content = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Morbi pretium non mi ac " +
-            "malesuada. Integer nec est turpis duis."
-    def static byte[] gzipCompressedContent = compressGzipContent(content)
-    def static byte[] deflateCompressedContent = compressDeflateContent(content)
-    def static byte[] falseZip = content.getBytes()
-
-    def static compressGzipContent(String content) {
-        def ByteArrayOutputStream out = new ByteArrayOutputStream(content.length())
-        def GZIPOutputStream gzipOut = new GZIPOutputStream(out)
-        gzipOut.write(content.getBytes())
-        gzipOut.close()
-        byte[] compressedContent = out.toByteArray();
-        out.close()
-        return compressedContent
-    }
-
-    def static compressDeflateContent(String content) {
-        Deflater deflater = new Deflater();
-        deflater.setInput(content.getBytes());
-
-        ByteArrayOutputStream outputStream = new ByteArrayOutputStream(content.getBytes().length);
-
-        deflater.finish();
-        byte[] buffer = new byte[1024];
-        while (!deflater.finished()) {
-            int count = deflater.deflate(buffer); // returns the generated code... index
-            outputStream.write(buffer, 0, count);
-        }
-        outputStream.close();
-        byte[] output = outputStream.toByteArray();
-        return output;
-    }
-
-    def String convertStreamToString(byte[] input) {
-        return new Scanner(new ByteArrayInputStream(input)).useDelimiter("\\A").next();
-    }
-
+class CompressionHeaderTest extends CompressionRequestSpec {
     def setupSpec() {
         deproxy = new Deproxy()
         deproxy.addEndpoint(properties.targetPort)
@@ -76,73 +35,6 @@ class CompressionHeaderTest extends ReposeValveTest {
         repose.configurationProvider.applyConfigs("common", params)
         repose.configurationProvider.applyConfigs("features/filters/compression", params)
         repose.start()
-    }
-
-    @Unroll
-    def "when a compressed request is sent to Repose, Content-Encoding header is removed after decompression (#encoding)"() {
-        when:
-        "the compressed content is sent to the origin service through Repose with encoding " + encoding
-        def MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, method: "POST", headers: ["Content-Encoding": encoding],
-                requestBody: zippedContent)
-
-
-        then: "the compressed content should be decompressed and the content-encoding header should be absent"
-        mc.sentRequest.headers.contains("Content-Encoding")
-        mc.handlings.size == 1
-        !mc.handlings[0].request.headers.contains("Content-Encoding")
-        mc.sentRequest.body == zippedContent
-        convertStreamToString((byte[]) mc.handlings[0].request.body).equals(unzippedContent)
-
-
-        where:
-        encoding   | unzippedContent | zippedContent
-        "gzip"     | content         | gzipCompressedContent
-        "x-gzip"   | content         | gzipCompressedContent
-        "deflate"  | content         | deflateCompressedContent
-        "identity" | content         | content
-
-    }
-
-    @Unroll
-    def "when a compressed request is sent to Repose, Content-Encoding header is not removed if decompression fails (#encoding, #responseCode, #handlings)"() {
-        when:
-        "the compressed content is sent to the origin service through Repose with encoding " + encoding
-        def MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, method: "POST", headers: ["Content-Encoding": encoding],
-                requestBody: zippedContent)
-
-
-        then: "the compressed content should be decompressed and the content-encoding header should be absent"
-        mc.sentRequest.headers.contains("Content-Encoding")
-        mc.handlings.size == handlings
-        mc.receivedResponse.code == responseCode
-
-        where:
-        encoding   | unzippedContent | zippedContent | responseCode | handlings
-        "gzip"     | content         | falseZip      | '400'        | 0
-        "x-gzip"   | content         | falseZip      | '400'        | 0
-        "deflate"  | content         | falseZip      | '500'        | 0
-        "identity" | content         | falseZip      | '200'        | 1
-    }
-
-    @Unroll
-    def "when an uncompressed request is sent to Repose, Content-Encoding header is never present (#encoding, #responseCode, #handlings)"() {
-        when:
-        "the compressed content is sent to the origin service through Repose with encoding " + encoding
-        def MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, method: "POST", headers: ["Content-Encoding": encoding],
-                requestBody: zippedContent)
-
-
-        then: "the compressed content should be decompressed and the content-encoding header should be absent"
-        mc.sentRequest.headers.contains("Content-Encoding")
-        mc.handlings.size == handlings
-        mc.receivedResponse.code == responseCode
-
-        where:
-        encoding   | unzippedContent | zippedContent | responseCode | handlings
-        "gzip"     | content         | content       | '400'        | 0
-        "x-gzip"   | content         | content       | '400'        | 0
-        "deflate"  | content         | content       | '500'        | 0
-        "identity" | content         | content       | '200'        | 1
     }
 
     def "Should not split response headers according to rfc"() {
@@ -177,17 +69,12 @@ class CompressionHeaderTest extends ReposeValveTest {
         mc.handlings[0].request.headers.contains(headerName)
         mc.handlings[0].request.headers.getFirstValue(headerName) == headerValue
 
-
         where:
         headerName | headerValue
         "Accept"   | "text/plain"
         "ACCEPT"   | "text/PLAIN"
         "accept"   | "TEXT/plain;q=0.2"
         "aCCept"   | "text/plain"
-        //"CONTENT-Encoding" | "identity"
-        //"Content-ENCODING" | "identity"
-        //"content-encoding" | "idENtItY"
-        //"Content-Encoding" | "IDENTITY"
     }
 
     @Unroll("Responses - headers: #headerName with \"#headerValue\" keep its case")
@@ -206,7 +93,6 @@ class CompressionHeaderTest extends ReposeValveTest {
         mc.receivedResponse.headers.contains(headerName)
         mc.receivedResponse.headers.getFirstValue(headerName) == headerValue
 
-
         where:
         headerName     | headerValue
         "x-auth-token" | "123445"
@@ -215,69 +101,35 @@ class CompressionHeaderTest extends ReposeValveTest {
         "x-auth-TOKEN" | "sl4hsdlg"
         "CONTENT-Type" | "application/json"
         "Content-TYPE" | "application/json"
-        //"content-type" | "application/xMl"
-        //"Content-Type" | "APPLICATION/xml"
     }
-    /*
-        Check Accept-Encoding header is removed from request through compression filter
-     */
 
-    @Unroll("When request sending #acceptheader header #encoding is removed through compression filter")
-    def "Check if Accept-encoding header is removed from request"() {
+    @Unroll
+    def "#method consumes #headerName with #encoding before forwarding"() {
+        given:
+        def headers = [(headerName): encoding]
+        def body = method == 'POST' ? CONTENT : ''
+
         when:
-        "the content is sent to the origin service through Repose with accept-encoding " + encoding
-        def headers = [
-                acceptheader: encoding
-        ]
+        def chain = deproxy.makeRequest(url: reposeEndpoint, method: method,
+            headers: headers, requestBody: body, defaultHandler: { new Response(200, 'OK', [:], CONTENT) })
 
-        def MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, method: "POST", headers: headers,
-                requestBody: content, defaultHandler: { new Response(200, content, headers) })
-
-
-        then: "the accept-encoding header should be absent"
-        mc.sentRequest.headers.contains(acceptheader)
-        mc.handlings.size == 1
-        !mc.handlings[0].request.headers.contains(acceptheader)
-
-        mc.handlings[0].request.body.toString() == unzippedContent
-        mc.handlings[0].response.message.toString() == content
+        then:
+        chain.sentRequest.headers.getFirstValue('Accept-Encoding') == encoding
+        chain.handlings.size() == 1
+        !chain.handlings[0].request.headers.contains('Accept-Encoding')
+        chain.handlings[0].response.body == CONTENT
+        chain.receivedResponse.code == '200'
+        if (method == 'POST') {
+            assert text(chain.handlings[0].request.body) == CONTENT
+        }
 
         where:
-        acceptheader      | encoding   | unzippedContent
-        "accept-encoding" | "gzip"     | content
-        "Accept-encoding" | "x-gzip"   | content
-        "Accept-Encoding" | "deflate"  | content
-        "accept-Encoding" | "identity" | content
-    }
-    /*
-        Check Accept-Encoding header is removed from request through compression filter
-     */
-
-    @Unroll("When GET request #acceptheader header #encoding is removed through compression filter")
-    def "Check if GET request with Accept-encoding header is removed from request"() {
-        when:
-        "the content is sent to the origin service through Repose with accept-encoding " + encoding
-        def headers = [
-                'Content-Length': '0',
-                acceptheader    : encoding
-        ]
-
-        def MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: headers,
-                defaultHandler: { new Response(200, content, headers) })
-
-
-        then: "the accept-encoding header should be absent"
-        mc.sentRequest.headers.contains(acceptheader)
-        mc.handlings.size == 1
-        !mc.handlings[0].request.headers.contains(acceptheader)
-
-        mc.handlings[0].response.message.toString() == content
-
-        where:
-        acceptheader      | encoding
-        "accept-encoding" | "gzip"
-        "Accept-encoding" | "x-gzip"
-        "Accept-Encoding" | "deflate"
-        "accept-Encoding" | "identity"
+        headerName        | encoding
+        'accept-encoding' | 'gzip'
+        'Accept-encoding' | 'x-gzip'
+        'Accept-Encoding' | 'deflate'
+        'accept-Encoding' | 'identity'
+        combined:
+        method << ['GET', 'POST']
     }
 }

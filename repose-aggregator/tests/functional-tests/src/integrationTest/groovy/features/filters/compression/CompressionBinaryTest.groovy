@@ -19,15 +19,13 @@
  */
 package features.filters.compression
 
-import org.apache.http.HttpStatus
 import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
 import spock.lang.Unroll
 
-import static features.filters.compression.CompressionHeaderTest.*
+import static features.filters.compression.CompressionRequestSpec.*
 
 @Tag("scaffold.category.Filters")
 class CompressionBinaryTest extends ReposeValveTest {
@@ -43,34 +41,27 @@ class CompressionBinaryTest extends ReposeValveTest {
         repose.start()
     }
 
-    @Unroll("A GET request with Accept-Encoding header set to #encoding is honored on the output")
-    def "Check if GET request with Accept-Encoding header set to #encoding is honored on the output"() {
+    // The add-header filter sets Content-Encoding to identity after compression.
+    // This lets the client compare the wire bytes without auto-decompression.
+    @Unroll
+    def "a GET with Accept-Encoding #encoding returns the expected wire bytes"() {
         when:
-        "the content is sent to the origin service through Repose with Accept-Encoding " + encoding
-        def MessageChain mc = deproxy.makeRequest(
-                url: reposeEndpoint,
-                method: 'GET',
-                headers: [
-                        'Content-Length' : '0',
-                        'Accept-Encoding': encoding
-                ],
-                defaultHandler: { new Response(HttpStatus.SC_OK, "OK", null, content) }
-        )
+        def chain = deproxy.makeRequest(url: reposeEndpoint, method: 'GET',
+            headers: ['Content-Length': '0', 'Accept-Encoding': encoding],
+            defaultHandler: { new Response(200, 'OK', [:], CONTENT) })
 
-        then: "the uncompressed response from the origin service should be compressed before reaching the client"
-        mc.handlings[0].response.body.toString() == content
-        if (mc.receivedResponse.body instanceof byte[]) {
-            Arrays.equals((byte[]) mc.receivedResponse.body, (byte[]) zippedContent)
-        } else {
-            assert (zippedContent instanceof String)
-            assert (mc.receivedResponse.body == zippedContent)
-        }
+        then:
+        chain.handlings.size() == 1
+        chain.handlings[0].response.body == CONTENT
+        chain.receivedResponse.code == '200'
+        chain.receivedResponse.headers.getFirstValue('Content-Encoding') == 'identity'
+        chain.receivedResponse.body == expected
 
         where:
-        encoding   | zippedContent
-        "gzip"     | gzipCompressedContent
-        "x-gzip"   | gzipCompressedContent
-        "deflate"  | deflateCompressedContent
-        "identity" | content
+        encoding   | expected
+        'gzip'     | GZIP
+        'x-gzip'   | GZIP
+        'deflate'  | DEFLATE
+        'identity' | CONTENT
     }
 }

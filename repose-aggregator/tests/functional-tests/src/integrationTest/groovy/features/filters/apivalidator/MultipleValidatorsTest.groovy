@@ -52,12 +52,6 @@ class MultipleValidatorsTest extends ReposeValveTest {
         repose.waitForNon500FromUrl(reposeEndpoint)
     }
 
-    def cleanupSpec() {
-        if (repose)
-        // TODO: Figure out a more elegant way for this test to shutdown.
-            repose.stop(throwExceptionOnKill: false)
-    }
-
     @Unroll
     def "Roles of #headers with request body of #requestBody should pass through second validator"() {
         when:
@@ -115,11 +109,8 @@ class MultipleValidatorsTest extends ReposeValveTest {
         messageChain.receivedResponse.code as Integer == SC_BAD_REQUEST
         messageChain.handlings.size() == 0
 
-        and: "Message should return with reason"
-        // @TODO: Bring this back in when the RMS replacement is in use.
-        //messageChain.receivedResponse.body.contains(errorMessage)
-        // Until then, the info is in the Message.
-        messageChain.receivedResponse.message.contains(errorMessage)
+        and: "The response body explains why validation failed"
+        messageChain.receivedResponse.body.toString().contains(errorMessage)
 
         where:
         requestBody     | headers                               | errorMessage
