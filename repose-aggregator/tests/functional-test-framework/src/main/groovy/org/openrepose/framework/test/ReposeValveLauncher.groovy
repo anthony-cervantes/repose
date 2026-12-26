@@ -177,9 +177,12 @@ class ReposeValveLauncher extends ReposeLauncher {
 
     private static void stopProcess(Process child, int timeout, boolean throwExceptionOnKill) {
         if (!child?.alive) return
-        child.destroy()
+        // Signal through the handle so Process.destroy() does not close the
+        // streams while Groovy is still reading the shutdown log.
+        def handle = child.toHandle()
+        handle.destroy()
         if (!child.waitFor(timeout, TimeUnit.MILLISECONDS)) {
-            child.destroyForcibly()
+            handle.destroyForcibly()
             if (!child.waitFor(5, TimeUnit.SECONDS) || throwExceptionOnKill) {
                 throw new TimeoutException("Repose did not shut down within ${timeout}ms")
             }
