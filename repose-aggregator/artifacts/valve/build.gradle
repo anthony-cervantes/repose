@@ -43,6 +43,10 @@ jar {
 shadowJar {
     destinationDirectory = project.layout.buildDirectory.dir('libs')
     archiveFileName = 'repose.jar'
+    // Shadow's Kotlin metadata transformer needs every matching entry.
+    filesMatching('META-INF/*.kotlin_module') {
+        duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    }
     exclude 'META-INF/*.SF'
     exclude 'META-INF/*.DSA'
     exclude 'META-INF/*.RSA'
