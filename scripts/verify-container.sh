@@ -15,6 +15,8 @@ trap cleanup EXIT
 # Verify the staged runtime contract as the image's non-root user.
 docker run --rm --entrypoint /bin/sh "$image" -ec '
     test "$(id -un)" = repose
+    test ! -w /usr/share/repose
+    test ! -w /usr/share/repose/filters
     test -r /usr/share/repose/repose.jar
     test ! -w /usr/share/repose/repose.jar
     for bundle in filter-bundle extensions-filter-bundle experimental-filter-bundle; do
@@ -32,7 +34,6 @@ docker run --rm --entrypoint /bin/sh "$image" -ec '
         done
     done
     test -r /etc/repose/examples/empty-request-filter.cfg.xml
-    test -x /usr/bin/clean-repose-deploy
     test -w /etc/repose
     test -w /var/repose
     test -w /var/log/repose

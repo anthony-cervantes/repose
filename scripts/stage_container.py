@@ -63,7 +63,6 @@ def stage(root: Path, version: str) -> Path:
         application = filesystem / "usr/share/repose"
         config = filesystem / "etc/repose"
         copy(valve / "build/libs/repose.jar", application / "repose.jar")
-        copy(valve / "src/config/scripts/clean-repose-deploy", application / "clean-repose-deploy")
         configs(valve, config, substitute=True)
         configs(valve, config / "examples", substitute=True)
         notices(valve, "repose")

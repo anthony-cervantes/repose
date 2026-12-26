@@ -19,7 +19,6 @@ class StageContainerTest(unittest.TestCase):
         self.write(self.artifacts / "docker/src/docker/resources/ghcr/Dockerfile", b"FROM scratch")
         valve = self.artifacts / "valve"
         self.write(valve / "build/libs/repose.jar", b"jar")
-        self.write(valve / "src/config/scripts/clean-repose-deploy", b"helper")
         self.write(valve / "src/config/filters/container.cfg.xml", b"@docsHome@\n")
         self.write(valve / "src/config/docs/DEPENDENCIES.txt", b"dependencies")
         for name in BUNDLES:

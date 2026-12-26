@@ -28,7 +28,6 @@ COPY --chmod=a=rX rootfs/usr/share/doc/ /usr/share/doc/
 COPY rootfs/etc/repose/ /etc/repose/
 RUN set -eu; \
     mkdir -p "$APP_VARS" "$APP_LOGS"; \
-    ln -s /usr/share/repose/clean-repose-deploy /usr/bin/clean-repose-deploy; \
     find "$APP_ROOT" -type d -exec chmod 0755 {} +; \
     find "$APP_ROOT" -type f -exec chmod 0640 {} +; \
     chmod 0770 "$APP_ROOT"; \
