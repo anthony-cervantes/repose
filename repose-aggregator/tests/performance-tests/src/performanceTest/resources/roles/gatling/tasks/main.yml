@@ -21,9 +21,14 @@
 - import_tasks: install_gatling.yml
   tags: [repose, origin]
 
-- import_tasks: setup_test.yml
-  tags: [repose, origin]
+- import_tasks: run_test.yml
+  vars:
+    target: Repose
+    target_group: load_balancer
+  tags: [repose]
 
 - import_tasks: run_test.yml
-
-- import_tasks: fetch_results.yml
+  vars:
+    target: Origin
+    target_group: no_repose_load_balancer
+  tags: [origin]

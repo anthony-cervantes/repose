@@ -31,7 +31,7 @@ tasks.named('performanceTestJar', Jar) {
     archiveClassifier = 'performance-tests'
 }
 
-task buildAnsibleDirectory(type: Copy, dependsOn: ["processPerformanceTestResources", "performanceTestJar"]) {
+task buildAnsibleDirectory(type: Sync, dependsOn: ["processPerformanceTestResources", "performanceTestJar"]) {
     into "$buildDir/ansible_root"
 
     from(processPerformanceTestResources.outputs)

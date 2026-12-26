@@ -20,14 +20,6 @@
 
 {
   repose: {
-    install: {
-      git: {
-        build: true,
-        build_tool: "gradlew",
-        repo: "https://github.com/rackerlabs/repose.git",
-        branch: "master"
-      }
-    },
     config: {
       system_model: {
         tracing: {
@@ -52,20 +44,6 @@
         password: "admin_password",
         uri: "http://localhost:9090"
       },
-      saml: {
-        policy_bypass_issuers: [
-          "http://legacy.idp.external.com"
-        ],
-        cache: {
-          ttl: "3600"
-        },
-        signature_credentials: {
-          keystore_filename: "single.jks",
-          keystore_password: "password",
-          key_name: "server",
-          key_password: "password"
-        }
-      },
       opentracing: {
         tracer_collector_hostname: "localhost",
         tracer_collector_port: 10000
@@ -76,29 +54,16 @@
         "container.cfg.xml",
         "system-model.cfg.xml"
       ],
-      files: [
-        "log4j2.xml"
-      ],
-      dirs: []
+      files: ["log4j2.xml"]
     },
-    systemd_opts: {
-      use_saxon: false,
-      java_opts: [
-        "-Xmx512m",
-        "-Xms512m",
-      ],
-    },
-    service: {
-      state: "started",
-      start_timeout_in_sec: 300
-    }
+    use_saxon: false,
+    java_opts: ["-Xmx512m", "-Xms512m"],
+    start_timeout_in_sec: 300
   },
   nodejs: {
     version: "22.23.4"
   },
   mock: {
-    npm_package_file: "package.json",
-    npm_lock_file: "package-lock.json",
     backends: [
       "main_backend.js"
     ],

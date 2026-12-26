@@ -1,0 +1,8 @@
+[Unit]
+Description=Repose performance mock %i
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/mocks
+ExecStart=/usr/local/bin/node %i
+Restart=on-failure

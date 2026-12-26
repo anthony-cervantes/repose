@@ -19,8 +19,8 @@
 #
 
 ---
-- include: install.yml
+- import_tasks: install.yml
 
-- include: configure.yml
+- import_tasks: configure.yml
 
-- include: start.yml
+- import_tasks: start.yml

@@ -19,9 +19,9 @@
 #
 
 {
+  gatling_home: "/root/gatling/current",
   gatling: {
     test: {
-      config: null,
       params: {
         throughput: 500,
         duration_in_min: 15,
@@ -35,13 +35,6 @@
           successful_requests_percentage: 99
         }
       }
-    },
-    payloads: {
-      src_dir: null,
-      dest_dir: null
-    },
-    results: {
-      output_dir: "gatling-results"
     }
   }
 }

@@ -18,6 +18,13 @@
 #=_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_=_
 #
 
+- name: Install the tools needed to download Node.js
+  apt:
+    name: [ca-certificates, wget]
+    state: present
+    update_cache: yes
+    cache_valid_time: 86400
+
 - name: Copy the Node.js installer
   copy:
     src: node_install.sh
@@ -29,37 +36,23 @@
   environment:
     REPOSE_NODE_VERSION: "{{ nodejs.version }}"
   args:
-    creates: "/usr/local/lib/node-v{{ nodejs.version }}-linux-{{ 'arm64' if ansible_architecture in ['aarch64', 'arm64'] else 'x64' }}/bin/node"
+    creates: "/usr/local/lib/node-v{{ nodejs.version }}-linux-{{ 'arm64' if ansible_facts.architecture in ['aarch64', 'arm64'] else 'x64' }}/bin/node"
   become: yes
 
-- name: Install build-essential
-  apt:
-    pkg: build-essential
-    state: latest
-    update_cache: yes
-    cache_valid_time: 86400
+- name: Create the mock directory
+  file:
+    path: /opt/mocks
+    state: directory
+    mode: "0755"
 
-- name: Create mocks directory
-  file: path=/opt/mocks state=directory
-
-- name: Copy the mocks
+- name: Copy the selected mocks and their dependencies
   copy:
     src: mocks/{{ item }}
     dest: /opt/mocks/{{ item | basename }}
-    mode: 0640
-  with_items: "{{ mock.backends + ['origin.js'] }}"
+    mode: "0644"
+  loop: "{{ mock.backends + ['origin.js', 'package.json', 'package-lock.json'] + mock.payloads }}"
 
-- name: Copy the package.json
-  copy: src=mocks/{{ mock.npm_package_file }} dest=/opt/mocks/package.json
-
-- name: Copy the response payloads
-  copy: src=mocks/{{ item }} dest=/opt/mocks/{{ item | basename }}
-  with_items: "{{ mock.payloads }}"
-
-- name: Copy the dependency lockfile
-  copy: src=mocks/{{ mock.npm_lock_file }} dest=/opt/mocks/package-lock.json
-
-- name: Install Node.js dependencies for the mocks
-  command: /usr/local/bin/npm ci
+- name: Install the locked Node.js dependencies
+  command: /usr/local/bin/npm ci --ignore-scripts --no-audit --no-fund
   args:
     chdir: /opt/mocks

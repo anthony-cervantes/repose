@@ -18,9 +18,90 @@
 #=_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_=_
 #
 
-- name: Start Repose
-  repose:
-    state: "{{ repose.service.state }}"
-    listen_port: "{{ repose.config.system_model.http_port }}"
-    wait: yes
-    wait_timeout: "{{ repose.service.start_timeout_in_sec }}"
+- name: Check for Docker on the performance host
+  command: docker --version
+  register: docker_version
+  changed_when: false
+  failed_when: false
+
+- name: Install Docker on an unprovisioned Ubuntu host
+  apt:
+    name: docker.io
+    state: present
+    update_cache: yes
+  become: yes
+  when: docker_version.rc != 0
+
+- name: Create a private staging directory for this scenario
+  tempfile:
+    state: directory
+    prefix: repose-performance-
+  register: repose_stage
+
+- name: Start the performance image with the scenario configuration
+  block:
+    - import_tasks: configure_repose.yml
+
+    # Use the host network for the mock origins and the addresses in the
+    # system model. Keep unauthenticated JMX on the host loopback interface.
+    - name: Create the test container
+      command:
+        argv:
+          - docker
+          - create
+          - --rm
+          - --name=repose-performance
+          - --network=host
+          - --env=SAXON_HOME=/etc/repose
+          - >-
+            --env=JAVA_OPTS={{ repose.java_opts | join(' ') }}
+            -Dcom.sun.management.jmxremote.host=127.0.0.1
+            -Djava.rmi.server.hostname=127.0.0.1
+            -Dcom.sun.management.jmxremote.port={{ jmxtrans.jmx.port }}
+            -Dcom.sun.management.jmxremote.rmi.port={{ jmxtrans.jmx.port }}
+            -Dcom.sun.management.jmxremote.authenticate=false
+            -Dcom.sun.management.jmxremote.ssl=false
+          - --
+          - "{{ repose_image }}"
+      register: repose_container
+
+    - name: Overlay the scenario files on the image defaults
+      command: docker cp {{ repose_stage.path | quote }}/. {{ repose_container.stdout }}:/etc/repose/
+
+    - name: Start Repose
+      command: docker start {{ repose_container.stdout }}
+
+    # The HTTP port opens before Repose finishes loading the filter bundles.
+    - name: Wait for Repose to finish deploying the filter chain
+      command: docker logs {{ repose_container.stdout }}
+      register: repose_logs
+      changed_when: false
+      until: repose_logs.rc != 0 or ' -- Repose ready' in repose_logs.stdout
+      retries: "{{ repose.start_timeout_in_sec }}"
+      delay: 1
+
+    - name: Read the container metadata for the performance reports
+      command: docker container inspect {{ repose_container.stdout }}
+      register: repose_inspect
+      changed_when: false
+      no_log: true
+
+    - name: Record the image version or its content ID for a local build
+      set_fact:
+        repose_version: "{{ container.Config.Labels.get('org.opencontainers.image.version', container.Image[7:19]) }}"
+      vars:
+        container: "{{ (repose_inspect.stdout | from_json)[0] }}"
+
+  rescue:
+    - name: Remove only the container created by this run
+      command: docker container rm --force --volumes {{ repose_container.stdout }}
+      when: repose_container is defined and repose_container is succeeded
+      failed_when: false
+    - fail:
+        msg: "Unable to start Repose. See the failed task above."
+
+  always:
+    - name: Remove the temporary configuration
+      file:
+        path: "{{ repose_stage.path }}"
+        state: absent

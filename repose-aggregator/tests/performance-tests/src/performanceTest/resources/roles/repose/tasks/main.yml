@@ -18,23 +18,11 @@
 #=_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_=_
 #
 
-- import_tasks: debug_info.yml
-  tags: [repose, origin]
-
 - import_tasks: install_mocks.yml
   tags: [repose, origin]
 
 - import_tasks: run_mocks.yml
   tags: [repose, origin]
-
-- import_tasks: install_repose.yml
-  tags: [repose]
-
-- import_tasks: record_repose_version.yml
-  tags: [repose]
-
-- import_tasks: configure_repose.yml
-  tags: [repose]
 
 - import_tasks: run_repose.yml
   tags: [repose]

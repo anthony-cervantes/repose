@@ -23,6 +23,12 @@
   gather_facts: True
   vars_files:
     - test_vars/{{ perf_test }}.yml
+  pre_tasks:
+    - name: Select a Repose image before creating cloud resources
+      assert:
+        that: repose_image | default('') | trim | length > 0
+        fail_msg: Set REPOSE_IMAGE or pass -e repose_image=REGISTRY/REPOSITORY:TAG.
+      tags: [repose]
   roles:
     - cloud_resource_create
 

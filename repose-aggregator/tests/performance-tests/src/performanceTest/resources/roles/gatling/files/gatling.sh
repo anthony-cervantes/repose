@@ -25,5 +25,5 @@ repose_gatling_home=${GATLING_HOME:-/root/gatling/current}
 exec java --enable-native-access=ALL-UNNAMED \
     --add-opens=java.base/java.lang=ALL-UNNAMED ${JAVA_OPTS:-} \
     -Dgatling.data.enableAnalytics=false \
-    -cp "$repose_gatling_home/lib/*:$repose_gatling_home/conf:$repose_gatling_home/user-files/bodies" \
+    -cp "$repose_gatling_home/lib/*:$repose_gatling_home/conf" \
     io.gatling.app.Gatling "$@"

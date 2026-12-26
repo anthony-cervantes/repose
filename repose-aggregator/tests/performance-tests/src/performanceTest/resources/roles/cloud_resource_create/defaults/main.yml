@@ -25,7 +25,7 @@
         flavor: "io1-15"
       },
       files: {
-        /root/.ssh/authorized_keys: "{{ ansible_env.HOME }}/.ssh/id_rsa.pub"
+        /root/.ssh/authorized_keys: "{{ lookup('env', 'HOME') }}/.ssh/id_rsa.pub"
       }
     }
   }
