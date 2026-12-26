@@ -42,13 +42,7 @@ task buildAnsibleDirectory(type: Copy, dependsOn: ["processPerformanceTestResour
     from(performanceTestJar) {
         into "/roles/gatling/files/libs"
     }
-
-    from(rootProject.file('repose-aggregator/tests/release-verification/src/scripts/node_install.sh')) {
-        into '/roles/repose/files'
-    }
 }
-
-// todo: do not produce (or at least, do not publish) any artifacts for this project
 
 dependencyCheck {
     skip = true

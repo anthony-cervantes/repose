@@ -1,9 +1,14 @@
-#Functional Tests
+# Repose tests
 
+Run `bash scripts/build-container.sh local/repose:dev` from the repository root to
+build and smoke-test the GHCR image locally. This checks the staged archives,
+runtime user, configuration, Java version, XML validation, WADL routing, Echo,
+legacy monitor Host handling and the Empty Request Filter.
 
-Modules to help out with creating functional tests for Repose that take advantage of Repose's embedded functionality.
+The functional tests use embedded Repose instances.
+See the [performance test guide](performance-tests/README.adoc) for the separate Gatling harness.
 
-##Mocks-Servlet
+## Mocks servlet
 
 The Mocks servlet can act as a test Origin Service for Repose. When hit with a request the servlet will respond
 with a response body that contains an xml payload that is a representation of the request it received.
@@ -31,8 +36,3 @@ request: curl 'localhost:8080/path/to/resource?query=param' -d 'Request Body' -H
   &lt;/headers&gt;
   &lt;body&gt;Request Body&lt;/body&gt;
 &lt;/request-info&gt;
-
-###Mocks-Support
-
-
-The mocks-support module helps with comprehending the response from the mocks-servlet. Using the MocksUtil utility class the user can convert the sent xml payload into a usable Java Object, RequestInfo.
