@@ -107,6 +107,16 @@ processIntegrationTestResources {
 }
 
 integrationTest {
+    // Only the functional suite launches a child Valve JVM. Resolving the JaCoCo
+    // agent during configuration lets a later clean task delete the unpacked JAR.
+    def coverage = jacoco
+    jvmArgumentProviders.add({
+        ["-DjacocoArguments=${coverage.asJvmArg}".toString()]
+    } as CommandLineArgumentProvider)
+    if (project.hasProperty('javaArguments')) {
+        systemProperty 'javaArguments', project.getProperty('javaArguments')
+    }
+
     useJUnitPlatform {
         def runTest = project.findProperty("run") ?: 'smoke'
         switch(runTest) {
