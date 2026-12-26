@@ -108,7 +108,6 @@ class Valve {
       } else {
         val logger = LoggerFactory.getLogger(this.getClass)
 
-        //If we're going to start up stuff for realsies, register a shutdown hook now.
         sys.ShutdownHookThread {
           shutdown()
         }
@@ -116,26 +115,13 @@ class Valve {
         logger.info(banner)
 
         logger.info("Starting up Repose Core...")
-        //Set up the core spring services, and get a ValveRunner
         val coreSpringProvider = CoreSpringProvider.getInstance()
-        //Fire up the core spring context, configuring repose and such
         coreSpringProvider.initializeCoreContext(valveConfig.configDirectory.getAbsolutePath, valveConfig.insecure)
-
-        val coreContext = coreSpringProvider.getCoreContext
-
-        //TODO: in theory, the logging spring bean will have been activated, and I can probably get a logger
-
-        //Set up all the valve context, it's lazy, so it won't get instantiated until here as well.
-        valveContext.setParent(coreContext)
-        valveContext.scan("org.openrepose.valve") //TODO: config file?
+        valveContext.setParent(coreSpringProvider.getCoreContext)
+        valveContext.scan("org.openrepose.valve")
         valveContext.refresh()
 
-        //Get dat bean
-        val valveRunner: ValveRunner = valveContext.getBean[ValveRunner](classOf[ValveRunner])
-
-        //make it go
-        //TODO: possibly a try/catch around this guy to deal with exceptions
-        valveRunner.run(valveConfig.configDirectory.getAbsolutePath, valveConfig.insecure, valveConfig.testMode)
+        valveContext.getBean(classOf[ValveRunner]).run(valveConfig.testMode)
       }
     } getOrElse {
       //Not a valid config!

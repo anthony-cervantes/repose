@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 import com.typesafe.scalalogging.StrictLogging
 import jakarta.inject.{Inject, Named}
-import javax.management.{InstanceNotFoundException, ObjectName}
+import javax.management.ObjectName
 import org.openrepose.commons.config.manager.UpdateListener
 import org.openrepose.core.container.config.ContainerConfiguration
 import org.openrepose.core.services.config.ConfigurationService
@@ -50,7 +50,6 @@ class ValveRunner @Inject()(
   private val systemModelXsdURL = getClass.getResource("/META-INF/schema/system-model/system-model.xsd")
   private val containerXsdUrl = getClass.getResource("/META-INF/schema/container/container-configuration.xsd")
 
-  //Just a single countdown latch that gets triggered when told to stop
   private val runLatch = new CountDownLatch(1)
 
   private var activeNodes = Set[ReposeJettyServer]()
@@ -59,269 +58,146 @@ class ValveRunner @Inject()(
   private val currentContainerConfig = new AtomicReference[ContainerConfiguration]()
   private val currentSystemModel = new AtomicReference[SystemModel]()
 
-  // Note this won't pick up on interfaces added after repose has been turned on I think (oh well?)
   private val localAddresses: Set[InetAddress] = {
     import scala.jdk.CollectionConverters._
-    NetworkInterface.getNetworkInterfaces.asScala.toList.flatMap(interface =>
-      interface.getInetAddresses.asScala.toList).toSet
+    NetworkInterface.getNetworkInterfaces.asScala.flatMap(_.getInetAddresses.asScala).toSet
   }
 
-  def getActiveNodes: Set[ReposeJettyServer] = {
-    nodeModificationLock.synchronized {
-      Set.empty[ReposeJettyServer] ++ activeNodes
-    }
-  }
+  def getActiveNodes: Set[ReposeJettyServer] = nodeModificationLock.synchronized(activeNodes)
 
-  def removeMXBean(): Unit = {
-    //Remove the mbean when we're done!
-    try {
+  /** Block until shutdown. In test mode Jetty picks free ports and reports them over JMX. */
+  def run(testMode: Boolean = false): Int = {
+    val beanName = new ObjectName(ValvePortMXBean.OBJECT_NAME)
+    val valvePortMXBean = Option.when(testMode) {
+      logger.debug("Registering Valve port MBean")
       val mbs = ManagementFactory.getPlatformMBeanServer
-      val objectName = new ObjectName(ValvePortMXBean.OBJECT_NAME)
-      mbs.unregisterMBean(objectName)
-    } catch {
-      case e: InstanceNotFoundException =>
-        logger.debug(s"Shut down before I could register the MXBean: ${ValvePortMXBean.OBJECT_NAME}", e)
-    }
-  }
-
-  /**
-   * This method should block, so that way the primary java method doesn't quit
-   * When testMode is set to true, valve will not honor the existing port configuration set in
-   * the system model, but will instead let the JVM select a random port.
-   * This port will then be provided via JMX
- *
-   * @return
-   */
-  def run(configRoot: String, insecure: Boolean, testMode: Boolean = false): Int = {
-    //Putting the config listeners in here, because I want the context for the configRoot, and the Insecure string
-
-    //If I'm in test mode, set up the port mbean... Heck, can probably always set it up
-    val valvePortMXBean: Option[ValvePortMXBeanImpl] = if (testMode) {
-      logger.debug("Registering MBean for valve Port stuff")
-      val mbs = ManagementFactory.getPlatformMBeanServer
-      val objectName = new ObjectName(ValvePortMXBean.OBJECT_NAME)
       val valvePortMBean = new ValvePortMXBeanImpl()
-      mbs.registerMBean(valvePortMBean, objectName)
-      Some(valvePortMBean)
-    } else {
-      None
+      mbs.registerMBean(valvePortMBean, beanName)
+      valvePortMBean
     }
 
     def updateNodes(): Unit = {
-      logger.debug("Updating nodes!")
+      logger.debug("Updating nodes")
       val systemModel = currentSystemModel.get
       val containerConfig = currentContainerConfig.get
 
-      if (Option(systemModel).isDefined && Option(containerConfig).isDefined) {
+      if (systemModel != null && containerConfig != null) {
         def isLocal(host: String): Boolean = {
           try {
             localAddresses.contains(InetAddress.getByName(host))
           } catch {
-            case e: UnknownHostException => false
+            case _: UnknownHostException => false
           }
         }
 
-        //Because it's so much easier to have all this in one object rather than having to get it from a hierarchy
-        case class ConfiguredNode(nodeId: String, host: String, httpPort: Option[Int], httpsPort: Option[Int])
+        case class ConfiguredNode(nodeId: String, httpPort: Option[Int], httpsPort: Option[Int])
+        def configured(node: ReposeJettyServer): ConfiguredNode =
+          ConfiguredNode(node.nodeId, node.httpPort, node.httpsPort)
 
         import scala.jdk.CollectionConverters._
-        //Figure out what nodes are new in the system model, and do things
-        //Get a list of ConfiguredNodes (so I have all the information I need) from the XML object by mapping the heck out of the
-        //ugly jaxb objects
-        val newConfiguredLocalNodes = systemModel.getNodes.getNode.asScala.toList.filter(node => isLocal(node.getHostname)).map { xmlNode =>
-          //This is a wrapper function to go from the XSD's primitive int type to an Option, so that it has meaning
-          val intToOption: Int => Option[Int] = { i =>
-            if (i == 0) {
-              None
-            } else {
-              Some(i)
-            }
-          }
-          ConfiguredNode(
-            xmlNode.getId,
-            xmlNode.getHostname,
-            intToOption(xmlNode.getHttpPort),
-            intToOption(xmlNode.getHttpsPort))
-        }
+        val localNodes = systemModel.getNodes.getNode.asScala.iterator
+          .filter(node => isLocal(node.getHostname))
+          .map(node => ConfiguredNode(node.getId, Option.when(node.getHttpPort != 0)(node.getHttpPort),
+            Option.when(node.getHttpsPort != 0)(node.getHttpsPort))).toList
 
-        //If there are no configured local nodes, we're going to bail on all of it
-        if (newConfiguredLocalNodes.isEmpty) {
-          logger.error("No local nodes found in system-model, exiting Valve!")
+        if (localNodes.isEmpty) {
+          logger.error("No local nodes found in system-model, exiting Valve")
           runLatch.countDown()
         } else {
-          //TODO: replace this with a thread that loops and uses the LinkedBlockingQueue to handle messages...
-          //TODO: would also have to handle an exit state
-          //Grab ahold of the node lock, so that no other thread dorks with our nodes while we are
           nodeModificationLock.synchronized {
-            //Build a list of nodes that we're going to stop
-            //This list is things that are in the active list, but not in the newly parsed list.
-            val stopList = activeNodes.filterNot { activeNode =>
-              newConfiguredLocalNodes.exists { node =>
-                node.nodeId == activeNode.nodeId &&
-                  node.httpPort == activeNode.httpPort &&
-                  node.httpsPort == activeNode.httpsPort
-              }
-            }
+            // A change of either port stops the old node and starts its replacement.
+            val desired = localNodes.toSet
+            val running = activeNodes.map(configured)
+            val stopList = activeNodes.filterNot(node => desired.contains(configured(node)))
+            val startList = localNodes.filterNot(running)
+            logger.debug("Nodes to stop: {}", stopList.map(configured))
+            logger.debug("Nodes to start: {}", startList)
 
-            //Get things that aren't in the active nodes list, but are in the new configured nodes list
-            //These we're going to start up
-            val startList = newConfiguredLocalNodes.filterNot { n =>
-              activeNodes.exists { active =>
-                active.nodeId == n.nodeId &&
-                  active.httpPort == n.httpPort &&
-                  active.httpsPort == n.httpsPort
-              }
-            }
-
-            //The combination of these two lists will also duplicate nodes, so that a node will be restarted with
-            //different settings!
-
-            logger.debug({
-              "New configured nodes: " +
-                newConfiguredLocalNodes.map { node => s"${node.nodeId}:${node.httpPort}:${node.httpsPort}" }
-            })
-
-            logger.debug({
-              " Nodes to stop: " +
-                stopList.map { node => s"${node.nodeId}:${node.httpPort}:${node.httpsPort}" }
-            })
-
-            logger.debug({
-              "Nodes to start: " +
-                startList.map { node => s"${node.nodeId}:${node.httpPort}:${node.httpsPort}" }
-
-            })
-
-            //Shutdown all the stop nodes
-            activeNodes = activeNodes -- stopList //Take out all the nodes that we're going to stop
+            activeNodes = activeNodes -- stopList
             stopList.foreach { node =>
-              valvePortMXBean.foreach { mxbean =>
-                mxbean.removeNode(node.nodeId)
-              }
+              valvePortMXBean.foreach(_.removeNode(node.nodeId))
               node.shutdown()
             }
 
-
-            //Start up all the new nodes, replacing the existing nodes list with a new one
             activeNodes = activeNodes ++ startList.flatMap { n =>
               val nodeContext = CoreSpringProvider.getInstance().getNodeContext(n.nodeId)
               val containerConfigurationService = nodeContext.getBean(classOf[ContainerConfigurationService])
               val deploymentConfiguration = containerConfigurationService.getDeploymentConfiguration
               val sslConfig = Option(deploymentConfiguration.getSslConfiguration)
               val idleTimeout = Option(deploymentConfiguration.getIdleTimeout)
-              val node = new ReposeJettyServer(nodeContext, n.nodeId, n.httpPort, n.httpsPort, sslConfig, idleTimeout, httpLoggingServiceChannelListener, httpLoggingServiceRequestLog, testMode)
+              val node = new ReposeJettyServer(nodeContext, n.nodeId, n.httpPort, n.httpsPort, sslConfig,
+                idleTimeout, httpLoggingServiceChannelListener, httpLoggingServiceRequestLog, testMode)
               try {
                 node.start()
-                //Update the MX bean with port info
-                valvePortMXBean.foreach { mxbean =>
-                  mxbean.addNode(n.nodeId, node)
-                }
+                valvePortMXBean.foreach(_.addNode(n.nodeId, node))
                 Some(node)
               } catch {
                 case e: Exception =>
-                  //If we couldn't start a node, throw a fatal error, and try to start other nodes?
-                  // at the very least, we need to unload all the things, because it's buggered.
                   node.shutdown()
-                  logger.error(s"Unable to start repose node ${node.nodeId} !!!!", e)
+                  logger.error(s"Unable to start Repose node ${node.nodeId}", e)
                   None
               }
             }
 
-            //Do a quick sanity check, in case all local nodes are broke
             if (activeNodes.isEmpty) {
-              logger.error("Unable to start up *any* local nodes, exiting valve, because there's nothing to do!")
+              logger.error("No local nodes started, exiting Valve")
               runLatch.countDown()
             }
-
-            logger.debug({
-              "Current running nodes: " +
-                activeNodes.map { node => s"${node.nodeId}:${node.httpPort}:${node.httpsPort}" }
-            })
-
+            logger.debug("Current running nodes: {}", activeNodes.map(configured))
           }
         }
       }
     }
 
     val containerConfigListener = new UpdateListener[ContainerConfiguration] {
-      var initialized = false
-
       override def configurationUpdated(configurationObject: ContainerConfiguration): Unit = {
-        //Any change to this results in a restart of all nodes
         currentContainerConfig.set(configurationObject)
 
         nodeModificationLock.synchronized {
-          logger.debug({
-            "ALL Nodes restarted (Container Config updated): " +
-              activeNodes.map { node => s"${node.nodeId}:${node.httpPort}:${node.httpsPort}" }
-          })
           activeNodes = activeNodes.map { node =>
-            val n1 = node.restart()
-            n1.start()
-            //Update the mx bean
-            valvePortMXBean.foreach{ mxbean =>
-              mxbean.replaceNode(node.nodeId, n1)
-            }
-            n1
+            val replacement = node.restart()
+            replacement.start()
+            valvePortMXBean.foreach(_.replaceNode(node.nodeId, replacement))
+            replacement
           }
         }
-
-        //This might be the best way to trigger this without blocking
-        //We make a call to update nodes in here because during startup, I might have received a systemmodel update before
-        // getting a container config, so at that point I need to trigger a refresh of the nodes
+        // The system model may have arrived before the first container configuration.
         updateNodes()
       }
 
-      override def isInitialized: Boolean = {
-        initialized
-      }
+      override def isInitialized: Boolean = currentContainerConfig.get != null
     }
 
     val systemModelConfigListener = new UpdateListener[SystemModel] {
-      var initialized = false
-
       override def configurationUpdated(configurationObject: SystemModel): Unit = {
         currentSystemModel.set(configurationObject)
-        //Set the current system model, and just update the nodes.
         updateNodes()
       }
 
-      override def isInitialized: Boolean = {
-        initialized
-      }
+      override def isInitialized: Boolean = currentSystemModel.get != null
     }
 
-    //Only subscribe to the config files when told to start
-    //Stupid APIs are stupid and also dumb
-    configService.subscribeTo[ContainerConfiguration]("container.cfg.xml", containerXsdUrl, containerConfigListener, classOf[ContainerConfiguration])
-    configService.subscribeTo[SystemModel]("system-model.cfg.xml", systemModelXsdURL, systemModelConfigListener, classOf[SystemModel])
-
-    //Stay running, so that the thing doesn't exit or something
-    //TODO: have to set up the core spring stuff first, before we can create per-node contexts
-
-    //Await this latch forever!, better than a runloop
-    runLatch.await() //This blocks this guy, so that the run thread keeps wedged here
-
-    //Deregister from configs, will only happen after the runlatch has been released
-    configService.unsubscribeFrom("container.cfg.xml", containerConfigListener)
-    configService.unsubscribeFrom("system-model.cfg.xml", systemModelConfigListener)
-
-    //Stop all local nodes
-    nodeModificationLock.synchronized {
-      activeNodes.foreach { n =>
-        n.shutdown()
+    try {
+      configService.subscribeTo("container.cfg.xml", containerXsdUrl, containerConfigListener, classOf[ContainerConfiguration])
+      try {
+        configService.subscribeTo("system-model.cfg.xml", systemModelXsdURL, systemModelConfigListener, classOf[SystemModel])
+        try {
+          runLatch.await()
+        } finally {
+          configService.unsubscribeFrom("system-model.cfg.xml", systemModelConfigListener)
+        }
+      } finally {
+        configService.unsubscribeFrom("container.cfg.xml", containerConfigListener)
       }
-      activeNodes = Set.empty[ReposeJettyServer]
+    } finally {
+      valvePortMXBean.foreach(_ => ManagementFactory.getPlatformMBeanServer.unregisterMBean(beanName))
+      nodeModificationLock.synchronized {
+        activeNodes.foreach(_.shutdown())
+        activeNodes = Set.empty
+      }
     }
     0
   }
 
-
-  /**
-   * This will destroy the bean and shut it all down
-   */
-  override def destroy(): Unit = {
-    removeMXBean()
-    runLatch.countDown()
-  }
+  override def destroy(): Unit = runLatch.countDown()
 }
