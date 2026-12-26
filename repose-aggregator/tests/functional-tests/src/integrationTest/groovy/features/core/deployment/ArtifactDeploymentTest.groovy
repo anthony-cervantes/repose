@@ -28,29 +28,12 @@ import static com.google.common.io.Files.hash
 @Tag("scaffold.category.Core")
 class ArtifactDeploymentTest extends ReposeValveTest {
 
-    static final String ARTIFACT_DIR_NAME = 'artifacts'
-    static final String DEPLOYMENT_DIR_NAME = 'deployments'
-    static final FilenameFilter EAR_FILENAME_FILTER = new FilenameFilter() {
-        @Override
-        boolean accept(File dir, String name) {
-            return name.endsWith('.ear')
-        }
+    def setupSpec() {
+        repose.configurationProvider.applyConfigs('common', properties.defaultTemplateParams)
     }
 
-    static File artifactDir
-    static File deploymentDir
-
-    def setupSpec() {
-        def params = properties.defaultTemplateParams
-        params += [
-            deploymentDirName: DEPLOYMENT_DIR_NAME
-        ]
-
-        artifactDir = new File(properties.reposeHome, ARTIFACT_DIR_NAME)
-        deploymentDir = new File(properties.reposeHome, DEPLOYMENT_DIR_NAME)
-
-        repose.configurationProvider.applyConfigs('common', params)
-        repose.configurationProvider.applyConfigs('features/core/deployment', params)
+    private File getDeploymentDir() {
+        new File(properties.runDirectory, 'deployments')
     }
 
     def setup() {
@@ -64,7 +47,8 @@ class ArtifactDeploymentTest extends ReposeValveTest {
 
     def 'artifacts should be deployed to directories named the hash of the artifact itself'() {
         given:
-        List<String> artifactHashes = artifactDir.listFiles(EAR_FILENAME_FILTER).collect {
+        def artifactDir = new File(properties.reposeHome, 'artifacts')
+        def artifactHashes = artifactDir.listFiles().findAll { it.name.endsWith('.ear') }.collect {
             hash(it, Hashing.murmur3_128()).toString()
         }
 

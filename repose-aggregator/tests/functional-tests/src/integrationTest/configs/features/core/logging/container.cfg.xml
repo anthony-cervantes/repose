@@ -2,7 +2,7 @@
 
 <repose-container xmlns='http://docs.openrepose.org/repose/container/v2.0'>
     <deployment-config>
-        <deployment-directory>${repose.home}</deployment-directory>
+        <deployment-directory>${repose.run.directory}/deployments</deployment-directory>
         <artifact-directory>${repose.home}/artifacts</artifact-directory>
         <logging-configuration href="file://${repose.config.directory}/log4j2-test.xml"/>
     </deployment-config>
