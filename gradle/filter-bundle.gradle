@@ -1,0 +1,19 @@
+apply plugin: 'ear'
+
+ear {
+    destinationDirectory = project.layout.buildDirectory.dir('distributions')
+    archiveFileName = "${project.name}-${project.version}.ear"
+    manifest.from(jar.manifest)
+}
+
+publishing {
+    publications {
+        nebula(MavenPublication) {
+            artifact source: ear, extension: 'ear'
+
+            pom.withXml {
+                asNode().appendNode('packaging', 'ear')
+            }
+        }
+    }
+}
