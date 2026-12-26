@@ -22,16 +22,13 @@ ENV APP_LOGS=/var/log/repose
 # host init-system files are built or installed.
 RUN groupadd --system repose \
     && useradd --system --gid repose --home-dir /usr/share/repose --shell /usr/sbin/nologin repose
-COPY rootfs/usr/share/repose/ /usr/share/repose/
-COPY rootfs/usr/share/doc/ /usr/share/doc/
+# Set permissions as files enter the image. A later chmod would duplicate the archives.
+COPY --chmod=a=rX rootfs/usr/share/repose/ /usr/share/repose/
+COPY --chmod=a=rX rootfs/usr/share/doc/ /usr/share/doc/
 COPY rootfs/etc/repose/ /etc/repose/
 RUN set -eu; \
     mkdir -p "$APP_VARS" "$APP_LOGS"; \
-    chmod 0755 /usr/share/repose /usr/share/repose/filters; \
-    chmod 0555 /usr/share/repose/repose.jar /usr/share/repose/filters/*.ear; \
-    chmod 0755 /usr/share/repose/clean-repose-deploy; \
     ln -s /usr/share/repose/clean-repose-deploy /usr/bin/clean-repose-deploy; \
-    find /usr/share/doc/repose* -type f -exec chmod 0444 {} +; \
     find "$APP_ROOT" -type d -exec chmod 0755 {} +; \
     find "$APP_ROOT" -type f -exec chmod 0640 {} +; \
     chmod 0770 "$APP_ROOT"; \
