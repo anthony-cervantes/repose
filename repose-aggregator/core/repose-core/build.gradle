@@ -42,7 +42,6 @@ dependencies {
     api "org.apache.logging.log4j:log4j-iostreams"
     api "org.apache.logging.log4j:log4j-slf4j2-impl"
     api "org.apache.logging.log4j:log4j-jul"
-    api "org.scala-lang:scala-library"
     api "org.apache.httpcomponents:httpclient"
     api "org.apache.httpcomponents:httpcore"
     api "joda-time:joda-time"
@@ -63,13 +62,9 @@ dependencies {
 
     compileOnly "jakarta.servlet:jakarta.servlet-api"
 
-    testImplementation "junit:junit"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.hamcrest:hamcrest"
     testImplementation "org.apache.groovy:groovy-all"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
-    testImplementation "org.mockito:mockito-core"
     testImplementation "org.apache.logging.log4j:log4j-core-test"
     testImplementation "org.springframework:spring-test"
     testImplementation "org.spockframework:spock-core"
@@ -81,7 +76,6 @@ dependencies {
     testEar project(path: ":repose-aggregator:tests:test-bundles:busted-application-name-ear", configuration: "archives")
     testEar project(path: ":repose-aggregator:tests:test-bundles:busted-web-fragment-ear", configuration: "archives")
     testEar project(path: ":repose-aggregator:tests:test-bundles:second-filter-bundle", configuration: "archives")
-
 }
 
 sourceSets.main.scala.srcDir "src/main/java"
@@ -122,13 +116,11 @@ processResources {
     expand(reposeVersion: version, reposeVersionName: reposeCodename)
 }
 
-
 processTestResources {
     inputs.property('earDirectory', copyEars.outputDir.toString())
     inputs.property('earVersion', version.toString())
     expand(earDirectory: copyEars.outputDir, earVersion: version)
 }
-
 
 license {
     excludes(["**/log4j2.component.properties", "**/test.properties", "**/log4j2-List2.json", "**/log4j2-List1.yaml",

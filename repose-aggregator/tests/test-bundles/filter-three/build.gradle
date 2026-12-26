@@ -1,7 +1,6 @@
 dependencies {
     compileOnly 'jakarta.servlet:jakarta.servlet-api'
     compileOnly 'jakarta.inject:jakarta.inject-api'
-    api "org.scala-lang:scala-library"
 }
 
 dependencyCheck {

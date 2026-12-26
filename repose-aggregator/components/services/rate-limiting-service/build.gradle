@@ -8,13 +8,9 @@ dependencies {
 
     testImplementation project(":repose-aggregator:commons:commons-configuration")
     testImplementation project(":repose-aggregator:commons:commons-test")
-    testImplementation "junit:junit"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.hamcrest:hamcrest"
-    testImplementation "org.mockito:mockito-core"
     testImplementation "org.apache.groovy:groovy-all"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
     testImplementation "org.spockframework:spock-core"
 }
 

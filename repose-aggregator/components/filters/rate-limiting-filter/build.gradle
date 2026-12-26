@@ -9,7 +9,6 @@ dependencies {
     api "org.slf4j:slf4j-api"
     api "org.playframework:play-json_$scalaMajDotMin"
     api "commons-pool:commons-pool"
-    api "org.scala-lang:scala-library"
     api "org.scala-lang.modules:scala-xml_$scalaMajDotMin"
     api "xalan:xalan"
     api "org.springframework:spring-web"
@@ -17,13 +16,9 @@ dependencies {
     compileOnly "jakarta.servlet:jakarta.servlet-api"
     compileOnly "jakarta.inject:jakarta.inject-api"
 
-    testImplementation "junit:junit"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.hamcrest:hamcrest"
     testImplementation "org.apache.groovy:groovy-all"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
-    testImplementation "org.mockito:mockito-core"
     testImplementation "org.spockframework:spock-core"
     testImplementation "org.springframework:spring-test"
     testImplementation "org.slf4j:jcl-over-slf4j"

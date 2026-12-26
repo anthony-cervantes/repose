@@ -16,14 +16,9 @@ dependencies {
     compileOnly "jakarta.servlet:jakarta.servlet-api"
     compileOnly "jakarta.inject:jakarta.inject-api"
 
-    testImplementation "junit:junit"
-    testImplementation "org.scala-lang:scala-library"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.apache.groovy:groovy-all"
     testImplementation "org.hamcrest:hamcrest"
-    testImplementation "org.mockito:mockito-core"
     testImplementation "org.springframework:spring-test"
     testImplementation "commons-io:commons-io"
     testImplementation "org.xmlunit:xmlunit-matchers"

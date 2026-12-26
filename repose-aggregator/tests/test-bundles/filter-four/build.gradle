@@ -1,6 +1,5 @@
 dependencies {
     api project(':repose-aggregator:tests:test-bundles:classloader-dependency-one')
-    api "org.scala-lang:scala-library"
     api "com.typesafe.scala-logging:scala-logging_$scalaMajDotMin"
 
     compileOnly 'jakarta.servlet:jakarta.servlet-api'

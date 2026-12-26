@@ -1,9 +1,5 @@
 apply plugin: 'com.gradleup.shadow'
 
-configurations {
-    fatJar
-}
-
 dependencies {
     api project(':repose-aggregator:commons:commons-utilities')
     api project(':repose-aggregator:components:services:datastore-service:datastore-service-api')
@@ -24,10 +20,6 @@ shadowJar {
     exclude 'META-INF/*.SF'
     exclude 'META-INF/*.DSA'
     exclude 'META-INF/*.RSA'
-}
-
-artifacts {
-    fatJar shadowJar
 }
 
 build.dependsOn shadowJar

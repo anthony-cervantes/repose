@@ -10,17 +10,12 @@ dependencies {
     api "org.springframework:spring-beans"
     api "net.sf.ehcache:ehcache"
     api "io.opentracing:opentracing-api"
-    // api "io.dropwizard.metrics:metrics-ehcache"
 
     compileOnly "jakarta.inject:jakarta.inject-api"
     compileOnly "jakarta.servlet:jakarta.servlet-api"
 
     testImplementation project(":repose-aggregator:commons:commons-test")
-    testImplementation "junit:junit"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
-    testImplementation "org.mockito:mockito-core"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.apache.groovy:groovy-all"
     testImplementation "org.hamcrest:hamcrest"
     testImplementation "org.springframework:spring-test"

@@ -92,9 +92,6 @@ allprojects {
                 includeModule('org.rackspace', 'deproxy')
             }
         }
-        maven {
-            url 'https://build.shibboleth.net/nexus/content/repositories/releases'
-        }
     }
 
     ext {
@@ -131,6 +128,7 @@ subprojects {
         jaxb "jakarta.xml.bind:jakarta.xml.bind-api"
         jaxb "org.jvnet.jaxb:jaxb-plugins"
 
+        // Scala 3 also brings in the matching standard library for every module.
         api "org.scala-lang:scala3-library_3"
         api "jakarta.xml.bind:jakarta.xml.bind-api"
         api "jakarta.annotation:jakarta.annotation-api"
@@ -141,9 +139,6 @@ subprojects {
         testRuntimeOnly "org.junit.platform:junit-platform-launcher"
         testRuntimeOnly "org.springframework:spring-web"
         mockitoAgent "org.mockito:mockito-core"
-
-        // Scala 3 instruments coverage in the compiler; the Scoverage plugin
-        // supplies the report dependencies. Do not resolve a Scala 2-style runtime.
 
     }
 

@@ -2,7 +2,6 @@ dependencies {
     api project(':repose-aggregator:components:services:http-client-service:http-client-service-api')
     api project(':repose-aggregator:components:services:http-logging-service:http-logging-service-api')
     api project(':repose-aggregator:components:services:uri-redaction-service:uri-redaction-service-api')
-    api "org.scala-lang:scala-library"
     api "org.slf4j:slf4j-api"
     api "commons-pool:commons-pool"
     api "com.typesafe.scala-logging:scala-logging_$scalaMajDotMin"
@@ -22,13 +21,9 @@ dependencies {
     compileOnly "jakarta.servlet:jakarta.servlet-api"
 
     testImplementation project(':repose-aggregator:commons:commons-test')
-    testImplementation "junit:junit"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.hamcrest:hamcrest"
     testImplementation "org.apache.groovy:groovy-all"
-    testImplementation "org.mockito:mockito-core"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
     testImplementation "org.spockframework:spock-core"
     testImplementation "org.apache.logging.log4j:log4j-slf4j2-impl"
     testImplementation "org.apache.logging.log4j:log4j-core"
@@ -37,7 +32,6 @@ dependencies {
     testImplementation "org.springframework:spring-web"
     testImplementation "org.slf4j:jcl-over-slf4j"
 }
-
 
 sourceSets.main.scala.srcDir "src/main/java"
 sourceSets.main.java.srcDirs = []

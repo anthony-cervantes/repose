@@ -1,16 +1,11 @@
 dependencies {
     api project(":repose-aggregator:commons:commons-utilities")
-    api "org.scala-lang:scala-library"
     api "org.apache.commons:commons-lang3"
     api "org.apache.httpcomponents:httpcore"
 
     compileOnly "jakarta.servlet:jakarta.servlet-api"
 
-    testImplementation "junit:junit"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
-    testImplementation "org.mockito:mockito-core"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.springframework:spring-test"
     testImplementation "org.springframework:spring-web"
     testImplementation "commons-io:commons-io"

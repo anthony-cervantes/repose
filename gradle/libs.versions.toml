@@ -45,13 +45,11 @@ com-jayway-jsonpath-json-path = { module = "com.jayway.jsonpath:json-path", vers
 # Forces the version used by jaeger
 com-squareup-okhttp3-okhttp = { module = "com.squareup.okhttp3:okhttp", version = "5.5.1" }
 io-jaegertracing-jaeger-core = { module = "io.jaegertracing:jaeger-core", version = "1.8.1" }
-commons-cli-commons-cli = { module = "commons-cli:commons-cli", version = "1.11.0" }
 commons-codec-commons-codec = { module = "commons-codec:commons-codec", version = "1.23.0" }
 commons-io-commons-io = { module = "commons-io:commons-io", version = "2.22.0" }
 commons-pool-commons-pool = { module = "commons-pool:commons-pool", version = "1.6" }
 io-dropwizard-metrics-metrics-core = { module = "io.dropwizard.metrics:metrics-core", version.ref = "metricsVersion" }
 io-dropwizard-metrics-metrics-jmx = { module = "io.dropwizard.metrics:metrics-jmx", version.ref = "metricsVersion" }
-io-dropwizard-metrics-metrics-ehcache = { module = "io.dropwizard.metrics:metrics-ehcache", version.ref = "metricsVersion" }
 io-dropwizard-metrics-metrics-graphite = { module = "io.dropwizard.metrics:metrics-graphite", version.ref = "metricsVersion" }
 io-dropwizard-metrics-metrics-httpclient = { module = "io.dropwizard.metrics:metrics-httpclient", version.ref = "metricsVersion" }
 io-gatling-gatling-core = { module = "io.gatling:gatling-core", version.ref = "gatlingVersion" }
@@ -145,3 +143,12 @@ org-apache-logging-log4j-log4j-core-test = { module = "org.apache.logging.log4j:
 com-fasterxml-jackson-module-jackson-module-scala-3 = { module = "com.fasterxml.jackson.module:jackson-module-scala_3", version.ref = "jacksonVersion" }
 org-scala-lang-modules-scala-parser-combinators-3 = { module = "org.scala-lang.modules:scala-parser-combinators_3", version = "2.5.0" }
 org-scala-lang-scala3-library-3 = { module = "org.scala-lang:scala3-library_3", version.ref = "scalaVersion" }
+
+[bundles]
+scalaTest = [
+    "junit-junit",
+    "org-mockito-mockito-core",
+    "org-scalatest-scalatest-3",
+    "org-scalatestplus-junit-4-13-3",
+    "org-scalatestplus-mockito-5-23-3",
+]
