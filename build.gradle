@@ -130,6 +130,10 @@ subprojects {
 
         // Scala 3 also brings in the matching standard library for every module.
         api "org.scala-lang:scala3-library_3"
+        // Scoverage resolves its compiler tools separately from the application.
+        constraints {
+            add('scoverage', "org.scala-lang:scala3-library_3:${versionProperties.get('scalaVersion')}")
+        }
         api "jakarta.xml.bind:jakarta.xml.bind-api"
         api "jakarta.annotation:jakarta.annotation-api"
         runtimeOnly "org.glassfish.jaxb:jaxb-runtime"
@@ -233,42 +237,24 @@ subprojects {
 
     sourceSets {
         generated {
-            java {
-                srcDirs += generatedDir
-            }
+            java.srcDir(tasks.named('xjc'))
         }
         main {
             output.dir([builtBy: 'compileGeneratedJava'], sourceSets.generated.java.classesDirectory)
-            compileClasspath += files([sourceSets.generated.java.classesDirectory])
-            runtimeClasspath += files([sourceSets.generated.java.classesDirectory])
             java {
                 exclude '**/*.jaxb'
                 exclude '**/README'
             }
         }
-        test {
-            compileClasspath += files([sourceSets.generated.java.classesDirectory])
-            runtimeClasspath += files([sourceSets.generated.java.classesDirectory])
-        }
-        integrationTest {
-            compileClasspath += files([sourceSets.generated.java.classesDirectory])
-            runtimeClasspath += files([sourceSets.generated.java.classesDirectory])
-        }
     }
-
-    compileJava.dependsOn compileGeneratedJava
-    compileScala.dependsOn compileGeneratedJava
-    compileIntegrationTestGroovy.dependsOn compileGeneratedJava
 
     dependencies {
         generatedImplementation "jakarta.xml.bind:jakarta.xml.bind-api"
         generatedImplementation "org.jvnet.jaxb:jaxb-plugins-runtime"
-    }
 
-    [JavaCompile, ScalaCompile, GroovyCompile].collect { type ->
-        tasks.withType(type) {
-            dependsOn('xjc')
-        }
+        // The main output already includes these classes. Expose them at compile time
+        // to all consumers, including instrumented sources, without repackaging them.
+        compileOnly files(sourceSets.generated.java.classesDirectory).builtBy('compileGeneratedJava')
     }
 
     configurations {
@@ -282,21 +268,27 @@ subprojects {
         testImplementation.exclude group: 'xerces', module: 'xerces'
     }
 
+    // XJC generates its sources and Scoverage reuses main's sources.
+    def derivedSources = ['generated', 'scoverage']
+    def maintainedSources = sourceSets.matching { !(it.name in derivedSources) }
     checkstyle {
         toolVersion = "14.4.0"
         configFile = file("$rootDir/repose-aggregator/src/config/styles/checkstyle.xml")
-        sourceSets = sourceSets.matching {it.name != 'generated'}
+        sourceSets = maintainedSources
     }
 
     codenarc {
         configFile = file("$rootDir/repose-aggregator/src/config/styles/codenarc.xml")
-        sourceSets = sourceSets.matching {it.name != 'generated'}
+        sourceSets = maintainedSources
         toolVersion = "4.0.0"
     }
 
     scalastyle {
         config = file("$rootDir/repose-aggregator/src/config/styles/scalastyle_config.xml")
         failOnWarning = true
+        sourceSets {
+            scoverage { skip = true }
+        }
     }
 
     license {
@@ -306,7 +298,16 @@ subprojects {
         }
         exclude "**/*.cfg.xml"
         exclude "**/log4j2*.xml"
-        sourceSets = sourceSets.matching {it.name != 'generated'}
+    }
+
+    // License 0.16.1 registers tasks for every source set. Limit these two to
+    // their own source trees so formatting can never edit XJC output or main twice.
+    derivedSources.each { sourceName ->
+        ['license', 'licenseFormat'].each { action ->
+            tasks.named("${action}${sourceName.capitalize()}") {
+                setSource(fileTree("src/$sourceName"))
+            }
+        }
     }
 
     jacoco {
