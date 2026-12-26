@@ -20,16 +20,20 @@
 
 package org.openrepose.framework.test
 
-@Singleton
 class PortFinder {
-    int maxPort = 65535
+    static final PortFinder instance = new PortFinder()
+
     int startPort = 10000
-    private int currentPort = startPort
+    int maxPort = 65535
+    long workerOffset
+    private int scanned
 
     synchronized int getNextOpenPort() {
-        currentPort = Math.max(currentPort, startPort)
-        while (currentPort <= maxPort) {
-            int candidate = currentPort++
+        // Gradle worker IDs grow across builds. Start inside the configured
+        // range, wrapping once so each port is considered at most once.
+        int count = maxPort - startPort + 1
+        while (scanned < count) {
+            int candidate = startPort + Math.floorMod(workerOffset + scanned++, count)
             try {
                 // Test binding locally without connecting to an unrelated service.
                 new ServerSocket(candidate).close()

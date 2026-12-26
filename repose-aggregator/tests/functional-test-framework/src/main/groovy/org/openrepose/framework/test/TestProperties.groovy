@@ -71,12 +71,11 @@ class TestProperties {
         reposeVersion = properties.getProperty('repose.version')
         targetHostname = properties.getProperty('target.hostname')
 
-        int portStart = properties.getProperty('port.finder.port.start') as int
-        int portRange = properties.getProperty('port.finder.port.range') as int
         def workerProperty = properties.getProperty('port.finder.property.name.worker.id')
-        int workerId = System.getProperty(workerProperty, '1') as int
-        portFinder.startPort = portStart + (workerId * portRange)
+        long workerId = System.getProperty(workerProperty, '1') as long
+        portFinder.startPort = properties.getProperty('port.finder.port.start') as int
         portFinder.maxPort = properties.getProperty('port.finder.port.max') as int
+        portFinder.workerOffset = workerId * (properties.getProperty('port.finder.port.range') as int)
 
         reposePort = portFinder.getNextOpenPort()
         targetPort = portFinder.getNextOpenPort()
