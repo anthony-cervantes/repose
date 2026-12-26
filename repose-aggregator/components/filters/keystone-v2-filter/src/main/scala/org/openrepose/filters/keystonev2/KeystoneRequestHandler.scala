@@ -39,7 +39,6 @@ import org.openrepose.filters.keystonev2.KeystoneV2Common.{Endpoint, EndpointsDa
 import play.api.libs.json.Reads._
 import play.api.libs.json._
 
-import scala.Function.tupled
 import scala.util.{Failure, Success, Try}
 
 /**

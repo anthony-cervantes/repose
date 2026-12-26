@@ -28,17 +28,9 @@ import java.util.AbstractMap.SimpleEntry
 
 import jakarta.servlet.http.HttpServletRequest
 
-import net.sf.saxon.om.Sequence
-
-import com.fasterxml.jackson.databind.ObjectMapper
-
 import collection.JavaConverters._
 
-import com.rackspace.com.papi.components.checker.util.JSONConverter
-
 object HttpServletRequestMap {
-  private val mapper = new ObjectMapper
-
   //
   // Supported Calls
   //

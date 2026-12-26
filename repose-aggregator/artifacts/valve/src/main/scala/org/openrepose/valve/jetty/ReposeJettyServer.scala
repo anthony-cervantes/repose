@@ -22,10 +22,10 @@ package org.openrepose.valve.jetty
 import java.util
 
 import com.typesafe.config.ConfigFactory
-import jakarta.servlet.http.{HttpServlet, HttpServletRequest, HttpServletResponse}
+import jakarta.servlet.http.HttpServlet
 import jakarta.servlet.{DispatcherType, Filter}
 import org.eclipse.jetty.http.HttpCompliance.RFC7230_LEGACY
-import org.eclipse.jetty.http.{HttpHeader, UriCompliance}
+import org.eclipse.jetty.http.UriCompliance
 import org.eclipse.jetty.server._
 import org.eclipse.jetty.server.handler.ErrorHandler
 import org.eclipse.jetty.ee11.servlet.{FilterHolder, ServletContextHandler, ServletHolder}

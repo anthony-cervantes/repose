@@ -19,7 +19,6 @@ import jakarta.servlet.FilterChain
 import javax.xml.namespace.QName
 import javax.xml.namespace.NamespaceContext
 import javax.xml.xpath.XPathConstants
-import javax.xml.xpath.XPathExpression
 
 import com.rackspace.com.papi.components.checker.servlet._
 import com.rackspace.com.papi.components.checker.step.base.{ConnectedStep, Step, StepContext}
@@ -29,12 +28,6 @@ import com.rackspace.com.papi.components.checker.util.VarXPathExpression
 import org.xml.sax.SAXParseException
 
 import com.rackspace.com.papi.components.checker.util.TenantUtil._
-
-import com.fasterxml.jackson.core.JsonParser.NumberType._
-import com.fasterxml.jackson.databind.JsonNode
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.databind.node.JsonNodeType
-import com.fasterxml.jackson.databind.node.JsonNodeType._
 
 object JSONXPath {
   private val inDoc = {

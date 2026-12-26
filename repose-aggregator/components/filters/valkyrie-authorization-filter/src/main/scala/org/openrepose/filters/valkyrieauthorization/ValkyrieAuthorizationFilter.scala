@@ -51,7 +51,6 @@ import org.openrepose.filters.valkyrieauthorization.config.DeviceIdMismatchActio
 import org.openrepose.filters.valkyrieauthorization.config._
 import play.api.libs.json._
 
-import scala.Function.tupled
 import scala.annotation.tailrec
 import scala.jdk.CollectionConverters._
 import scala.io.Source

@@ -27,7 +27,7 @@ import org.apache.abdera.Abdera
 import org.apache.abdera.model.{Entry, Feed}
 import org.apache.abdera.parser.stax.util.FOMList
 import org.apache.http.client.HttpClient
-import org.apache.http.client.methods.{HttpGet, RequestBuilder}
+import org.apache.http.client.methods.RequestBuilder
 import org.apache.http.util.EntityUtils
 import org.openrepose.commons.utils.http.CommonHttpHeader
 import org.openrepose.commons.utils.logging.TracingHeaderHelper
@@ -73,8 +73,8 @@ object AtomEntryStreamBuilder {
   private def buildR(feedURI: URI,
                      httpClient: HttpClient,
                      context: AuthenticationRequestContext,
-                     authenticator: Option[AuthenticatedRequestFactory] = None,
-                     authenticationTimeout: Duration = 1 second,
+                     authenticator: Option[AuthenticatedRequestFactory],
+                     authenticationTimeout: Duration,
                      firstAttempt: Boolean = true): Stream[Entry] = {
     val feedReadRequest = new FeedReadRequest(feedURI)
 

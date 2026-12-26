@@ -24,13 +24,8 @@ import javax.xml.transform.dom._
 import javax.xml.transform.stream._
 import javax.xml.validation._
 
-import org.xml.sax.XMLReader
-
 import com.rackspace.cloud.api.wadl.Converters._
-import com.rackspace.cloud.api.wadl.RType._
-import com.rackspace.cloud.api.wadl.WADLFormat._
 import com.rackspace.cloud.api.wadl.WADLNormalizer
-import com.rackspace.cloud.api.wadl.XSDVersion._
 import com.rackspace.cloud.api.wadl.util.EntityCatcher
 import com.rackspace.cloud.api.wadl.util.LogErrorListener
 import com.rackspace.cloud.api.wadl.util.XSLErrorDispatcher
@@ -44,9 +39,6 @@ import scala.language.reflectiveCalls
 import scala.xml._
 import scala.jdk.CollectionConverters._
 
-import net.sf.saxon.serialize.MessageWarner
-
-import net.sf.saxon.s9api.Processor
 import net.sf.saxon.s9api.QName
 import net.sf.saxon.s9api.XsltExecutable
 import net.sf.saxon.s9api.XsltTransformer
@@ -55,11 +47,7 @@ import net.sf.saxon.s9api.Destination
 import net.sf.saxon.s9api.XdmDestination
 import net.sf.saxon.s9api.XdmValue
 import net.sf.saxon.s9api.XdmAtomicValue
-import net.sf.saxon.s9api.XdmItem
-import net.sf.saxon.s9api.DOMDestination
 import net.sf.saxon.s9api.SAXDestination
-import net.sf.saxon.s9api.DocumentBuilder
-import net.sf.saxon.s9api.BuildingContentHandler
 import net.sf.saxon.lib.FeatureKeys
 import net.sf.saxon.lib.AugmentedSource
 import net.sf.saxon.lib.ParseOptions

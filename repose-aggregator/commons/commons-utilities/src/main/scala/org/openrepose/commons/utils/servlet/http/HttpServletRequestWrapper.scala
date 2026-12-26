@@ -27,7 +27,6 @@ import jakarta.servlet.ServletInputStream
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.ws.rs.core.MediaType.APPLICATION_FORM_URLENCODED
 
-import org.apache.commons.lang3.StringUtils
 import org.apache.http.client.utils.DateUtils
 import org.openrepose.commons.utils.io.RawInputStreamReader
 

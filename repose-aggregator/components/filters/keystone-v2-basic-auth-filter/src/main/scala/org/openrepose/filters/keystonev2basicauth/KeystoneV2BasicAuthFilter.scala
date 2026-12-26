@@ -44,7 +44,6 @@ import org.openrepose.core.services.datastore.DatastoreService
 import org.openrepose.core.services.httpclient.{CachingHttpClientContext, HttpClientService, HttpClientServiceClient}
 import org.openrepose.filters.keystonev2basicauth.config.{KeystoneV2BasicAuthConfig, SecretType}
 
-import scala.Function.tupled
 import scala.util.Try
 import scala.xml.XML
 

@@ -15,11 +15,6 @@
  */
 package com.rackspace.com.papi.components.checker.servlet
 
-import jakarta.servlet.http.HttpServletRequest
-
-import com.rackspace.com.papi.components.checker.servlet.RequestAttributes._
-import org.w3c.dom.Document
-
 //
 //  This is an empty representation. It essentially represents the
 //  fact that a parsed representation does not exist.

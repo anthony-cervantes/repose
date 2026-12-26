@@ -20,7 +20,6 @@ import com.rackspace.com.papi.components.checker.util.HeaderMap
 
 import net.sf.saxon.s9api.XdmValue
 import net.sf.saxon.s9api.XdmMap
-import net.sf.saxon.Configuration
 
 import collection.JavaConverters._
 

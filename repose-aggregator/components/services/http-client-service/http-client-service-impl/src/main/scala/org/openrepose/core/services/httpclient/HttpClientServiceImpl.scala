@@ -28,7 +28,6 @@ import org.openrepose.core.services.healthcheck.{HealthCheckService, HealthCheck
 import org.openrepose.core.services.httpclient.HttpClientServiceImpl._
 import org.openrepose.core.services.httpclient.config.HttpConnectionPoolsConfig
 
-import scala.Function.tupled
 import scala.jdk.CollectionConverters._
 
 @Named

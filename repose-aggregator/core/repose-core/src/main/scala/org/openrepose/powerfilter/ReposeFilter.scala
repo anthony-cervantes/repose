@@ -47,7 +47,6 @@ import org.openrepose.core.services.healthcheck.HealthCheckService
 import org.openrepose.core.services.reporting.metrics.MetricsService
 import org.openrepose.core.services.uriredaction.UriRedactionService
 import org.openrepose.core.spring.ReposeSpringProperties
-import org.openrepose.core.systemmodel.config.{Filter => _}
 import org.openrepose.nodeservice.containerconfiguration.ContainerConfigurationService
 import org.openrepose.nodeservice.response.ResponseHeaderService
 import org.openrepose.powerfilter.ReposeFilter._

@@ -19,7 +19,6 @@ import jakarta.servlet.FilterChain
 
 import org.xml.sax.SAXParseException
 
-import com.rackspace.com.papi.components.checker.Config
 import com.rackspace.com.papi.components.checker.servlet._
 import com.rackspace.com.papi.components.checker.step.base.{ConnectedStep, Step, StepContext}
 import com.rackspace.com.papi.components.checker.util.ImmutableNamespaceContext

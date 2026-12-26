@@ -15,16 +15,12 @@
  */
 package com.rackspace.com.papi.components.checker.step
 
-import jakarta.servlet.FilterChain
-
-import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
+import com.fasterxml.jackson.databind.ObjectMapper
 
 import com.rackspace.com.papi.components.checker.servlet._
 import com.rackspace.com.papi.components.checker.step.base.{Step, PushRepresentation, RepresentationException}
 import com.rackspace.com.papi.components.checker.util.ImmutableNamespaceContext
 import com.rackspace.com.papi.components.checker.util.ObjectMapperPool.{borrowParser, returnParser}
-
-
 
 class PushJSON(id : String, label : String, name : String, expression : String,
                nc : ImmutableNamespaceContext, version : Int, priority : Long,

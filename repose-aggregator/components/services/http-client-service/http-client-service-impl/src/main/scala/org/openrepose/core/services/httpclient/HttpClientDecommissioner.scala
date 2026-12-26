@@ -22,7 +22,6 @@ package org.openrepose.core.services.httpclient
 import com.typesafe.scalalogging.StrictLogging
 import jakarta.annotation.PreDestroy
 import jakarta.inject.Named
-import org.apache.http.impl.client.CloseableHttpClient
 import org.springframework.scheduling.annotation.Scheduled
 
 /**

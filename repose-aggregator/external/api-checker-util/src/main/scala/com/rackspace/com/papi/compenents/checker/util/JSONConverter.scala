@@ -20,12 +20,10 @@ import com.fasterxml.jackson.databind.JsonNode
 
 import net.sf.saxon.s9api.Processor
 import net.sf.saxon.s9api.XQueryEvaluator
-import net.sf.saxon.s9api.XQueryExecutable
 import net.sf.saxon.s9api.QName
 import net.sf.saxon.s9api.XdmAtomicValue
 
 import net.sf.saxon.om.Sequence
-
 
 import XQueryEvaluatorPool._
 

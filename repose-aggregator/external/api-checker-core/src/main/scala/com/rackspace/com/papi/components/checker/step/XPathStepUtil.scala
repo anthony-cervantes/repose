@@ -33,8 +33,6 @@ import net.sf.saxon.sxpath.IndependentContext
 import net.sf.saxon.sxpath.XPathStaticContext
 
 import net.sf.saxon.om.StructuredQName
-import net.sf.saxon.om.GroundedValue
-import net.sf.saxon.om.Sequence
 
 import net.sf.saxon.s9api.Processor
 import net.sf.saxon.s9api.XQueryExecutable

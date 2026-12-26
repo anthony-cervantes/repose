@@ -36,7 +36,6 @@ import org.openrepose.docs.repose.atom_feed_service.v1.{AtomFeedConfigType, Open
 import org.openrepose.nodeservice.atomfeed.{AuthenticatedRequestFactory, AuthenticationRequestContext, AuthenticationRequestException, FeedReadRequest}
 import play.api.libs.json.Json
 
-import scala.Function.tupled
 import scala.io.Source
 import scala.util.{Failure, Success, Try}
 

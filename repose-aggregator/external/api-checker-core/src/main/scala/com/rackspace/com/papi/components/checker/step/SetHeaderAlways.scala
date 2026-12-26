@@ -19,8 +19,6 @@ import jakarta.servlet.FilterChain
 
 import com.rackspace.com.papi.components.checker.servlet._
 import com.rackspace.com.papi.components.checker.step.base.{ConnectedStep, Step, StepContext}
-import com.rackspace.com.papi.components.checker.util.HeaderUtil._
-
 
 class SetHeaderAlways(id : String, label : String, val name : String, val value : String,
                       next : Array[Step]) extends ConnectedStep(id, label, next) {

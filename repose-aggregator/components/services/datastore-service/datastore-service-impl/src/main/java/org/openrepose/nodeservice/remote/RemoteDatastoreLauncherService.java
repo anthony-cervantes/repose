@@ -31,8 +31,6 @@ import org.openrepose.core.services.healthcheck.HealthCheckServiceProxy;
 import org.openrepose.core.services.healthcheck.Severity;
 import org.openrepose.core.spring.ReposeSpringProperties;
 import org.openrepose.core.systemmodel.config.SystemModel;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 
 import jakarta.annotation.PostConstruct;
@@ -50,7 +48,6 @@ public class RemoteDatastoreLauncherService {
     public static final String SYSTEM_CONFIG_NAME = "system-model.cfg.xml";
     public static final String SYSTEM_CONFIG_SCHEMA = "/META-INF/schema/system-model/system-model.xsd";
 
-    private static final Logger LOG = LoggerFactory.getLogger(RemoteDatastoreLauncherService.class);
     private static final String REMOTE_DATASTORE_SERVICE_CONFIG_ISSUE = "remote-datastore-config-issue";
 
     private final String nodeId;

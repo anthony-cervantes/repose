@@ -45,7 +45,6 @@ import org.springframework.beans.factory.annotation.Value
 import play.api.libs.json.Json.JsValueWrapper
 import play.api.libs.json.{JsNull, JsValue, Json, Writes}
 
-import scala.Function.tupled
 import scala.jdk.CollectionConverters._
 
 /**

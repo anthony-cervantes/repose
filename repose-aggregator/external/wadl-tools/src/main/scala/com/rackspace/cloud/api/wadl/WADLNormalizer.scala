@@ -1,6 +1,5 @@
 package com.rackspace.cloud.api.wadl
 
-
 import java.io.{ByteArrayOutputStream, InputStream, Reader}
 
 import com.rackspace.cloud.api.wadl.Converters._
@@ -123,7 +122,7 @@ class WADLNormalizer(private var transformerFactory : TransformerFactory) extend
   // Given a source, returns a source with the appropriate
   // EntityResolver.
   //
-  private def Source(in : Source, resolver : Option[EntityResolver] = None) : Source = {
+  private def Source(in : Source, resolver : Option[EntityResolver]) : Source = {
     val inputSource = SAXSource.sourceToInputSource(in)
     if (inputSource == null) {
       logger.warn (

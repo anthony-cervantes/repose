@@ -40,11 +40,9 @@ import org.w3c.dom.Document
 import net.sf.saxon.om.Sequence
 import net.sf.saxon.s9api.XdmValue
 import net.sf.saxon.s9api.XdmMap
-import net.sf.saxon.Configuration
 
 import scala.jdk.CollectionConverters._
 import scala.collection.mutable.Stack
-
 
 object CheckerServletRequest {
   type MappedRoles = Map[String, List[String]]

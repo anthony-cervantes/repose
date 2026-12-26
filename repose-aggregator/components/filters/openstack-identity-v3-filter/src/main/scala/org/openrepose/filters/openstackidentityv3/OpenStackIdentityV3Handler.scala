@@ -246,7 +246,7 @@ class OpenStackIdentityV3Handler(identityConfig: OpenstackIdentityV3Config, iden
     filterAction
   }
 
-  private def authenticate(subjectToken: Option[String], tracingHeader: Option[String] = None): Try[ValidToken] = {
+  private def authenticate(subjectToken: Option[String], tracingHeader: Option[String]): Try[ValidToken] = {
     subjectToken match {
       case Some(token) =>
         identityAPI.validateToken(token, tracingHeader)
