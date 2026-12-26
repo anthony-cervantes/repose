@@ -15,46 +15,28 @@
  */
 package com.rackspace.com.papi.components.checker.util
 
-import org.apache.commons.pool.PoolableObjectFactory
+import java.util.concurrent.ConcurrentHashMap
+
+import net.sf.saxon.s9api.{XQueryEvaluator, XQueryExecutable}
+import org.apache.commons.pool.BasePoolableObjectFactory
 import org.apache.commons.pool.impl.SoftReferenceObjectPool
 
-import scala.collection.mutable.{HashMap, Map}
-
-import net.sf.saxon.s9api.XQueryExecutable
-import net.sf.saxon.s9api.XQueryEvaluator
-
 object XQueryEvaluatorPool extends Instrumented {
+  private val evaluators = new ConcurrentHashMap[String, SoftReferenceObjectPool[XQueryEvaluator]]()
 
-  private val evaluators : Map[String, SoftReferenceObjectPool[XQueryEvaluator]] = new HashMap[String,
-                                                                                               SoftReferenceObjectPool[XQueryEvaluator]]
+  def borrowEvaluator(expression: String, exec: XQueryExecutable): XQueryEvaluator =
+    evaluators.computeIfAbsent(expression, key => {
+      val pool = new SoftReferenceObjectPool[XQueryEvaluator](new BasePoolableObjectFactory[XQueryEvaluator] {
+        override def makeObject(): XQueryEvaluator = exec.load()
+        override def validateObject(value: XQueryEvaluator): Boolean = value != null
+      })
+      registerPoolMetrics(pool, key)
+      pool
+    }).borrowObject()
 
-  private def addXQueryEvaluatorPool(expression : String, exec : XQueryExecutable) : SoftReferenceObjectPool[XQueryEvaluator] = {
-    val pool = new SoftReferenceObjectPool[XQueryEvaluator](new XQueryEvaluatorFactory(exec))
-    registerPoolMetrics(pool, expression)
-    pool
-  }
+  def returnEvaluator(expression: String, evaluator: XQueryEvaluator): Unit =
+    evaluators.get(expression).returnObject(evaluator)
 
-  def borrowEvaluator (expression : String, exec : XQueryExecutable) : XQueryEvaluator = {
-    evaluators.getOrElseUpdate(expression, addXQueryEvaluatorPool(expression, exec)).borrowObject
-  }
-
-  def returnEvaluator(expression : String, evaluator : XQueryEvaluator) : Unit = {
-    evaluators(expression).returnObject(evaluator)
-  }
-
-  def numActive (expression : String) : Int = {
-    evaluators(expression).getNumActive
-  }
-
-  def numIdle (expression : String) : Int = {
-    evaluators(expression).getNumIdle
-  }
-}
-
-private class XQueryEvaluatorFactory (val exec : XQueryExecutable) extends PoolableObjectFactory[XQueryEvaluator] {
-  def makeObject = exec.load()
-  def validateObject  (xe : XQueryEvaluator) : Boolean = xe != null
-  def passivateObject (xe : XQueryEvaluator) : Unit = { /* Ignore */ }
-  def activateObject (xe : XQueryEvaluator) : Unit = { /* Ignore */ }
-  def destroyObject (xe : XQueryEvaluator) : Unit = { /* Ignore */ }
+  def numActive(expression: String): Int = evaluators.get(expression).getNumActive
+  def numIdle(expression: String): Int = evaluators.get(expression).getNumIdle
 }

@@ -15,59 +15,41 @@
  */
 package com.rackspace.com.papi.components.checker.util
 
+import java.util.concurrent.ConcurrentHashMap
 import javax.xml.transform.{Templates, Transformer}
 
 import net.sf.saxon.jaxp.TransformerImpl
 import net.sf.saxon.serialize.MessageWarner
-import org.apache.commons.pool.PoolableObjectFactory
+import org.apache.commons.pool.BasePoolableObjectFactory
 import org.apache.commons.pool.impl.SoftReferenceObjectPool
 
-import scala.collection.mutable.{HashMap, Map}
-
 object TransformPool extends Instrumented {
-  private val transformPools : Map[Templates, SoftReferenceObjectPool[Transformer]] = new HashMap[Templates, SoftReferenceObjectPool[Transformer]]
-  private def pool (templates : Templates) : SoftReferenceObjectPool[Transformer] = transformPools.getOrElseUpdate (templates, addPool(templates))
+  private val pools = new ConcurrentHashMap[Templates, SoftReferenceObjectPool[Transformer]]()
 
-  private def addPool(templates : Templates) : SoftReferenceObjectPool[Transformer] = {
-    val pool = new SoftReferenceObjectPool[Transformer](new XSLTransformerFactory(templates))
-    registerPoolMetrics(pool, Integer.toHexString(templates.hashCode()))
-    pool
-  }
+  private def pool(templates: Templates): SoftReferenceObjectPool[Transformer] =
+    pools.computeIfAbsent(templates, key => {
+      val pool = new SoftReferenceObjectPool[Transformer](new XSLTransformerFactory(key))
+      registerPoolMetrics(pool, Integer.toHexString(key.hashCode()))
+      pool
+    })
 
-  def borrowTransformer (templates : Templates) = pool(templates).borrowObject
-  def returnTransformer (templates : Templates, transformer : Transformer) = pool(templates).returnObject(transformer)
-  def numActive (templates : Templates) : Int  = pool(templates).getNumActive
-  def numIdle (templates : Templates) : Int = pool(templates).getNumIdle
+  def borrowTransformer(templates: Templates): Transformer = pool(templates).borrowObject()
+  def returnTransformer(templates: Templates, transformer: Transformer): Unit = pool(templates).returnObject(transformer)
+  def numActive(templates: Templates): Int = pool(templates).getNumActive
+  def numIdle(templates: Templates): Int = pool(templates).getNumIdle
 }
 
-private class XSLTransformerFactory(private val templates : Templates) extends PoolableObjectFactory[Transformer] {
-  def makeObject = templates.newTransformer()
+private class XSLTransformerFactory(templates: Templates) extends BasePoolableObjectFactory[Transformer] {
+  override def makeObject(): Transformer = templates.newTransformer()
 
-  def activateObject (trans : Transformer) : Unit = {
-    //
-    //  No need to activate a transformer
-    //
-  }
-
-  def validateObject (trans : Transformer) : Boolean = {
-    val valid = trans != null
-
-    //
-    //  Ask Saxon to behave like xalan when emitting messages.
-    //
-    if (valid && trans.isInstanceOf[TransformerImpl]) {
-      trans.asInstanceOf[TransformerImpl].getUnderlyingController().setMessageEmitter(new MessageWarner)
+  override def validateObject(transformer: Transformer): Boolean = {
+    // Match Xalan's handling of xsl:message.
+    transformer match {
+      case saxon: TransformerImpl => saxon.getUnderlyingController.setMessageEmitter(new MessageWarner)
+      case _ =>
     }
-    valid
+    transformer != null
   }
 
-  def passivateObject (trans : Transformer) : Unit = {
-    trans.reset()
-  }
-
-  def destroyObject (trans : Transformer) : Unit = {
-    //
-    //  Not needed
-    //
-  }
+  override def passivateObject(transformer: Transformer): Unit = transformer.reset()
 }

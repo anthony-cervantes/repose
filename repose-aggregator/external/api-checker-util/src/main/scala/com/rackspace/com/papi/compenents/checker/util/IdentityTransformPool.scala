@@ -17,40 +17,23 @@ package com.rackspace.com.papi.components.checker.util
 
 import javax.xml.transform.{Transformer, TransformerFactory}
 
-import com.codahale.metrics.MetricRegistry
-import org.apache.commons.pool.PoolableObjectFactory
+import org.apache.commons.pool.BasePoolableObjectFactory
 import org.apache.commons.pool.impl.SoftReferenceObjectPool
 
 object IdentityTransformPool extends Instrumented {
-  //
-  //  We purposly use Xalan-C for identity transform, it's fast and we
-  //  avoid licence check in SaxonEE, which for some reason is always
-  //  trigged by id transform.
-  //
-  private val tf = TransformerFactory.newInstance("org.apache.xalan.xsltc.trax.TransformerFactoryImpl", this.getClass.getClassLoader)
+  // Use Xalan for identity transforms to avoid an EE license check.
+  private val tf = TransformerFactory.newInstance("org.apache.xalan.xsltc.trax.TransformerFactoryImpl", getClass.getClassLoader)
   private val pool = new SoftReferenceObjectPool[Transformer](new IdentityTransformerFactory(tf))
-  val registryClassName = getRegistryClassName(getClass)
-  gaugeOrAdd(MetricRegistry.name(registryClassName, "Active"))(numActive)
-  gaugeOrAdd(MetricRegistry.name(registryClassName, "Idle"))(numIdle)
+  registerPoolMetrics(pool)
 
-  def borrowTransformer : Transformer = pool.borrowObject()
-  def returnTransformer (transformer : Transformer) : Unit = pool.returnObject(transformer)
-  def numActive : Int = pool.getNumActive
-  def numIdle : Int = pool.getNumIdle
+  def borrowTransformer: Transformer = pool.borrowObject()
+  def returnTransformer (transformer: Transformer): Unit = pool.returnObject(transformer)
+  def numActive: Int = pool.getNumActive
+  def numIdle: Int = pool.getNumIdle
 }
 
-private class IdentityTransformerFactory(private val tf : TransformerFactory) extends PoolableObjectFactory[Transformer] {
-  def makeObject = tf.newTransformer()
-  def validateObject (transformer : Transformer) : Boolean = transformer != null
-  def passivateObject (transformer : Transformer) : Unit = transformer.reset()
-  def activateObject (transformer : Transformer) : Unit = {
-    //
-    // No need to activate the transformer should be ready to go.
-    //
-  }
-  def destroyObject (transformer : Transformer) : Unit = {
-    //
-    //  Not needed...
-    //
-  }
+private class IdentityTransformerFactory(tf: TransformerFactory) extends BasePoolableObjectFactory[Transformer] {
+  override def makeObject() = tf.newTransformer()
+  override def validateObject(transformer: Transformer): Boolean = transformer != null
+  override def passivateObject(transformer: Transformer): Unit = transformer.reset()
 }
