@@ -21,7 +21,6 @@ package features.filters.keystonev2basicauth.timeout
 
 import org.apache.commons.codec.binary.Base64
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeLogSearch
 import org.openrepose.framework.test.ReposeValveTest
 import org.openrepose.framework.test.mocks.MockIdentityV2Service
 import org.rackspace.deproxy.Deproxy

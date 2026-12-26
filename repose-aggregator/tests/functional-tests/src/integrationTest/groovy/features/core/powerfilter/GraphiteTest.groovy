@@ -20,7 +20,6 @@
 package features.core.powerfilter
 
 import spock.lang.Tag
-import org.linkedin.util.clock.SystemClock
 import org.openrepose.framework.test.PortFinder
 import org.openrepose.framework.test.ReposeValveTest
 import org.openrepose.framework.test.mocks.MockGraphite

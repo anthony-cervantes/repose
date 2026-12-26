@@ -23,15 +23,9 @@ import org.junit.After
 import org.junit.Before
 import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.openrepose.framework.test.mocks.MockValkyrie
-import org.openrepose.framework.test.server.CustomizableSocketServerConnector
 import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.Endpoint
 import spock.lang.Shared
 import spock.lang.Unroll
-
-import java.util.concurrent.TimeUnit
 
 import static jakarta.servlet.http.HttpServletResponse.SC_OK
 
