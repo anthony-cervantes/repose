@@ -5,6 +5,8 @@ dependencies {
     api "com.typesafe.scala-logging:scala-logging_$scalaMajDotMin"
     api "net.sf.saxon:Saxon-EE"
     api "xalan:xalan"
+
+    testImplementation "junit:junit"
 }
 
 // Imported sources retain their original upstream license notices.

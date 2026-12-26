@@ -52,33 +52,31 @@ class WADLNormalizer(private var transformerFactory : TransformerFactory) extend
 
   private val xpathFactory = XPathFactory.newInstance(NamespaceConstant.OBJECT_MODEL_SAXON, "net.sf.saxon.xpath.XPathFactoryImpl", this.getClass.getClassLoader)
   private val schemaFactory = SchemaFactory.newInstance("http://www.w3.org/2001/XMLSchema")
-  private val wadlSchema = schemaFactory.newSchema(getClass().getClassLoader().getResource("wadl.xsd"))
+  private val wadlSchema = schemaFactory.newSchema(getClass.getResource("/xsd/wadl.xsd"))
 
   private val defaultResolver = transformerFactory.getURIResolver
-  private val sourceMap = Map ( "normalizeWadl.xsl" -> new StreamSource(getClass().getResourceAsStream("/xsl/normalizeWadl.xsl")),
-                               "normalizeWadl1.xsl" -> new StreamSource(getClass().getResourceAsStream("/xsl/normalizeWadl1.xsl")),
-                               "normalizeWadl2.xsl" -> new StreamSource(getClass().getResourceAsStream("/xsl/normalizeWadl2.xsl")),
-                               "normalizeWadl3.xsl" -> new StreamSource(getClass().getResourceAsStream("/xsl/normalizeWadl3.xsl")),
-                               "normalizeWadl4.xsl" -> new StreamSource(getClass().getResourceAsStream("/xsl/normalizeWadl4.xsl")),
-                               "normalizeWadl5.xsl" -> new StreamSource(getClass().getResourceAsStream("/xsl/normalizeWadl5.xsl")),
-                               "wadl.xsl" -> new StreamSource(getClass().getResourceAsStream("/xsl/wadl.xsl")),
-                               "wadl-additional-reports.xsl" -> new StreamSource(getClass().getResourceAsStream("/xsl/wadl-additional-reports.xsl")))
+  private val localStylesheets = Set(
+    "normalizeWadl.xsl", "normalizeWadl1.xsl", "normalizeWadl2.xsl", "normalizeWadl3.xsl",
+    "normalizeWadl4.xsl", "normalizeWadl5.xsl", "wadl.xsl", "wadl-additional-reports.xsl")
 
-  //
-  //  Set input URL resolver
-  //
-  transformerFactory.setURIResolver (new Object() with URIResolver {
-    def resolve(href : String, base : String) = sourceMap getOrElse (href, defaultResolver.resolve(href,base))
+  // A stylesheet may be imported more than once. Give each lookup a fresh source.
+  private def stylesheet(name: String): StreamSource =
+    new StreamSource(getClass.getResourceAsStream(s"/xsl/$name"))
+
+  transformerFactory.setURIResolver(new URIResolver {
+    override def resolve(href: String, base: String): Source =
+      if (localStylesheets.contains(href)) stylesheet(href)
+      else defaultResolver.resolve(href, base)
   })
 
   val saxTransformerFactory : SAXTransformerFactory = transformerFactory.asInstanceOf[SAXTransformerFactory]
-  val templates : Templates = saxTransformerFactory.newTemplates(sourceMap("normalizeWadl.xsl"))
+  val templates : Templates = saxTransformerFactory.newTemplates(stylesheet("normalizeWadl.xsl"))
 
   //
   //  The schematron templates must use a private transformer factory.
   //
-  val schematronTemplates : Templates = saxTransformerFactory.newTemplates(new StreamSource(getClass().getResourceAsStream("/xsl/wadl-links.xsl")))
-  val svrlHandlerTemplates : Templates = saxTransformerFactory.newTemplates(new StreamSource(getClass().getResourceAsStream("/xsl/svrl-handler.xsl")))
+  val schematronTemplates : Templates = saxTransformerFactory.newTemplates(stylesheet("wadl-links.xsl"))
+  val svrlHandlerTemplates : Templates = saxTransformerFactory.newTemplates(stylesheet("svrl-handler.xsl"))
 
   def this() = this(null)
 
@@ -107,9 +105,7 @@ class WADLNormalizer(private var transformerFactory : TransformerFactory) extend
   //
   private def XMLReader(resolver : Option[EntityResolver] = None) : XMLReader = {
     val reader = XMLReaderFactory.createXMLReader()
-    if (resolver != None) {
-      reader.setEntityResolver(resolver.get)
-    }
+    resolver.foreach(reader.setEntityResolver)
     try {
       reader.setFeature ("http://apache.org/xml/features/xinclude", true)
     } catch {
@@ -351,11 +347,7 @@ class WADLNormalizer(private var transformerFactory : TransformerFactory) extend
                 xsdVersion : Version,
                 flattenXSDs : Boolean,
 		          resource_types : ResourceType) : NodeSeq = {
-    val bytesOut = new ByteArrayOutputStream()
-    normalize(in, new StreamResult(bytesOut),
-              format, xsdVersion, flattenXSDs,
-              resource_types, false);
-    XML.loadString (bytesOut.toString())
+    normalize(in, format, xsdVersion, flattenXSDs, resource_types, keepSCHReport = false)
   }
 
   //
