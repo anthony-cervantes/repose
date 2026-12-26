@@ -19,7 +19,6 @@
  */
 package org.openrepose.filters.translation;
 
-import com.saxonica.config.EnterpriseTransformerFactory;
 import net.sf.saxon.TransformerFactoryImpl;
 import org.apache.commons.pool.ObjectPool;
 import org.apache.commons.pool.impl.SoftReferenceObjectPool;
@@ -51,7 +50,6 @@ import jakarta.servlet.*;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import javax.xml.transform.TransformerFactory;
-import javax.xml.transform.sax.SAXTransformerFactory;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -88,7 +86,7 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
     private List<XmlChainPool> requestProcessorPools;
     private List<XmlChainPool> responseProcessorPools;
     private XslUpdateListener xslListener;
-    private SAXTransformerFactory transformerFactory;
+    private TransformerFactoryImpl transformerFactory;
     private TranslationConfig configuration;
     private XmlFilterChainBuilder xsltChainBuilder;
 
@@ -97,7 +95,6 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
                              @Value(ReposeSpringProperties.CORE.CONFIG_ROOT) String configurationRoot) {
         this.configurationService = configurationService;
         this.configurationRoot = configurationRoot;
-        transformerFactory = (SAXTransformerFactory) TransformerFactory.newInstance(SAXON_HE_FACTORY_NAME, this.getClass().getClassLoader());
     }
 
     @Override
@@ -120,27 +117,17 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
     @Override
     public void configurationUpdated(TranslationConfig newConfig) {
         synchronized (lock) {
-            configuration = newConfig;
-
-            if (configuration.getXslEngine() == XSLEngine.SAXON_EE) {
-                updateTransformerPool(SAXON_EE_FACTORY_NAME);
-                /*
-                 * I found this through here: http://sourceforge.net/p/saxon/mailman/message/29737564/
-                 * A bit of deduction and stuff let me to assume that all dynamic loading is done with the DynamicLoader
-                 * object. The only way to get a hold of that is to typecast the TransformerFactory to the actual class,
-                 * get the DynamicLoader out of it, and set it's classloader to the one where the saxonica classes are located.
-                 */
-                //Now that we have a Saxon EE transformer factory, we need to configure it...
-                //We have to do casting to get the configuration object, to configure the DynamicLoader for our classloader
-                //This is only needed for saxon EE, because it generates bytecode.
-                EnterpriseTransformerFactory etf = (EnterpriseTransformerFactory) transformerFactory;
-                etf.getConfiguration().getDynamicLoader().setClassLoader(this.getClass().getClassLoader());
-            } else {
-                updateTransformerPool(SAXON_HE_FACTORY_NAME);
-                TransformerFactoryImpl tfi = (TransformerFactoryImpl) transformerFactory;
-                tfi.getConfiguration().getDynamicLoader().setClassLoader(this.getClass().getClassLoader());
+            String factoryName = newConfig.getXslEngine() == XSLEngine.SAXON_EE
+                    ? SAXON_EE_FACTORY_NAME : SAXON_HE_FACTORY_NAME;
+            if (transformerFactory == null || !factoryName.equals(transformerFactory.getClass().getName())) {
+                // Both editions load extensions through the filter bundle's class loader.
+                ClassLoader loader = getClass().getClassLoader();
+                TransformerFactoryImpl factory = (TransformerFactoryImpl) TransformerFactory.newInstance(factoryName, loader);
+                factory.getConfiguration().getDynamicLoader().setClassLoader(loader);
+                transformerFactory = factory;
             }
 
+            configuration = newConfig;
             xslListener.unsubscribe();
             try {
                 xsltChainBuilder = new XmlFilterChainBuilder(transformerFactory, false, configuration.isAllowDoctypeDecl());
@@ -416,12 +403,6 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
                     ));
                 }
             }
-        }
-    }
-
-    private void updateTransformerPool(String transFactoryClass) {
-        if (!transformerFactory.getClass().getCanonicalName().equals(transFactoryClass)) {
-            transformerFactory = (SAXTransformerFactory) TransformerFactory.newInstance(transFactoryClass, this.getClass().getClassLoader());
         }
     }
 }

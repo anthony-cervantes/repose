@@ -31,7 +31,6 @@ import com.rackspace.com.papi.components.checker.Config
 import com.rackspace.com.papi.components.checker.step.base.{ConnectedStep, Step}
 import com.rackspace.com.papi.components.checker.step.startend._
 import com.rackspace.com.papi.components.checker.util.{ImmutableNamespaceContext, ObjectMapperPool, XPathExpressionPool}
-import com.saxonica.config.EnterpriseTransformerFactory
 import net.sf.saxon.TransformerFactoryImpl
 import org.w3c.dom.Document
 import org.xml.sax.{Attributes, ContentHandler, InputSource, Locator, SAXParseException}
@@ -121,47 +120,17 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
     sf
   }
 
-  //
-  //  XSL 2.0 schema factory
-  //
-  private[this] val transformFactoryXSL2 : TransformerFactory = {
-    /**
-     * Packages up a saxon factory, but also specifies the classloader for the DynamicLoader within saxon
-     * @return
-     */
-    def saxonFactory() = {
-      val factory = TransformerFactory.newInstance("net.sf.saxon.TransformerFactoryImpl", this.getClass.getClassLoader)
-      val cast = factory.asInstanceOf[TransformerFactoryImpl]
-      cast.getConfiguration.getDynamicLoader.setClassLoader(this.getClass.getClassLoader)
-      factory
+  // Xalan only supports XSLT 1.0. Use Saxon HE for 2.0 unless EE was requested.
+  private[this] val transformFactoryXSL2: TransformerFactory = {
+    val name = config.xslEngine match {
+      case "SaxonEE" => "com.saxonica.config.EnterpriseTransformerFactory"
+      case _ => "net.sf.saxon.TransformerFactoryImpl"
     }
-    config.xslEngine match  {
-
-
-      case "SaxonEE" => {
-        val factory = TransformerFactory.newInstance("com.saxonica.config.EnterpriseTransformerFactory", this.getClass.getClassLoader)
-       /*
-       * I found this through here: http://sourceforge.net/p/saxon/mailman/message/29737564/
-       * A bit of deduction and stuff let me to assume that all dynamic loading is done with the DynamicLoader
-       * object. The only way to get ahold of that is to typecast the TransformerFactory to the actual class, and
-       * then get the DynamicLoader out of it, and set it's classloader to the one where the saxonica classes
-       * are located.
-       */
-        //Now that we have a Saxon EE transformer factory, we need to configure it...
-        //We have to do casting to get the configuration object, to configure the DynamicLoader for our classloader
-        //This is only needed for saxon EE, because it generates bytecode.
-        val cast = factory.asInstanceOf[EnterpriseTransformerFactory]
-        cast.getConfiguration.getDynamicLoader.setClassLoader(this.getClass.getClassLoader)
-        factory
-      }
-      case "SaxonHE" => saxonFactory()
-      // TODO:  if the wadl every explicitly calls out for  XSLT2 , we need to give them a SAXON transformer,
-      // Xalan doesn't support 2
-      case _ =>  saxonFactory()
-    }
+    val loader = getClass.getClassLoader
+    val factory = TransformerFactory.newInstance(name, loader).asInstanceOf[TransformerFactoryImpl]
+    factory.getConfiguration.getDynamicLoader.setClassLoader(loader)
+    factory
   }
-
-
 
   //
   //  XSL schema factory

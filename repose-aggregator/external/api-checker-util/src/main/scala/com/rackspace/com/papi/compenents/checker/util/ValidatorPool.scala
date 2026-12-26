@@ -15,90 +15,54 @@
  */
 package com.rackspace.com.papi.components.checker.util
 
+import java.util.concurrent.ConcurrentHashMap
 import javax.xml.validation.{Schema, Validator}
 
-import com.codahale.metrics.{Gauge, MetricRegistry}
 import com.saxonica.ee.jaxp.SchemaReference
-import org.apache.commons.pool.PoolableObjectFactory
+import org.apache.commons.pool.BasePoolableObjectFactory
 import org.apache.commons.pool.impl.SoftReferenceObjectPool
 
-import scala.collection.mutable.{HashMap, ListBuffer, Map}
+// Saxon validators and handlers must be created per use. Only pooled validators
+// support the Xerces feature configured on borrow.
+private[util] abstract class SchemaPool[T <: AnyRef](create: Schema => T) extends Instrumented {
+  private val pools = new ConcurrentHashMap[Schema, SoftReferenceObjectPool[T]]()
 
-object ValidatorPool extends Instrumented {
-  private val validatorPools : Map[Schema, SoftReferenceObjectPool[Validator]] = new HashMap[Schema, SoftReferenceObjectPool[Validator]]
-  private def pool(schema : Schema) : SoftReferenceObjectPool[Validator] = validatorPools.getOrElseUpdate(schema, addPool(schema))
+  protected def configure(value: T): Unit = ()
+  protected def reset(value: T): Unit = ()
 
-  private val activeGauges = new ListBuffer[Gauge[Int]]
-  private val idleGauges = new ListBuffer[Gauge[Int]]
+  private def pool(schema: Schema): SoftReferenceObjectPool[T] =
+    pools.computeIfAbsent(schema, key => {
+      val pool = new SoftReferenceObjectPool[T](new BasePoolableObjectFactory[T] {
+        override def makeObject(): T = create(key)
+        override def validateObject(value: T): Boolean = value != null
+        override def passivateObject(value: T): Unit = reset(value)
+      })
+      registerPoolMetrics(pool, Integer.toHexString(key.hashCode()))
+      pool
+    })
 
-  private def addPool(schema : Schema) : SoftReferenceObjectPool[Validator] = {
-    val pool = new SoftReferenceObjectPool[Validator](new ValidatorFactory(schema))
-    val registryClassName = getRegistryClassName(getClass)
-    val hash = Integer.toHexString(schema.hashCode())
-    activeGauges :+ gaugeOrAdd(MetricRegistry.name(registryClassName, "Active", hash))(pool.getNumActive)
-    idleGauges :+ gaugeOrAdd(MetricRegistry.name(registryClassName, "Idle", hash))(pool.getNumIdle)
-    pool
+  private def reusable(schema: Schema): Boolean = !schema.isInstanceOf[SchemaReference]
+
+  protected def borrow(schema: Schema): T = {
+    if (!reusable(schema)) return create(schema)
+    val value = pool(schema).borrowObject()
+    configure(value)
+    value
   }
 
-  //
-  //  Unfortunetly, SAXON validators cannot be pooled.  We detect this
-  //  and always create a new handler in this case.
-  //
+  protected def release(schema: Schema, value: T): Unit =
+    if (reusable(schema)) pool(schema).returnObject(value)
 
-  def borrowValidator(schema : Schema) : Validator = {
-    var ret : Validator = null
-
-    if (schema.isInstanceOf[SchemaReference]) {
-      ret = schema.newValidator
-    } else {
-      ret = pool(schema).borrowObject()
-      ret.setFeature("http://apache.org/xml/features/validation/schema/element-default", true)
-    }
-
-    ret
-  }
-
-  def returnValidator(schema : Schema, validator : Validator) : Unit = {
-    if (!schema.isInstanceOf[SchemaReference]) {
-      pool(schema).returnObject(validator)
-    }
-  }
-
-  def numActive(schema : Schema) : Int = {
-    var ret = 0
-    if (!schema.isInstanceOf[SchemaReference]) {
-      ret = pool(schema).getNumActive
-    }
-    ret
-  }
-
-  def numIdle(schema : Schema) : Int = {
-    var ret = 0
-    if (!schema.isInstanceOf[SchemaReference]) {
-      ret = pool(schema).getNumIdle
-    }
-    ret
-  }
+  def numActive(schema: Schema): Int = if (reusable(schema)) pool(schema).getNumActive else 0
+  def numIdle(schema: Schema): Int = if (reusable(schema)) pool(schema).getNumIdle else 0
 }
 
-private class ValidatorFactory(private val schema : Schema) extends PoolableObjectFactory[Validator] {
-  def makeObject = schema.newValidator
+object ValidatorPool extends SchemaPool[Validator](_.newValidator()) {
+  override protected def configure(validator: Validator): Unit =
+    validator.setFeature("http://apache.org/xml/features/validation/schema/element-default", true)
 
-  def activateObject (validator : Validator) : Unit = {
-    //
-    //  No need to activate the parser should be ready to go.
-    //
-  }
+  override protected def reset(validator: Validator): Unit = validator.reset()
 
-  def validateObject (validator : Validator) : Boolean = validator != null
-
-  def passivateObject (validator : Validator) : Unit = {
-    validator.reset()
-  }
-
-  def destroyObject (validator : Validator) : Unit = {
-    //
-    //  Not needed...
-    //
-  }
+  def borrowValidator(schema: Schema): Validator = borrow(schema)
+  def returnValidator(schema: Schema, validator: Validator): Unit = release(schema, validator)
 }

@@ -18,11 +18,10 @@ package com.rackspace.com.papi.components.checker.util
 import javax.xml.namespace.NamespaceContext
 import javax.xml.xpath.XPathExpression
 
-import com.codahale.metrics.{Gauge, MetricRegistry}
 import org.apache.commons.pool.PoolableObjectFactory
 import org.apache.commons.pool.impl.SoftReferenceObjectPool
 
-import scala.collection.mutable.{HashMap, ListBuffer, Map}
+import scala.collection.mutable.{HashMap, Map}
 
 object XPathExpressionPool extends Instrumented {
   private val xpathExpressions : Map[(String, NamespaceContext), SoftReferenceObjectPool[XPathExpression]] = new HashMap[(String, NamespaceContext),
@@ -30,17 +29,11 @@ object XPathExpressionPool extends Instrumented {
   private val xpathNExpressions : Map[(String, NamespaceContext, Int), SoftReferenceObjectPool[XPathExpression]] = new HashMap[(String, NamespaceContext, Int),
                                                                                                                           SoftReferenceObjectPool[XPathExpression]]
 
-  private val activeGauges = new ListBuffer[Gauge[Int]]
-  private val idleGauges = new ListBuffer[Gauge[Int]]
-
   private def addXPathPool(expression : String, nc : NamespaceContext, version : Int) : SoftReferenceObjectPool[XPathExpression] = {
     val pool = new SoftReferenceObjectPool[XPathExpression](version match { case 10 => new XPathExpressionFactory(expression, nc)
                                                                             case v : Int => new XPathNExpressionFactory(expression, nc, v)
                                                                          })
-    val registryClassName = getRegistryClassName(getClass)
-    val metricName = s"$expression ($version)"
-    activeGauges :+ gaugeOrAdd(MetricRegistry.name(registryClassName, "Active", metricName))(pool.getNumActive)
-    idleGauges :+ gaugeOrAdd(MetricRegistry.name(registryClassName, "Idle", metricName))(pool.getNumIdle)
+    registerPoolMetrics(pool, s"$expression ($version)")
     pool
   }
 

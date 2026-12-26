@@ -4,7 +4,7 @@ import com.codahale.metrics.{Gauge, Metric, MetricFilter, MetricRegistry}
 import com.codahale.metrics.jmx.JmxReporter
 import com.typesafe.scalalogging.LazyLogging
 
-import scala.language.existentials
+import org.apache.commons.pool.ObjectPool
 
 object Instrumented {
   val metricRegistry = new MetricRegistry()
@@ -34,6 +34,12 @@ trait Instrumented extends LazyLogging {
       .replaceAllLiterally(".package.", ".")
       .replaceAll("""^\.""", "")
       .replaceAll("""\.$""", "")
+  }
+
+  protected def registerPoolMetrics(pool: ObjectPool[?], key: String): Unit = {
+    val name = getRegistryClassName(getClass)
+    gaugeOrAdd(MetricRegistry.name(name, "Active", key))(pool.getNumActive)
+    gaugeOrAdd(MetricRegistry.name(name, "Idle", key))(pool.getNumIdle)
   }
 
   def gaugeOrAdd[T](name: String)(f: => T): Gauge[T] = {

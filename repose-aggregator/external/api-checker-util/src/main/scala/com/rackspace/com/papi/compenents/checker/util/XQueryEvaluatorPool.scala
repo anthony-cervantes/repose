@@ -15,11 +15,10 @@
  */
 package com.rackspace.com.papi.components.checker.util
 
-import com.codahale.metrics.{Gauge, MetricRegistry}
 import org.apache.commons.pool.PoolableObjectFactory
 import org.apache.commons.pool.impl.SoftReferenceObjectPool
 
-import scala.collection.mutable.{HashMap, ListBuffer, Map}
+import scala.collection.mutable.{HashMap, Map}
 
 import net.sf.saxon.s9api.XQueryExecutable
 import net.sf.saxon.s9api.XQueryEvaluator
@@ -29,14 +28,9 @@ object XQueryEvaluatorPool extends Instrumented {
   private val evaluators : Map[String, SoftReferenceObjectPool[XQueryEvaluator]] = new HashMap[String,
                                                                                                SoftReferenceObjectPool[XQueryEvaluator]]
 
-  private val activeGauges = new ListBuffer[Gauge[Int]]
-  private val idleGauges = new ListBuffer[Gauge[Int]]
-
   private def addXQueryEvaluatorPool(expression : String, exec : XQueryExecutable) : SoftReferenceObjectPool[XQueryEvaluator] = {
     val pool = new SoftReferenceObjectPool[XQueryEvaluator](new XQueryEvaluatorFactory(exec))
-    val registryClassName = getRegistryClassName(getClass)
-    activeGauges :+ gaugeOrAdd(MetricRegistry.name(registryClassName, "Active", expression))(pool.getNumActive)
-    idleGauges :+ gaugeOrAdd(MetricRegistry.name(registryClassName, "Idle", expression))(pool.getNumIdle)
+    registerPoolMetrics(pool, expression)
     pool
   }
 

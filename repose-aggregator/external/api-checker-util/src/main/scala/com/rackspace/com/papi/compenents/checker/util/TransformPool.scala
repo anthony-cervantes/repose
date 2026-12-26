@@ -17,26 +17,20 @@ package com.rackspace.com.papi.components.checker.util
 
 import javax.xml.transform.{Templates, Transformer}
 
-import com.codahale.metrics.{Gauge, MetricRegistry}
 import net.sf.saxon.jaxp.TransformerImpl
 import net.sf.saxon.serialize.MessageWarner
 import org.apache.commons.pool.PoolableObjectFactory
 import org.apache.commons.pool.impl.SoftReferenceObjectPool
 
-import scala.collection.mutable.{HashMap, ListBuffer, Map}
+import scala.collection.mutable.{HashMap, Map}
 
 object TransformPool extends Instrumented {
   private val transformPools : Map[Templates, SoftReferenceObjectPool[Transformer]] = new HashMap[Templates, SoftReferenceObjectPool[Transformer]]
-  private val activeGauges = new ListBuffer[Gauge[Int]]
-  private val idleGauges = new ListBuffer[Gauge[Int]]
   private def pool (templates : Templates) : SoftReferenceObjectPool[Transformer] = transformPools.getOrElseUpdate (templates, addPool(templates))
 
   private def addPool(templates : Templates) : SoftReferenceObjectPool[Transformer] = {
     val pool = new SoftReferenceObjectPool[Transformer](new XSLTransformerFactory(templates))
-    val registryClassName = getRegistryClassName(getClass)
-    val hash = Integer.toHexString(templates.hashCode())
-    activeGauges :+ gaugeOrAdd(MetricRegistry.name(registryClassName, "Active", hash))(pool.getNumActive)
-    idleGauges :+ gaugeOrAdd(MetricRegistry.name(registryClassName, "Idle", hash))(pool.getNumIdle)
+    registerPoolMetrics(pool, Integer.toHexString(templates.hashCode()))
     pool
   }
 
