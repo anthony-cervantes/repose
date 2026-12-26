@@ -31,14 +31,12 @@ import scala.util.Random
   * Herp filter performance simulation.
   */
 class HerpFilterSimulation extends AbstractReposeSimulation {
-  import HerpFilterSimulation._
-
   val feeder = Iterator.continually(Map(
-    "tenantId" -> s"hybrid:${Random.numeric.take(8).mkString}",
+    "tenantId" -> s"hybrid:${randomId()}",
     "authToken" -> Random.alphanumeric.take(32).mkString,
-    "userId" -> Random.numeric.take(8).mkString,
+    "userId" -> randomId(),
     "userName" -> Random.alphanumeric.take(10).mkString,
-    "impersonatorId" -> Random.numeric.take(8).mkString,
+    "impersonatorId" -> randomId(),
     "impersonatorName" -> Random.alphanumeric.take(10).mkString
   ))
 
@@ -61,8 +59,7 @@ class HerpFilterSimulation extends AbstractReposeSimulation {
 
   def getResource: HttpRequestBuilder = {
     http(session => session.scenario)
-      .get("/resource")
-      .queryParam("tenantid", "12345")
+      .get("/resource?tenantid=12345")
       .header(HttpHeaderNames.Accept, HttpHeaderValues.ApplicationXml)
       .header(HttpHeaderNames.Host, "localhost")
       .header("x-tenant-id", "#{tenantId}")
@@ -73,18 +70,5 @@ class HerpFilterSimulation extends AbstractReposeSimulation {
       .header("x-impersonator-id", "#{impersonatorId}")
       .header("x-impersonator-name", "#{impersonatorName}")
       .check(status.is(200))
-  }
-}
-
-object HerpFilterSimulation {
-  implicit class RandomStreams(val rand: Random) {
-    def numeric: Stream[Char] = {
-      def nextNum: Char = {
-        val chars = "0123456789"
-        chars charAt (rand nextInt chars.length)
-      }
-
-      Stream continually nextNum
-    }
   }
 }

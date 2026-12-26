@@ -52,9 +52,7 @@ class ComplexUseCaseSimulation extends AbstractReposeSimulation {
 
   def getUsers: HttpRequestBuilder = {
     http(session => session.scenario)
-      .get("/functest1/users/")
-      .queryParam("limit", "1000")
-      .queryParam("includeLocked", "true")
+      .get("/functest1/users/?limit=1000&includeLocked=true")
       .header("x-auth-token", "#{authToken}")
       .check(status.is(200))
   }

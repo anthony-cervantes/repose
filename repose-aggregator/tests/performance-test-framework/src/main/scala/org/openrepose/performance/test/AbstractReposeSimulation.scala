@@ -29,8 +29,11 @@ import io.gatling.http.protocol.HttpProtocolBuilder
 
 import scala.concurrent.duration._
 import scala.language.postfixOps
+import scala.util.Random
 
 abstract class AbstractReposeSimulation extends Simulation {
+  protected def randomId(): String = f"${Random.nextInt(100000000)}%08d"
+
   // properties to configure the Gatling test
   val conf: Config = ConfigFactory.load("application.conf")
   val confRoot: String = "test"
