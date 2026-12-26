@@ -2,8 +2,6 @@ dependencies {
     api project(":repose-aggregator:commons:commons-utilities")
     api "org.slf4j:slf4j-api"
 
-///todo: swap these as part of REP-3950
-//    compileOnly "jakarta.servlet:jakarta.servlet-api"
     compileOnly "jakarta.servlet:jakarta.servlet-api"
 
     testImplementation "junit:junit"
