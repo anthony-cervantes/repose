@@ -175,7 +175,7 @@ object WADLCheckerBuilder {
     src
   }
 
-  private lazy val checkerSchema = timeFunction("Xerces schema compile",{
+  private lazy val checkerSchema = timeFunction("Xerces schema compile", {
     val schemaFactory = SchemaFactory.newInstance("http://www.w3.org/XML/XMLSchema/v1.1")
 
     //
@@ -249,7 +249,7 @@ class WADLCheckerBuilder(protected[wadl] var wadl : WADLNormalizer) extends Lazy
   //
   //  Initial parse WADL
   //
-  private def parseWADL (in : Source, c : Config) : Source = timeFunction ("parseWADL",{
+  private def parseWADL (in : Source, c : Config) : Source = timeFunction ("parseWADL", {
     if (!in.isInstanceOf[AugmentedSource])
       throw new SAXParseException("That's strange expected an augmented source with an entity catcher! Please report this error.",
                                   null)
@@ -290,7 +290,7 @@ class WADLCheckerBuilder(protected[wadl] var wadl : WADLNormalizer) extends Lazy
   //
   //  Schematron checks on the WADL
   //
-  private def schematronWADL (in : Source, c : Config) : Source = timeFunction ("schematronWADL",{
+  private def schematronWADL (in : Source, c : Config) : Source = timeFunction ("schematronWADL", {
     if (!in.isInstanceOf[AugmentedSource])
       throw new SAXParseException("That's strange expected an augmented source with an entity catcher! Please report this error.",
                                   null)
@@ -313,7 +313,7 @@ class WADLCheckerBuilder(protected[wadl] var wadl : WADLNormalizer) extends Lazy
   //
   //  Check schematron report for errors
   //
-  private def svrlHandler (in : Source, c : Config) : Source = timeFunction ("svrlHandler",{
+  private def svrlHandler (in : Source, c : Config) : Source = timeFunction ("svrlHandler", {
     if (!in.isInstanceOf[AugmentedSource])
       throw new SAXParseException("That's strange expected an augmented source with an entity catcher! Please report this error.",
                                   null)
