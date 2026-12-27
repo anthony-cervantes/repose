@@ -24,9 +24,7 @@ import javax.management.{JMX, ObjectName}
 
 import org.junit.runner.RunWith
 import org.openrepose.core.container.config.ContainerConfiguration
-import org.openrepose.core.spring.CoreSpringProvider
 import org.openrepose.core.systemmodel.config.SystemModel
-import org.openrepose.nodeservice.test.FakeContainerConfigurationService
 import org.openrepose.valve.jetty.ReposeJettyServer
 import org.openrepose.valve.jmx.ValvePortMXBean
 import org.scalatest.funspec.AnyFunSpec
@@ -46,8 +44,6 @@ class ValveTestModeRunnerTest extends ValveRunnerSpec(testMode = true)
 abstract class ValveRunnerSpec(testMode: Boolean) extends AnyFunSpec with Matchers {
   private val mbs = ManagementFactory.getPlatformMBeanServer
   private val beanName = new ObjectName(ValvePortMXBean.OBJECT_NAME)
-  private val containerService =
-    CoreSpringProvider.getInstance().getNodeContext("node").getBean(classOf[FakeContainerConfigurationService])
 
   private class Fixture {
     private val service = new FakeConfigService()
@@ -65,15 +61,17 @@ abstract class ValveRunnerSpec(testMode: Boolean) extends AnyFunSpec with Matche
       runner.getActiveNodes shouldBe empty
     }
 
-    def configureContainer(): Unit = {
+    def configureContainer(idleTimeout: Long = 30000L): Unit = {
       val config = Marshaller.containerConfig("/valveTesting/without-keystore.cfg.xml")
-      containerService.deploymentConfiguration = config.getDeploymentConfig
+      config.getDeploymentConfig.setIdleTimeout(idleTimeout)
       container.configurationUpdated(config)
       container.isInitialized shouldBe true
     }
 
-    def configureNodes(resource: String): Unit = {
-      model.configurationUpdated(Marshaller.systemModel(s"/valveTesting/$resource.cfg.xml"))
+    def configureNodes(resource: String, https: Boolean = false): Unit = {
+      val systemModel = Marshaller.systemModel(s"/valveTesting/$resource.cfg.xml")
+      if (https) systemModel.getNodes.getNode.get(0).setHttpsPort(10236)
+      model.configurationUpdated(systemModel)
       model.isInitialized shouldBe true
     }
 
@@ -145,6 +143,15 @@ abstract class ValveRunnerSpec(testMode: Boolean) extends AnyFunSpec with Matche
       }
     }
 
+    it("skips a node with no TLS configuration without losing other listeners") {
+      withRunner { f =>
+        f.configureContainer()
+        f.configureNodes("2node/system-model-2", https = true)
+        f.nodes.keySet shouldBe Set(second)
+        f.assertAbsent(first)
+      }
+    }
+
     it("shuts down when the model has no local nodes") {
       withRunner { f =>
         f.configureContainer()
@@ -168,11 +175,22 @@ abstract class ValveRunnerSpec(testMode: Boolean) extends AnyFunSpec with Matche
           val before = f.nodes
           before.keySet shouldBe ids
 
-          f.configureContainer()
+          f.configureContainer(idleTimeout = 12345L)
           val after = f.nodes
           after.keySet shouldBe ids
           after.values.map(_.runningHttpPort).toSet.size shouldBe count
-          ids.foreach(id => after(id) should not be before(id))
+          ids.foreach { id =>
+            val previous = before(id)
+            val replacement = after(id)
+            replacement should not be previous
+            previous.nodeContext.isActive shouldBe false
+            previous.appContext.isActive shouldBe false
+            previous.server.isRunning shouldBe false
+            replacement.nodeContext.isActive shouldBe true
+            replacement.appContext.isActive shouldBe true
+            replacement.server.isRunning shouldBe true
+            replacement.httpConnector.get.getIdleTimeout shouldBe 12345L
+          }
         }
       }
 

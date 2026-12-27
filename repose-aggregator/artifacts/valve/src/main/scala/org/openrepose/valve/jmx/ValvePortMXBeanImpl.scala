@@ -48,10 +48,6 @@ class ValvePortMXBeanImpl extends ValvePortMXBean {
     } getOrElse 0
   }
 
-  def replaceNode(nodeId: String, node: ReposeJettyServer): Unit = {
-    nodes.replace(nodeId, node)
-  }
-
   def removeNode(nodeId: String): Unit = {
     nodes.remove(nodeId)
   }

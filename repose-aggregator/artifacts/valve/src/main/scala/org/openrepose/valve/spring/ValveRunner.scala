@@ -22,7 +22,6 @@ package org.openrepose.valve.spring
 import java.lang.management.ManagementFactory
 import java.net.{InetAddress, NetworkInterface, UnknownHostException}
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicReference
 
 import com.typesafe.scalalogging.StrictLogging
 import jakarta.inject.{Inject, Named}
@@ -32,10 +31,12 @@ import org.openrepose.core.container.config.ContainerConfiguration
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.spring.CoreSpringProvider
 import org.openrepose.core.systemmodel.config.SystemModel
-import org.openrepose.nodeservice.containerconfiguration.ContainerConfigurationService
 import org.openrepose.valve.jetty.{HttpLoggingServiceChannelListener, HttpLoggingServiceRequestLog, ReposeJettyServer}
 import org.openrepose.valve.jmx.{ValvePortMXBean, ValvePortMXBeanImpl}
 import org.springframework.beans.factory.DisposableBean
+
+import scala.jdk.CollectionConverters._
+import scala.util.control.NonFatal
 
 /**
  * A singleton that's spring aware because of the services it needs to use.
@@ -55,11 +56,7 @@ class ValveRunner @Inject()(
   private var activeNodes = Set[ReposeJettyServer]()
   private val nodeModificationLock = new Object()
 
-  private val currentContainerConfig = new AtomicReference[ContainerConfiguration]()
-  private val currentSystemModel = new AtomicReference[SystemModel]()
-
   private val localAddresses: Set[InetAddress] = {
-    import scala.jdk.CollectionConverters._
     NetworkInterface.getNetworkInterfaces.asScala.flatMap(_.getInetAddresses.asScala).toSet
   }
 
@@ -76,105 +73,84 @@ class ValveRunner @Inject()(
       valvePortMBean
     }
 
-    def updateNodes(): Unit = {
-      logger.debug("Updating nodes")
-      val systemModel = currentSystemModel.get
-      val containerConfig = currentContainerConfig.get
+    case class ConfiguredNode(nodeId: String, httpPort: Option[Int], httpsPort: Option[Int])
 
-      if (systemModel != null && containerConfig != null) {
-        def isLocal(host: String): Boolean = {
-          try {
-            localAddresses.contains(InetAddress.getByName(host))
-          } catch {
-            case _: UnknownHostException => false
-          }
-        }
+    def configured(node: ReposeJettyServer): ConfiguredNode =
+      ConfiguredNode(node.nodeId, node.httpPort, node.httpsPort)
 
-        case class ConfiguredNode(nodeId: String, httpPort: Option[Int], httpsPort: Option[Int])
-        def configured(node: ReposeJettyServer): ConfiguredNode =
-          ConfiguredNode(node.nodeId, node.httpPort, node.httpsPort)
+    def isLocal(host: String): Boolean = {
+      try localAddresses.contains(InetAddress.getByName(host))
+      catch { case _: UnknownHostException => false }
+    }
 
-        import scala.jdk.CollectionConverters._
-        val localNodes = systemModel.getNodes.getNode.asScala.iterator
+    var currentContainer = Option.empty[ContainerConfiguration]
+    var currentModel = Option.empty[SystemModel]
+
+    // Each configuration callback holds nodeModificationLock. A container change
+    // replaces all nodes, including their Spring contexts and connector settings.
+    def updateNodes(restartAll: Boolean): Unit = {
+      for {
+        model <- currentModel
+        container <- currentContainer
+        if runLatch.getCount > 0
+      } {
+        val localNodes = model.getNodes.getNode.asScala.iterator
           .filter(node => isLocal(node.getHostname))
           .map(node => ConfiguredNode(node.getId, Option.when(node.getHttpPort != 0)(node.getHttpPort),
             Option.when(node.getHttpsPort != 0)(node.getHttpsPort))).toList
 
-        if (localNodes.isEmpty) {
-          logger.error("No local nodes found in system-model, exiting Valve")
-          runLatch.countDown()
-        } else {
-          nodeModificationLock.synchronized {
-            // A change of either port stops the old node and starts its replacement.
-            val desired = localNodes.toSet
-            val running = activeNodes.map(configured)
-            val stopList = activeNodes.filterNot(node => desired.contains(configured(node)))
-            val startList = localNodes.filterNot(running)
-            logger.debug("Nodes to stop: {}", stopList.map(configured))
-            logger.debug("Nodes to start: {}", startList)
+        val desired = localNodes.toSet
+        val (keep, stop) = activeNodes.partition(node => !restartAll && desired.contains(configured(node)))
+        activeNodes = keep
+        stop.foreach { node =>
+          valvePortMXBean.foreach(_.removeNode(node.nodeId))
+          node.shutdown()
+        }
 
-            activeNodes = activeNodes -- stopList
-            stopList.foreach { node =>
-              valvePortMXBean.foreach(_.removeNode(node.nodeId))
-              node.shutdown()
-            }
-
-            activeNodes = activeNodes ++ startList.flatMap { n =>
-              val nodeContext = CoreSpringProvider.getInstance().getNodeContext(n.nodeId)
-              val containerConfigurationService = nodeContext.getBean(classOf[ContainerConfigurationService])
-              val deploymentConfiguration = containerConfigurationService.getDeploymentConfiguration
-              val sslConfig = Option(deploymentConfiguration.getSslConfiguration)
-              val idleTimeout = Option(deploymentConfiguration.getIdleTimeout)
-              val node = new ReposeJettyServer(nodeContext, n.nodeId, n.httpPort, n.httpsPort, sslConfig,
-                idleTimeout, httpLoggingServiceChannelListener, httpLoggingServiceRequestLog, testMode)
-              try {
-                node.start()
-                valvePortMXBean.foreach(_.addNode(n.nodeId, node))
-                Some(node)
-              } catch {
-                case e: Exception =>
-                  node.shutdown()
-                  logger.error(s"Unable to start Repose node ${node.nodeId}", e)
-                  None
-              }
-            }
-
-            if (activeNodes.isEmpty) {
-              logger.error("No local nodes started, exiting Valve")
-              runLatch.countDown()
-            }
-            logger.debug("Current running nodes: {}", activeNodes.map(configured))
+        val settings = container.getDeploymentConfig
+        val ssl = Option(settings.getSslConfiguration)
+        val idleTimeout = Some(settings.getIdleTimeout)
+        localNodes.filterNot(keep.map(configured)).foreach { n =>
+          val context = CoreSpringProvider.getInstance().getNodeContext(n.nodeId)
+          var created = Option.empty[ReposeJettyServer]
+          try {
+            val node = new ReposeJettyServer(context, n.nodeId, n.httpPort, n.httpsPort, ssl, idleTimeout,
+              httpLoggingServiceChannelListener, httpLoggingServiceRequestLog, testMode)
+            created = Some(node)
+            node.start()
+            valvePortMXBean.foreach(_.addNode(n.nodeId, node))
+            activeNodes += node
+          } catch {
+            case NonFatal(error) =>
+              created.fold(context.close())(_.shutdown())
+              logger.error(s"Unable to start Repose node ${n.nodeId}", error)
           }
         }
+
+        if (activeNodes.isEmpty) {
+          logger.error("No local nodes started, exiting Valve")
+          runLatch.countDown()
+        }
+        logger.debug("Current running nodes: {}", activeNodes.map(configured))
       }
     }
 
     val containerConfigListener = new UpdateListener[ContainerConfiguration] {
-      override def configurationUpdated(configurationObject: ContainerConfiguration): Unit = {
-        currentContainerConfig.set(configurationObject)
-
-        nodeModificationLock.synchronized {
-          activeNodes = activeNodes.map { node =>
-            val replacement = node.restart()
-            replacement.start()
-            valvePortMXBean.foreach(_.replaceNode(node.nodeId, replacement))
-            replacement
-          }
-        }
-        // The system model may have arrived before the first container configuration.
-        updateNodes()
+      override def configurationUpdated(config: ContainerConfiguration): Unit = nodeModificationLock.synchronized {
+        currentContainer = Some(config)
+        updateNodes(restartAll = true)
       }
 
-      override def isInitialized: Boolean = currentContainerConfig.get != null
+      override def isInitialized: Boolean = nodeModificationLock.synchronized(currentContainer.isDefined)
     }
 
     val systemModelConfigListener = new UpdateListener[SystemModel] {
-      override def configurationUpdated(configurationObject: SystemModel): Unit = {
-        currentSystemModel.set(configurationObject)
-        updateNodes()
+      override def configurationUpdated(model: SystemModel): Unit = nodeModificationLock.synchronized {
+        currentModel = Some(model)
+        updateNodes(restartAll = false)
       }
 
-      override def isInitialized: Boolean = currentSystemModel.get != null
+      override def isInitialized: Boolean = nodeModificationLock.synchronized(currentModel.isDefined)
     }
 
     try {

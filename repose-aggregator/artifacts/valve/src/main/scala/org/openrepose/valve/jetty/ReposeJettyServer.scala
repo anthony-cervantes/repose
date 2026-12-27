@@ -63,20 +63,19 @@ class ReposeJettyServer(val nodeContext: AbstractApplicationContext,
 
   import ReposeJettyServer._
 
-  val config = ConfigFactory.load("springConfiguration.conf")
+  private val coreSpringProvider = CoreSpringProvider.getInstance()
 
-  val appContext = new AnnotationConfigApplicationContext()
-
-  val coreSpringProvider = CoreSpringProvider.getInstance()
-
-  // Each application context needs a placeholder configurer for @Value injection.
-  val propConfig = new PropertySourcesPlaceholderConfigurer()
-  propConfig.setEnvironment(appContext.getEnvironment)
-  appContext.addBeanFactoryPostProcessor(propConfig)
-
-  appContext.setParent(nodeContext)
-  appContext.scan(config.getString("powerFilterSpringContextPath"))
-  appContext.refresh()
+  // Validate the connectors before opening a child application context.
+  lazy val appContext = {
+    val context = new AnnotationConfigApplicationContext()
+    val properties = new PropertySourcesPlaceholderConfigurer()
+    properties.setEnvironment(context.getEnvironment)
+    context.addBeanFactoryPostProcessor(properties)
+    context.setParent(nodeContext)
+    context.scan(ConfigFactory.load("springConfiguration.conf").getString("powerFilterSpringContextPath"))
+    context.refresh()
+    context
+  }
 
   val (httpConnector: Option[ServerConnector], httpsConnector: Option[ServerConnector], server: Server) = {
     val s = new Server()
@@ -176,26 +175,19 @@ class ReposeJettyServer(val nodeContext: AbstractApplicationContext,
   }
 
   def start(): Unit = {
-    if (isShutdown) {
-      throw new Exception("Cannot start again a shutdown ReposeJettyServer")
-    }
+    if (isShutdown) throw new IllegalStateException("Cannot restart a shut down ReposeJettyServer")
     server.start()
   }
 
-  def restart(): ReposeJettyServer = {
-    shutdown()
-    new ReposeJettyServer(nodeContext, nodeId, httpPort, httpsPort, sslConfig, idleTimeout, httpChannelListener, requestLog, testMode)
-  }
-
   def shutdown(): Unit = {
-    isShutdown = true
-    appContext.close()
-    nodeContext.close()
-    stop()
-  }
-
-  def stop(): Unit = {
-    server.stop()
+    if (!isShutdown) {
+      isShutdown = true
+      try server.stop()
+      finally {
+        try appContext.close()
+        finally nodeContext.close()
+      }
+    }
   }
 }
 
