@@ -19,7 +19,10 @@
  */
 package org.openrepose.commons.utils.classloader
 
-import java.io.{File, FileOutputStream, FileWriter}
+import java.io.File
+import java.net.URLClassLoader
+import java.nio.file.attribute.FileTime
+import java.util.zip.{ZipEntry, ZipOutputStream}
 import org.scalatest.funspec.{AnyFunSpec => FunSpec}
 import org.scalatest.matchers.should.Matchers
 import java.nio.file.Files
@@ -35,7 +38,7 @@ import org.scalatestplus.junit.JUnitRunner
 
 import org.springframework.context.annotation.AnnotationConfigApplicationContext
 
-import scala.util.Random
+import scala.util.Using
 
 @RunWith(classOf[JUnitRunner])
 class EarClassProviderTest extends FunSpec with Matchers {
@@ -50,11 +53,15 @@ class EarClassProviderTest extends FunSpec with Matchers {
     new File(testProps.getString("earFilesLocation"), s"$name-$version.ear")
   }
 
-  def unpackedArtifact(f: EarClassProvider => Unit) = {
-    withTempDir { root =>
-      val p = new EarClassProvider(earFile, root)
-      f(p)
-    }
+  private def unpackedArtifact(f: EarClassProvider => Unit): Unit = withArtifact(earFile)(f)
+
+  private def withArtifact(archive: File)(check: EarClassProvider => Unit): Unit = withTempDir { root =>
+    val provider = new EarClassProvider(archive, root)
+    Using.resource(provider.getClassLoader().asInstanceOf[URLClassLoader])(_ => check(provider))
+  }
+
+  private def unpack(archive: File, destination: File): Unit = {
+    new EarClassProvider(archive, destination).getClassLoader().asInstanceOf[URLClassLoader].close()
   }
 
   def withTempDir(f: File => Unit): Unit = {
@@ -63,268 +70,150 @@ class EarClassProviderTest extends FunSpec with Matchers {
     finally FileUtils.deleteDirectory(root)
   }
 
-  it("unpacks an ear to a directory successfully") {
-
-    withTempDir { root =>
-      val p = new EarClassProvider(earFile, root)
-
-      p.getClassLoader()
-
-      root.listFiles.toList shouldNot be(empty)
-
-      val libDir = new File(p.outputDir, "lib")
-      libDir.listFiles.toList should contain(new File(libDir, s"core-test-filter-${version}.jar"))
-
-      val webInfDir = new File(p.outputDir, "WEB-INF")
-      webInfDir.listFiles.toList should contain(new File(webInfDir, "web-fragment.xml"))
-
-    }
-  }
-
-  it("logs a warning if extraction failed") {
-    import scala.jdk.CollectionConverters._
-
-    appender.clear()
-
-    val tempFile = File.createTempFile("junk", ".ear")
-    tempFile.deleteOnExit()
-    withTempDir { root =>
-      val range = 0 to 2048
-      val fos = new FileOutputStream(tempFile)
-      range.foreach { i =>
-        fos.write(Random.nextInt())
-      }
-      fos.close()
-
-      val p = new EarClassProvider(tempFile, root)
-      intercept[EarProcessingException] {
-        p.getClassLoader()
-      }
-
-      //Verify that a warning was logged
-      appender.getEvents.size() shouldBe 1
-
-      val event = appender.getEvents.asScala.toList.head
-      event.getLevel shouldBe Level.WARN
-
-
-    }
-
-  }
-
-  it("throws an EarProcessingException if unable to unpack the ear to the specified directory") {
-    //create garbage file
-    val tempFile = File.createTempFile("junk", ".ear")
-    tempFile.deleteOnExit()
-
-    withTempDir { root =>
-      val range = 0 to 2048
-      val fos = new FileOutputStream(tempFile)
-      range.foreach { i =>
-        fos.write(Random.nextInt())
-      }
-      fos.close()
-
-      val p = new EarClassProvider(tempFile, root)
-      intercept[EarProcessingException] {
-        p.getClassLoader()
-      }
-    }
-  }
-
-  it("throws an EarProcessingException if the Ear file doesn't exist") {
-    withTempDir { root =>
-      val notAFile = new File("this file doesn't exist.txt")
-
-      val p = new EarClassProvider(notAFile, root)
-      intercept[EarProcessingException] {
-        p.getClassLoader()
-      }
-    }
-  }
-
-  it("if the unpack root doesn't exist we get an EarProcessingException") {
-    val root = new File("/derp/derp/derp")
-
-    val p = new EarClassProvider(earFile, root)
-
-    intercept[EarProcessingException] {
-      p.getClassLoader()
-    }
-  }
-
-  it("provides a class that is not in the current classloader") {
-    withTempDir { root =>
-
-      val p = new EarClassProvider(earFile, root)
-      val earClass = "org.openrepose.filters.core.test.TestFilter"
-
-      intercept[ClassNotFoundException] {
-        Class.forName(earClass)
-      }
-
-      val tehClass = p.getClassLoader().loadClass(earClass)
-
-      tehClass shouldNot be(null)
-      tehClass.getName shouldBe earClass
-
-      intercept[ClassNotFoundException] {
-        Class.forName(earClass)
-      }
-
-    }
-  }
-
-  it("throws a ClassNotFoundException when you ask for a class that isn't in the ear (or in the parent Classloader)") {
+  it("unpacks the library and web fragment") {
     unpackedArtifact { provider =>
-      intercept[ClassNotFoundException] {
-        provider.getClassLoader().loadClass("derp.derpclass.derp.derp.derp")
+      library(provider.outputDir).toFile should exist
+      new File(provider.outputDir, "WEB-INF/web-fragment.xml") should exist
+    }
+  }
+
+  it("reports an invalid archive and logs a warning") {
+    withTempDir { root =>
+      val invalid = Files.writeString(root.toPath.resolve("invalid.ear"), "invalid archive")
+      appender.clear()
+      intercept[EarProcessingException](unpack(invalid.toFile, root))
+      appender.getEvents.size() shouldBe 1
+      appender.getEvents.get(0).getLevel shouldBe Level.WARN
+    }
+  }
+
+  it("rejects an output path occupied by a regular file") {
+    withTempDir { root =>
+      val destination = Files.createFile(root.toPath.resolve("not-a-directory"))
+      intercept[EarProcessingException](unpack(earFile, destination.toFile))
+    }
+  }
+
+  it("reports a missing EAR file") {
+    withTempDir { root =>
+      intercept[EarProcessingException](unpack(new File(root, "missing.ear"), root))
+    }
+  }
+
+  it("reports a missing parent deployment directory") {
+    withTempDir { root =>
+      intercept[EarProcessingException](unpack(earFile, new File(root, "missing/app")))
+    }
+  }
+
+  it("extracts nested entries without explicit ZIP directories") {
+    withTempDir { root =>
+      val archive = root.toPath.resolve("nested.ear")
+      val target = new File(root, "deployment")
+      Using.resource(new ZipOutputStream(Files.newOutputStream(archive))) { zip =>
+        zip.putNextEntry(new ZipEntry("WEB-INF/metadata.txt"))
+        zip.write("metadata".getBytes(java.nio.charset.StandardCharsets.UTF_8))
+        zip.closeEntry()
+      }
+      unpack(archive.toFile, target)
+      val metadata = target.toPath.resolve("WEB-INF/metadata.txt")
+      Files.readString(metadata) shouldBe "metadata"
+      verifyUnchanged(metadata)(unpack(archive.toFile, target))
+    }
+  }
+
+  private val firstFilter = "org.openrepose.filters.core.test.TestFilter"
+
+  it("loads bundled classes without exposing them to the parent class loader") {
+    unpackedArtifact { provider =>
+      intercept[ClassNotFoundException](Class.forName(firstFilter))
+      provider.getClassLoader().loadClass(firstFilter).getName shouldBe firstFilter
+      intercept[ClassNotFoundException](Class.forName(firstFilter))
+    }
+  }
+
+  it("reports classes missing from both the EAR and its parent") {
+    unpackedArtifact { provider =>
+      intercept[ClassNotFoundException](provider.getClassLoader().loadClass("missing.Filter"))
+    }
+  }
+
+  it("isolates classes from separate EARs") {
+    val secondFilter = "org.openrepose.filters.second.SecondFilter"
+    unpackedArtifact { first =>
+      withArtifact(getEarFile("second-filter-bundle")) { second =>
+        intercept[ClassNotFoundException](Class.forName(firstFilter))
+        intercept[ClassNotFoundException](Class.forName(secondFilter))
+        first.getClassLoader().loadClass(firstFilter).getName shouldBe firstFilter
+        second.getClassLoader().loadClass(secondFilter).getName shouldBe secondFilter
+        intercept[ClassNotFoundException](second.getClassLoader().loadClass(firstFilter))
+        intercept[ClassNotFoundException](first.getClassLoader().loadClass(secondFilter))
       }
     }
   }
 
-  it("multiple ear files don't share classes") {
-    withTempDir { outputDir1 =>
-      withTempDir { outputDir2 =>
-        val p1 = new EarClassProvider(earFile, outputDir1)
-
-        //Second ear file
-        val ear2 = getEarFile("second-filter-bundle")
-
-        val p2 = new EarClassProvider(ear2, outputDir2)
-
-        val ear1Class = "org.openrepose.filters.core.test.TestFilter"
-        val ear2Class = "org.openrepose.filters.second.SecondFilter"
-
-        intercept[ClassNotFoundException] {
-          Class.forName(ear1Class)
-        }
-        intercept[ClassNotFoundException] {
-          Class.forName(ear2Class)
-        }
-
-        val class1 = p1.getClassLoader().loadClass(ear1Class)
-        class1.getName shouldBe ear1Class
-
-        intercept[ClassNotFoundException] {
-          p2.getClassLoader().loadClass(ear1Class)
-        }
-
-        val class2 = p2.getClassLoader().loadClass(ear2Class)
-        class2.getName shouldBe ear2Class
-
-        intercept[ClassNotFoundException] {
-          p1.getClassLoader().loadClass(ear2Class)
-        }
-      }
+  it("finds the web fragment") {
+    unpackedArtifact { provider =>
+      provider.getClassLoader().getResource("WEB-INF/web-fragment.xml") should not be null
     }
   }
 
-  it("can get the web-fragment.xml") {
-    withTempDir { root =>
-      val p1 = new EarClassProvider(earFile, root)
-
-      val resourcePath = "WEB-INF/web-fragment.xml"
-
-      val webFragment = p1.getClassLoader().getResource(resourcePath)
-      webFragment should not be (null)
-    }
-  }
-
-  it("provides an EarDescriptor when an ear is properly formed") {
-    withTempDir { root =>
-      val p1 = new EarClassProvider(earFile, root)
-
-      val descriptor = p1.getEarDescriptor()
-
+  it("reads the application name and registered filters") {
+    unpackedArtifact { provider =>
+      val descriptor = provider.getEarDescriptor()
       descriptor.getApplicationName shouldBe "core-test-filter-bundle"
-
       descriptor.getRegisteredFilters.keySet() should contain("test-filter")
     }
   }
 
-  it("throws an EarProcessingException when the application name cannot be found") {
-    withTempDir { root =>
-      val p1 = new EarClassProvider(getEarFile("busted-application-name-ear"), root)
-
-      intercept[EarProcessingException] {
-        p1.getEarDescriptor()
-      }
-    }
-  }
-  it("throws an EarProcessingException when the web-fragment contains no filter/class mappings") {
-    withTempDir { root =>
-      val p1 = new EarClassProvider(getEarFile("busted-web-fragment-ear"), root)
-
-      intercept[EarProcessingException] {
-        p1.getEarDescriptor()
+  Seq("busted-application-name-ear", "busted-web-fragment-ear").foreach { name =>
+    it(s"rejects invalid metadata in $name") {
+      withArtifact(getEarFile(name)) { provider =>
+        intercept[EarProcessingException](provider.getEarDescriptor())
       }
     }
   }
 
-  describe("in the context of spring") {
-    it("when given to a AppContext beans are provided") {
-      withTempDir { root =>
-        val p1 = new EarClassProvider(earFile, root)
-
-        val context = new AnnotationConfigApplicationContext()
-        context.setClassLoader(p1.getClassLoader())
-
+  it("provides beans to a Spring application context") {
+    unpackedArtifact { provider =>
+      Using.resource(new AnnotationConfigApplicationContext()) { context =>
+        val loader = provider.getClassLoader()
+        context.setClassLoader(loader)
         context.scan("org.openrepose.filters.core.test")
         context.refresh()
-
-        val beanClass: Class[Filter] = p1.getClassLoader().loadClass("org.openrepose.filters.core.test.TestFilter").asInstanceOf[Class[Filter]]
-
-        beanClass shouldNot be(null)
-
-        val bean = context.getBean[Filter](beanClass)
-
-        bean shouldNot be(null)
+        val beanClass = loader.loadClass(firstFilter).asSubclass(classOf[Filter])
+        context.getBean(beanClass) should not be null
       }
     }
   }
 
-  it ("writes the artifact file if the artifact file exists but is not valid") {
-    val packedArtifact = s"core-test-filter-$version.jar"
-    val unpackedArtifactRelativePath = s"lib/$packedArtifact"
+  private def library(root: File) = root.toPath.resolve(s"lib/core-test-filter-$version.jar")
 
+  it("repairs a file of the correct size but with an invalid checksum") {
     withTempDir { root =>
-      val artifactFile = new File(root, unpackedArtifactRelativePath)
-      artifactFile.getParentFile.mkdirs()
-      artifactFile.createNewFile()
-      new FileWriter(artifactFile).append(Random.nextString(1024)).close()
-
-      val invalidArtifactCrc = FileUtils.checksumCRC32(artifactFile)
-
-      val earClassProvider = new EarClassProvider(earFile, root)
-      earClassProvider.getClassLoader()
-
-      artifactFile should exist
-      FileUtils.checksumCRC32(artifactFile) should not equal invalidArtifactCrc
+      val artifact = library(root)
+      unpack(earFile, root)
+      val original = Files.readAllBytes(artifact)
+      val changed = original.clone()
+      changed(0) = (changed(0) ^ 0xff).toByte
+      Files.write(artifact, changed)
+      unpack(earFile, root)
+      Files.readAllBytes(artifact) shouldBe original
     }
   }
 
-  it("does not write an artifact file if the artifact file exists and is valid") {
-    val packedArtifact = s"core-test-filter-$version.jar"
-    val unpackedArtifactRelativePath = s"lib/$packedArtifact"
-
+  it("leaves an already valid file untouched") {
     withTempDir { root =>
-      val artifactFile = new File(root, unpackedArtifactRelativePath)
-
-      val earClassProvider = new EarClassProvider(earFile, root)
-      earClassProvider.getClassLoader()
-
-      val artifactModificationTime = artifactFile.lastModified()
-
-      Thread.sleep(100)
-
-      val earClassProvider2 = new EarClassProvider(earFile, root)
-      earClassProvider2.getClassLoader()
-
-      val artifactModificationTime2 = artifactFile.lastModified()
-
-      artifactFile should exist
-      artifactModificationTime2 shouldEqual artifactModificationTime +- 1000
+      val artifact = library(root)
+      unpack(earFile, root)
+      verifyUnchanged(artifact)(unpack(earFile, root))
     }
+  }
+
+  private def verifyUnchanged(path: java.nio.file.Path)(action: => Unit): Unit = {
+    Files.setLastModifiedTime(path, FileTime.fromMillis(946684800000L))
+    val previous = Files.getLastModifiedTime(path)
+    action
+    Files.getLastModifiedTime(path) shouldBe previous
   }
 }
