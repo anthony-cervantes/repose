@@ -71,22 +71,10 @@ class JmxClient implements Closeable {
     }
 
     // Some tests sample MBeans during a configuration reload, without waiting.
-    Collection<ObjectInstance> quickMBeans(domain, expectedClassName) {
-        try {
-            beansOfType(domain, expectedClassName)
-        } catch (Exception ignored) {
-            []
-        }
-    }
-
-    private Collection<ObjectInstance> beansOfType(domain, expectedClassName) {
-        server.queryMBeans(new ObjectName(domain), null).findAll { it.className == expectedClassName }
-    }
-
     Collection<ObjectInstance> getMBeans(domain, expectedClassName, expectedCount) {
         def beans
         eventually {
-            beans = beansOfType(domain, expectedClassName)
+            beans = server.queryMBeans(new ObjectName(domain), null).findAll { it.className == expectedClassName }
             assert beans.size() == expectedCount
         }
         beans
