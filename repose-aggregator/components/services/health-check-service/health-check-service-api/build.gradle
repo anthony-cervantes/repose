@@ -1,1 +1,2 @@
 ext.jacocoMinimum = 0.71
+ext.jacocoTests = project(':repose-aggregator:components:services:health-check-service:health-check-service-impl').tasks.named('test')

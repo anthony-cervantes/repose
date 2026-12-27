@@ -89,6 +89,12 @@ allprojects {
     }
 }
 
+def coverageBaselines = tasks.register('verifyCoverageBaselines') {
+    group = 'verification'
+    description = 'Run unit tests and check the coverage limits declared by individual modules.'
+}
+def defaultCoverage = providers.gradleProperty('minCoverageRatio').map { (it ?: '0.75') as BigDecimal }.orNull
+
 subprojects {
     // Parent projects only group modules. Keep their lifecycle tasks without producing empty JARs.
     if (!childProjects.isEmpty()) {
@@ -322,22 +328,37 @@ subprojects {
         }
     }
 
-    if (project.hasProperty('minCoverageRatio')) {
-        def minimumRatio = (project.findProperty('minCoverageRatio') ?: '0.75') as BigDecimal
-        scoverage.minimumRate = minimumRatio
+    if (defaultCoverage != null) {
+        scoverage.minimumRate = defaultCoverage
+        check.dependsOn 'jacocoTestCoverageVerification'
+    }
 
-        // Read each project's instruction coverage baseline after its build script runs.
-        afterEvaluate {
-            def baseline = project.ext.has('jacocoMinimum') ? project.jacocoMinimum : minimumRatio
-            jacocoTestCoverageVerification.violationRules {
+    // Read module-specific limits and test sources after the module build file has run.
+    afterEvaluate { module ->
+        def declared = module.ext.has('jacocoMinimum')
+        def baseline = declared ? module.jacocoMinimum : defaultCoverage
+        if (baseline == null) return
+
+        def unitTests = module.tasks.named('test')
+        def otherTests = module.ext.has('jacocoTests') ? module.jacocoTests : null
+        module.tasks.withType(JacocoReportBase).configureEach {
+            dependsOn unitTests
+            if (otherTests != null) {
+                executionData.from(otherTests.map { it.jacoco.destinationFile })
+            }
+        }
+        def verification = module.tasks.named('jacocoTestCoverageVerification') {
+            violationRules {
                 rule {
                     limit { minimum = baseline }
                 }
             }
         }
-        check.dependsOn jacocoTestCoverageVerification
+        if (declared) {
+            def report = module.tasks.named('jacocoTestReport')
+            coverageBaselines.configure { dependsOn verification, report }
+        }
     }
-
     buildAll.dependsOn build
 }
 

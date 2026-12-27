@@ -72,8 +72,11 @@ HTTP/1.1 reason phrases. Successful and delegated response bodies are unchanged.
 ./gradlew build
 ----
 
-The build runs unit tests and the functional smoke tests. To run the wider
-functional suite without a Saxon EE license, use the following command.
+The build runs unit tests and the functional smoke tests.
+Run `./gradlew verifyCoverageBaselines` to check the coverage limits declared by individual modules.
+JaCoCo writes each module's report to `build/reports/jacoco/test/html/index.html` under that module.
+
+To run the wider functional suite without a Saxon EE license, use the following command.
 
 [source,shell]
 ----

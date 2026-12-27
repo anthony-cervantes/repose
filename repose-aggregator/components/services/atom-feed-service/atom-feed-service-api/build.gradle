@@ -1,1 +1,2 @@
 ext.jacocoMinimum = 0.00
+ext.jacocoTests = project(':repose-aggregator:components:services:atom-feed-service:atom-feed-service-impl').tasks.named('test')
