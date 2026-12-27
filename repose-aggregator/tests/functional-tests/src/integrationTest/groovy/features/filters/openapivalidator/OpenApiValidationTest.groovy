@@ -19,10 +19,11 @@
  */
 package features.filters.openapivalidator
 
-import spock.lang.Tag
+import org.eclipse.jetty.http.HttpStatus
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
+import spock.lang.Tag
 import spock.lang.Unroll
 
 /**
@@ -231,6 +232,9 @@ class OpenApiValidationTest extends ReposeValveTest {
 
     @Unroll
     def "when configured to validate multiple components of the request, should #description according to priority"() {
+        given:
+        reposeLogSearch.cleanLog()
+
         when:
         MessageChain messageChain = deproxy.makeRequest(
             method: 'POST',
@@ -241,7 +245,11 @@ class OpenApiValidationTest extends ReposeValveTest {
 
         then:
         messageChain.receivedResponse.code as Integer == expectedResponseStatus
-        messageChain.receivedResponse.message =~ expectedReasonFragment
+        messageChain.receivedResponse.message == HttpStatus.getMessage(expectedResponseStatus)
+        if (expectedReasonFragment) {
+            // Jetty uses the standard reason phrase. The wrapper logs the highest-priority validation error.
+            assert reposeLogSearch.awaitByString("status code: $expectedResponseStatus, message: .*$expectedReasonFragment")
+        }
         verifyHandlings(messageChain)
 
         where:
@@ -252,7 +260,7 @@ class OpenApiValidationTest extends ReposeValveTest {
         [:]                    | ''          | '{}' || 400                    | 'Header'               | 'reject a request without a required header and query parameter'
         [:]                    | '?int=32'   | ''   || 400                    | 'request body'         | 'reject a request without a required header and body'
         ['x-int-header': '32'] | ''          | ''   || 400                    | 'request body'         | 'reject a request without a required query parameter and body'
-        ['x-int-header': '32'] | '?int=32'   | '{}' || 200                    | 'OK'                   | 'pass a request satisfying all criteria'
+        ['x-int-header': '32'] | '?int=32'   | '{}' || 200                    | null                   | 'pass a request satisfying all criteria'
     }
 
     static void verifyHandlings(MessageChain messageChain) {

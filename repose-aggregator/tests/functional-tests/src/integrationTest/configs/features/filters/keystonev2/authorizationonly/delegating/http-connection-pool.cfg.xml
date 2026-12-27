@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<http-connection-pools xmlns="http://docs.openrepose.org/repose/http-connection-pool/v1.0">
+    <!-- Each case simulates a different reply to the same admin credentials. -->
+    <pool id="default" default="true" cache.ttl="0"/>
+</http-connection-pools>
