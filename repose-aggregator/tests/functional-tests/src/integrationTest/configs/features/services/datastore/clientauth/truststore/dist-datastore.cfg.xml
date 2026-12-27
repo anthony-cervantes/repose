@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <distributed-datastore xmlns='http://docs.openrepose.org/repose/distributed-datastore/v1.0'
-                       keystore-filename="client.jks"
+                       keystore-filename="server.jks"
                        keystore-password="password"
                        key-password="password"
-                       truststore-filename="server.jks"
+                       truststore-filename="client.jks"
                        truststore-password="password">
     <allowed-hosts allow-all="true"/>
     <port-config>

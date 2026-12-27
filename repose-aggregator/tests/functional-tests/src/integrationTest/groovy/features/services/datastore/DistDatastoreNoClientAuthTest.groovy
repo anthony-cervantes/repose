@@ -20,80 +20,16 @@
 package features.services.datastore
 
 import spock.lang.Tag
-import org.openrepose.commons.utils.io.ObjectSerializer
-import org.openrepose.core.services.datastore.types.StringValue
-import org.openrepose.framework.test.PortFinder
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.ApacheClientConnector
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
-import spock.lang.Shared
 
-import javax.net.ssl.SSLHandshakeException
-import java.nio.file.Files
-import java.util.concurrent.TimeUnit
-
-import static org.openrepose.framework.test.ReposeLauncher.MAX_STARTUP_TIME
+import javax.net.ssl.SSLException
 
 @Tag("scaffold.category.Services")
-class DistDatastoreNoClientAuthTest extends ReposeValveTest {
-    //Since we're serializing objects here for the dist datastore, we must have the dist datastore objects in our classpath
-    final ObjectSerializer objectSerializer = new ObjectSerializer(this.getClass().getClassLoader())
-
-    @Shared
-    def params
-    @Shared
-    def String distDatastoreEndpoint
-    @Shared
-    def File singleFile
-
-    def setupSpec() {
-        int dataStorePort = PortFinder.instance.getNextOpenPort()
-
-        distDatastoreEndpoint = "https://localhost:${dataStorePort}"
-
-        params = properties.getDefaultTemplateParams()
-        params += [
-                'datastorePort': dataStorePort
-        ]
-
-        reposeLogSearch.cleanLog()
-        repose.configurationProvider.cleanConfigDirectory()
-
-        repose.configurationProvider.applyConfigs("common", params)
-        // Have to manually copy binary files, because the applyConfigs() attempts to substitute template parameters
-        // when they are found and it breaks everything. :(
-        def singleFileOrig = new File(repose.configurationProvider.configTemplatesDir, "common/single.jks")
-        singleFile = new File(repose.configDir, "single.jks")
-        def singleFileDest = new FileOutputStream(singleFile)
-        Files.copy(singleFileOrig.toPath(), singleFileDest)
-        repose.configurationProvider.applyConfigs("features/services/datastore/clientauth", params)
-        repose.configurationProvider.applyConfigs("features/services/datastore/clientauth/notruststore", params)
-
-        deproxy = new Deproxy(null, new ApacheClientConnector())
-        deproxy.addEndpoint(properties.targetPort)
-
-        repose.start()
-        reposeLogSearch.awaitByString("Repose ready", 1, MAX_STARTUP_TIME, TimeUnit.SECONDS)
-    }
-
-    def "should not be able to put an object in the datastore as an anonymous client"() {
-        given:
-        def headers = ['X-TTL': '5']
-        def objectkey = UUID.randomUUID().toString()
-        def body = objectSerializer.writeObject(new StringValue("test data"))
-
+class DistDatastoreNoClientAuthTest extends DatastoreClientAuthSpec {
+    def "reject a write from a client without a certificate"() {
         when:
-        MessageChain mc =
-                deproxy.makeRequest(
-                        [
-                                method     : 'PUT',
-                                url        : distDatastoreEndpoint + "/powerapi/dist-datastore/objects/" + objectkey,
-                                headers    : headers,
-                                requestBody: body
-                        ])
+        putValue('notruststore', null, 'single.jks')
 
         then:
-        thrown(SSLHandshakeException)
+        thrown(SSLException)
     }
 }
