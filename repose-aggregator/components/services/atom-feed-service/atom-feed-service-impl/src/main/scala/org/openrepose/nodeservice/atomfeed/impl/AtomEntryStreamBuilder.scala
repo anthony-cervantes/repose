@@ -30,6 +30,7 @@ import org.apache.http.client.{HttpClient, ResponseHandler}
 import org.apache.http.client.methods.RequestBuilder
 import org.openrepose.commons.utils.http.CommonHttpHeader
 import org.openrepose.commons.utils.logging.TracingHeaderHelper
+import org.openrepose.core.services.httpclient.CachingHttpClientContext
 import org.openrepose.nodeservice.atomfeed.{AuthenticatedRequestFactory, AuthenticationRequestContext, FeedReadRequest}
 
 import scala.jdk.CollectionConverters._
@@ -81,7 +82,9 @@ object AtomEntryStreamBuilder {
         values.asScala.foreach(value => get.addHeader(name, value))
       }
 
-      httpClient.execute(get.build(), parsePage) match {
+      // Each poll must observe the current feed, including retries and subsequent pages.
+      val uncached = CachingHttpClientContext.create().setUseCache(false)
+      httpClient.execute(get.build(), parsePage, uncached) match {
         case Right(Page(entries, Some(next))) if entries.isEmpty => read(next)
         case Right(Page(entries, Some(next))) => entries #::: read(next)
         case Right(Page(entries, None)) => entries

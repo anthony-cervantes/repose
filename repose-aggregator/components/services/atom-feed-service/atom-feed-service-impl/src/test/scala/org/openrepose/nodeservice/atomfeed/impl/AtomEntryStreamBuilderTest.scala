@@ -29,13 +29,16 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.openrepose.nodeservice.atomfeed.impl.MockService.Response
 import java.nio.charset.StandardCharsets.UTF_8
 import org.apache.abdera.Abdera
+import org.apache.http.{HttpRequest, HttpRequestInterceptor}
 import org.apache.http.client.config.RequestConfig
 import org.apache.http.impl.client.{CloseableHttpClient, HttpClients}
+import org.apache.http.protocol.HttpContext
 import org.junit.runner.RunWith
 import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito.{reset, times, verify, when}
 import org.mockito.{AdditionalAnswers, ArgumentCaptor}
 import org.openrepose.commons.utils.http.CommonHttpHeader
+import org.openrepose.core.services.httpclient.CachingHttpClientContext
 import org.openrepose.nodeservice.atomfeed.impl.auth.AuthenticationRequestContextImpl
 import org.openrepose.nodeservice.atomfeed.{AuthenticatedRequestFactory, AuthenticationRequestContext, AuthenticationRequestException, FeedReadRequest}
 import org.scalatestplus.junit.JUnitRunner
@@ -66,6 +69,11 @@ class AtomEntryStreamBuilderTest extends FunSuite with BeforeAndAfterEach with M
     super.beforeEach()
     // A retry must release the first response before asking for the next connection.
     httpClient = HttpClients.custom().setMaxConnTotal(1).setMaxConnPerRoute(1)
+      .addInterceptorFirst(new HttpRequestInterceptor {
+        override def process(request: HttpRequest, context: HttpContext): Unit = {
+          assert(CachingHttpClientContext.adapt(context).getUseCache == java.lang.Boolean.FALSE)
+        }
+      })
       .setDefaultRequestConfig(RequestConfig.custom().setConnectionRequestTimeout(2000).build()).build()
 
     reset(mockAuthRequestFactory)
