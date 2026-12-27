@@ -37,7 +37,7 @@ class CustomizableSocketServerConnector extends SocketServerConnector {
     static final String HTTP_1_0 = "HTTP/1.0"
     static final String HTTP_1_1 = "HTTP/1.1"
 
-    String httpProtocol = HTTP_1_1
+    volatile String httpProtocol = HTTP_1_1
 
     CustomizableSocketServerConnector(Endpoint endpoint, int port) {
         super(endpoint, port)
