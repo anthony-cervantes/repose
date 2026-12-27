@@ -110,7 +110,7 @@ processTestResources {
 
 license {
     excludes(["**/log4j2.component.properties", "**/test.properties",
-              "**/LoggingServiceImplTest/config.json", "**/LoggingServiceImplTest/config.yaml"])
+              "**/LoggingServiceImplTest/log4j2-template.json", "**/LoggingServiceImplTest/log4j2-template.yaml"])
 }
 
 ext.jacocoMinimum = 0.49

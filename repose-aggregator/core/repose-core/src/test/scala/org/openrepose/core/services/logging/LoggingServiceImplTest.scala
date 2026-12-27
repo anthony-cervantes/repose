@@ -89,7 +89,7 @@ class LoggingServiceImplTest extends AnyFunSpec with Matchers with MockitoSugar 
   Seq("xml", "json", "yaml").foreach { ext =>
     describe(s"$ext logging configuration") {
       def write(file: Path, name: String, level: String): Path = {
-        val template = Using.resource(Source.fromResource(s"LoggingServiceImplTest/config.$ext"))(_.mkString)
+        val template = Using.resource(Source.fromResource(s"LoggingServiceImplTest/log4j2-template.$ext"))(_.mkString)
         Files.writeString(file, template.replace("@name@", name).replace("@level@", level))
       }
 
