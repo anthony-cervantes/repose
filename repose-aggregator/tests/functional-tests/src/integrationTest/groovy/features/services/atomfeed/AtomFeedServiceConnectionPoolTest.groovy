@@ -21,77 +21,91 @@
 package features.services.atomfeed
 
 import features.filters.keystonev2.AtomFeedResponseSimulator
-import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.openrepose.framework.test.mocks.MockIdentityV2Service
 import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.Endpoint
-import org.rackspace.deproxy.HeaderCollection
 import org.rackspace.deproxy.Request
+import spock.lang.Shared
+import spock.lang.Tag
 import spock.lang.Unroll
 
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+
+import static java.util.concurrent.TimeUnit.SECONDS
 
 @Tag("scaffold.category.Services")
 class AtomFeedServiceConnectionPoolTest extends ReposeValveTest {
 
-    Endpoint atomEndpoint
-    Endpoint identityEndpoint
-    MockIdentityV2Service fakeIdentityV2Service
-    AtomFeedResponseSimulator fakeAtomFeed
-    HeaderCollection requestHeadersToIdentity = null
+    @Shared Endpoint atomEndpoint
+    @Shared Endpoint identityEndpoint
+    @Shared AtomFeedResponseSimulator feed
 
-    def setup() {
-        reposeLogSearch.cleanLog()
+    private final CountDownLatch firstPoll = new CountDownLatch(1)
+    private MockIdentityV2Service identity
+    private volatile String identityPool
+    private volatile String feedPool
+
+    def setupSpec() {
         deproxy = new Deproxy()
-
-        int atomPort = properties.atomPort
-        fakeAtomFeed = new AtomFeedResponseSimulator(atomPort)
-        atomEndpoint = deproxy.addEndpoint(atomPort, 'atom service', null, fakeAtomFeed.handler)
-
-        fakeIdentityV2Service = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        def identityHandlerWrapper = { Request request ->
-            requestHeadersToIdentity = request.headers
-            fakeIdentityV2Service.handler(request)
-        }
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service', null, identityHandlerWrapper)
-
+        feed = new AtomFeedResponseSimulator(properties.atomPort)
+        atomEndpoint = deproxy.addEndpoint(properties.atomPort, 'atom service')
+        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service')
         deproxy.addEndpoint(properties.targetPort, 'origin service')
     }
 
+    def setup() {
+        reposeLogSearch.cleanLog()
+        identity = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
+        identityEndpoint.defaultHandler = { Request request ->
+            identityPool = request.headers.getFirstValue('X-Pool-Id')
+            identity.handler(request)
+        }
+        atomEndpoint.defaultHandler = { Request request ->
+            def response = feed.handler.call(request)
+            firstPoll.countDown()
+            response
+        }
+    }
+
     def cleanup() {
-        deproxy?.shutdown()
         repose?.stop()
     }
 
-    def startReposeWithConfigParams(Map testParams = [:]) {
-        Map params = properties.defaultTemplateParams + testParams
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/atomfeed", params)
+    private void startFeed(String id) {
+        Map params = properties.defaultTemplateParams + ['atom-feed-id': id]
+        repose.configurationProvider.applyConfigs('common', params)
+        repose.configurationProvider.applyConfigs('features/services/atomfeed', params)
         repose.start()
         repose.waitForNon500FromUrl(reposeEndpoint)
     }
 
+    private void publish(int id, int delayMillis = 0) {
+        // A successful first poll establishes the starting position, including after an authentication timeout.
+        assert firstPoll.await(15, SECONDS)
+        def handler = feed.handlerWithEntry(feed.atomEntryForTokenInvalidation(id: "urn:uuid:$id"))
+        atomEndpoint.defaultHandler = { Request request ->
+            feedPool = request.headers.getFirstValue('X-Pool-Id')
+            if (delayMillis) sleep(delayMillis)
+            handler(request)
+        }
+    }
+
+    private void awaitEntry(int id, int timeoutSeconds = 6) {
+        reposeLogSearch.awaitByString("<atom:id>urn:uuid:$id</atom:id>", 2, timeoutSeconds, SECONDS)
+    }
+
     @Unroll
     def "when an #feedType atom feed is configured with connection pool #connectionPool, it uses the #expectedPoolId pool"() {
-        given: "Keystone is configured to use the correct atom feed with the specified connection pool"
-        startReposeWithConfigParams("atom-feed-id": atomFeedId)
+        given:
+        startFeed(atomFeedId)
 
-        and: "we provide a valid atom feed entry with a handler that will capture the request headers"
-        def atomFeedEntry = fakeAtomFeed.atomEntryForTokenInvalidation(id: "urn:uuid:$entryId")
-        def atomFeedHandler = fakeAtomFeed.handlerWithEntry(atomFeedEntry)
-        HeaderCollection requestHeadersToAtomFeed = null
-        def atomFeedHandlerWrapper = { Request request ->
-            requestHeadersToAtomFeed = request.headers
-            atomFeedHandler(request)
-        }
-        atomEndpoint.defaultHandler = atomFeedHandlerWrapper
+        when:
+        publish(entryId)
+        awaitEntry(entryId)
 
-        when: "we wait for the Keystone V2 filter to read the feed"
-        reposeLogSearch.awaitByString("<atom:id>urn:uuid:$entryId</atom:id>", 2, 6, TimeUnit.SECONDS)
-
-        then: "the correct connection pool was used"
-        requestHeadersToAtomFeed?.getFirstValue("X-Pool-Id") == expectedPoolId
+        then:
+        feedPool == expectedPoolId
 
         where:
         feedType          | connectionPool          | atomFeedId                 | expectedPoolId          | entryId
@@ -105,18 +119,15 @@ class AtomFeedServiceConnectionPoolTest extends ReposeValveTest {
 
     @Unroll
     def "when an authenticated atom feed is configured to #connectionPool, the authentication request uses the connection pool #expectedPoolId"() {
-        given: "Keystone is configured to use the correct atom feed with the specified connection pool"
-        startReposeWithConfigParams("atom-feed-id": atomFeedId)
+        given:
+        startFeed(atomFeedId)
 
-        and: "an atom feed entry is available for consumption"
-        def atomFeedEntry = fakeAtomFeed.atomEntryForTokenInvalidation(id: "urn:uuid:$entryId")
-        atomEndpoint.defaultHandler = fakeAtomFeed.handlerWithEntry(atomFeedEntry)
+        when:
+        publish(entryId)
+        awaitEntry(entryId)
 
-        when: "we wait for the Keystone V2 filter to read the feed"
-        reposeLogSearch.awaitByString("<atom:id>urn:uuid:$entryId</atom:id>", 2, 6, TimeUnit.SECONDS)
-
-        then: "the correct connection pool was used"
-        requestHeadersToIdentity?.getFirstValue("X-Pool-Id") == expectedPoolId
+        then:
+        identityPool == expectedPoolId
 
         where:
         connectionPool        | atomFeedId               | expectedPoolId        | entryId
@@ -126,42 +137,21 @@ class AtomFeedServiceConnectionPoolTest extends ReposeValveTest {
     }
 
     @Unroll
-    def "when an #feedType atom feed times out in the Akka Service Client, the next request will still work"() {
-        given: "Keystone is configured to use the correct atom feed with the specified connection pool"
-        startReposeWithConfigParams("atom-feed-id": atomFeedId)
+    def "when an #feedType atom feed times out, the next request still works"() {
+        given:
+        startFeed(atomFeedId)
 
-        and: "an atom feed entry is available for consumption"
-        def atomFeedEntry = fakeAtomFeed.atomEntryForTokenInvalidation(id: "urn:uuid:$entryId")
-        def atomFeedHandler = fakeAtomFeed.handlerWithEntry(atomFeedEntry)
-        def atomFeedHandlerWrapper = { Request request ->
-            sleep(2_000) // configured timeout is 1 second
-            atomFeedHandler(request)
-        }
-        atomEndpoint.defaultHandler = atomFeedHandlerWrapper
+        when: "the response exceeds the one-second socket timeout"
+        publish(entryId, 2_000)
+        reposeLogSearch.awaitByString("java.net.SocketTimeoutException: Read timed out", 1, 5, SECONDS)
 
-        when: "the Akka Service Client times out"
-        reposeLogSearch.awaitByString("java.net.SocketTimeoutException: Read timed out", 1, 5, TimeUnit.SECONDS)
+        and: "the next poll receives a different entry"
+        publish(entryId + 4)
+        awaitEntry(entryId + 4, 10)
 
-        and: "we provide a valid atom feed entry for the next attempt with a handler that will capture the request headers"
-        atomFeedEntry = fakeAtomFeed.atomEntryForTokenInvalidation(id: "urn:uuid:${entryId + 4}")
-        atomFeedHandler = fakeAtomFeed.handlerWithEntry(atomFeedEntry)
-        HeaderCollection requestHeadersToAtomFeed = null
-        atomFeedHandlerWrapper = { Request request ->
-            requestHeadersToAtomFeed = request.headers
-            atomFeedHandler(request)
-        }
-        atomEndpoint.defaultHandler = atomFeedHandlerWrapper
-
-        and: "we wait for the Keystone V2 filter to read the feed"
-        // Repose should log receiving 325 and 327
-        reposeLogSearch.awaitByString("<atom:id>urn:uuid:${entryId + 4}</atom:id>", 2, 10, TimeUnit.SECONDS)
-
-        then: "the correct connection pool was used"
-        requestHeadersToAtomFeed?.getFirstValue("X-Pool-Id") == expectedPoolId
-
-        and: "the timed out atom feed entry did not make it through"
-        // Repose will never log receiving 321 and 323
-        reposeLogSearch.searchByString("<atom:id>urn:uuid:$entryId</atom:id>").size() == 0
+        then:
+        feedPool == expectedPoolId
+        reposeLogSearch.searchByString("<atom:id>urn:uuid:$entryId</atom:id>").empty
 
         where:
         feedType          | atomFeedId                 | expectedPoolId       | entryId
@@ -170,35 +160,20 @@ class AtomFeedServiceConnectionPoolTest extends ReposeValveTest {
     }
 
     def "when authentication takes too long, the atom feed service times out"() {
-        given: "identity will take longer than the configured authentication timeout allows"
+        given: "the sign-in takes longer than the 1.5-second limit"
         identityEndpoint.defaultHandler = { Request request ->
-            sleep(2_500) // configured timeout is 1.5 seconds
-            fakeIdentityV2Service.handler(request)
+            sleep(2_500)
+            identity.handler(request)
         }
+        startFeed('auth-feed-auth-timeout')
 
-        and: "Keystone is configured to use the correct atom feed with the specified connection pool"
-        startReposeWithConfigParams("atom-feed-id": "auth-feed-auth-timeout")
+        when: "authentication times out and then recovers"
+        reposeLogSearch.awaitByString("timed out after \\[1500 milliseconds\\]", 1, 5, SECONDS)
+        identityEndpoint.defaultHandler = identity.handler
+        publish(429)
+        awaitEntry(429)
 
-        when: "the authentication times out"
-        reposeLogSearch.awaitByString("timed out after \\[1500 milliseconds\\]", 1, 5, TimeUnit.SECONDS)
-
-        and: "the identity handler is updated to not take so long"
-        identityEndpoint.defaultHandler = fakeIdentityV2Service.handler
-
-        and: "an atom feed entry is made available"
-        def atomFeedEntry = fakeAtomFeed.atomEntryForTokenInvalidation(id: "urn:uuid:429")
-        def atomFeedHandler = fakeAtomFeed.handlerWithEntry(atomFeedEntry)
-        HeaderCollection requestHeadersToAtomFeed = null
-        def atomFeedHandlerWrapper = { Request request ->
-            requestHeadersToAtomFeed = request.headers
-            atomFeedHandler(request)
-        }
-        atomEndpoint.defaultHandler = atomFeedHandlerWrapper
-
-        and: "we wait for the Keystone V2 filter to read the feed"
-        reposeLogSearch.awaitByString("<atom:id>urn:uuid:429</atom:id>", 2, 6, TimeUnit.SECONDS)
-
-        then: "the correct connection pool was used"
-        requestHeadersToAtomFeed?.getFirstValue("X-Pool-Id") == "default-pool"
+        then:
+        feedPool == 'default-pool'
     }
 }

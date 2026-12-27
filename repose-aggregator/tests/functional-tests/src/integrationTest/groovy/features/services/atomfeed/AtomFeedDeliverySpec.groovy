@@ -21,32 +21,31 @@ package features.services.atomfeed
 
 import features.filters.keystonev2.AtomFeedResponseSimulator
 import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
 import org.rackspace.deproxy.BodyWriter
 import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.Endpoint
 import org.rackspace.deproxy.Request
 import org.rackspace.deproxy.Response
+import spock.lang.Shared
 
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.regex.Pattern
 
 import static jakarta.servlet.http.HttpServletResponse.SC_OK
+import static jakarta.servlet.http.HttpServletResponse.SC_UNAUTHORIZED
 import static java.nio.charset.StandardCharsets.UTF_8
 
 abstract class AtomFeedDeliverySpec extends ReposeValveTest {
-    AtomFeedResponseSimulator feed
+    @Shared AtomFeedResponseSimulator feed
+    @Shared Endpoint atomEndpoint
 
     protected abstract boolean isReverseRead()
 
-    def setup() {
+    def setupSpec() {
         deproxy = new Deproxy()
-        reposeLogSearch.cleanLog()
         feed = new AtomFeedResponseSimulator(properties.atomPort)
-        deproxy.addEndpoint(properties.targetPort, 'origin service')
-        def identity = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        deproxy.addEndpoint(properties.identityPort, 'identity service', null, identity.handler)
+        atomEndpoint = deproxy.addEndpoint(properties.atomPort, 'atom service')
 
         Map params = properties.defaultTemplateParams
         repose.configurationProvider.applyConfigs('common', params)
@@ -58,7 +57,6 @@ abstract class AtomFeedDeliverySpec extends ReposeValveTest {
 
     def cleanup() {
         repose?.stop()
-        deproxy?.shutdown()
     }
 
     def "delivers the complete entry to the filter once"() {
@@ -85,13 +83,13 @@ abstract class AtomFeedDeliverySpec extends ReposeValveTest {
 
     def "orders consecutive batches independently"() {
         when:
-        def endpoint = startRepose(batch(301..325))
+        startRepose(batch(301..325))
 
         then:
         receivedIds(25) == ordered(301..325)
 
         when:
-        endpoint.defaultHandler = batch(401..425)
+        atomEndpoint.defaultHandler = batch(401..425)
 
         then:
         receivedIds(50) == ordered(301..325) + ordered(401..425)
@@ -115,15 +113,16 @@ abstract class AtomFeedDeliverySpec extends ReposeValveTest {
         'entries from a chunked response'           | [50..26, 25..1] | [55..51, 50..26, 25..1]         | 55..51 | true
     }
 
-    private Endpoint startRepose(Closure<Response> updates, Closure<Response> baseline = feed.handler) {
+    private void startRepose(Closure<Response> updates, Closure<Response> baseline = feed.handler) {
         // The first read sets the high water mark, even if it comes after the Valve is ready.
         def firstRead = new AtomicBoolean(true)
-        def endpoint = deproxy.addEndpoint(properties.atomPort, 'atom service', null, { Request request ->
+        atomEndpoint.defaultHandler = { Request request ->
             (firstRead.getAndSet(false) ? baseline : updates).call(request)
-        })
+        }
+        reposeLogSearch.cleanLog()
         repose.start()
-        repose.waitForNon500FromUrl(reposeEndpoint)
-        endpoint
+        // No client token is supplied. Keystone rejects the probe before contacting identity or origin.
+        repose.waitForDesiredResponseCodeFromUrl(reposeEndpoint, [SC_UNAUTHORIZED])
     }
 
     private List<Integer> ordered(List<Integer> ids) {
