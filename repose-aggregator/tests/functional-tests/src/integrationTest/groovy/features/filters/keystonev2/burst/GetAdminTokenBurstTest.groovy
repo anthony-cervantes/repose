@@ -24,7 +24,9 @@ import spock.lang.Tag
 @Tag("scaffold.category.Identity")
 class GetAdminTokenBurstTest extends KeystoneBurstSpec {
     def setupSpec() {
-        startKeystone()
+        // The datastore's five-second admin entry can expire during a slow burst.
+        // Keep the sign-in response available to all 50 clients for this scenario.
+        startKeystone([], [identityHttpCacheMillis: 60_000])
     }
 
     def "requests from distinct clients share one admin token"() {
@@ -33,5 +35,6 @@ class GetAdminTokenBurstTest extends KeystoneBurstSpec {
 
         then:
         identity.generateTokenCount == 1
+        identity.validateTokenCount == 50
     }
 }
