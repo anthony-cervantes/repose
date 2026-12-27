@@ -20,6 +20,8 @@
 package org.openrepose.core.services.httpclient
 
 import java.io.{ByteArrayInputStream, IOException}
+import java.util.concurrent.{Callable, CountDownLatch, Executors, TimeUnit, TimeoutException}
+import java.util.concurrent.atomic.AtomicInteger
 import org.scalatest.funspec.{AnyFunSpec => FunSpec}
 import org.scalatest.matchers.should.Matchers
 
@@ -187,6 +189,7 @@ class CachingHttpClientTest extends FunSpec with BeforeAndAfterEach with Mockito
 
         val responseContent = "test content".getBytes
         val responseEntity = EntityBuilder.create()
+          .setContentEncoding("identity")
           .setStream(new ByteArrayInputStream(responseContent))
           .build()
         val response = getBasicResponse
@@ -325,6 +328,73 @@ class CachingHttpClientTest extends FunSpec with BeforeAndAfterEach with Mockito
         any[HttpContext]
       )
       response3 shouldBe mockResponse2
+    }
+
+    it("shares a pending request even when the server takes longer than the cache lifetime") {
+      val started = new CountDownLatch(1)
+      val release = new CountDownLatch(1)
+      val attempts = new AtomicInteger
+      val workers = Executors.newFixedThreadPool(2)
+      cachingHttpClient = new CachingHttpClient(httpClient, 100.millis)
+      when(httpClient.execute(any[HttpHost], any[HttpRequest], any[HttpContext]))
+        .thenAnswer((_: InvocationOnMock) => {
+          if (attempts.incrementAndGet() == 1) {
+            started.countDown()
+            release.await(10, TimeUnit.SECONDS) shouldBe true
+          }
+          getBasicResponse
+        })
+
+      def call() = workers.submit(new Callable[CloseableHttpResponse] {
+        override def call(): CloseableHttpResponse =
+          cachingHttpClient.execute(RequestBuilder.get("localhost").build(), CachingHttpClientContext.create().setCacheKey("slow"))
+      })
+
+      try {
+        val first = call()
+        started.await(10, TimeUnit.SECONDS) shouldBe true
+        intercept[TimeoutException](first.get(250, TimeUnit.MILLISECONDS))
+        val second = call()
+        intercept[TimeoutException](second.get(250, TimeUnit.MILLISECONDS))
+        release.countDown()
+        val response = first.get(10, TimeUnit.SECONDS)
+        second.get(10, TimeUnit.SECONDS) should be theSameInstanceAs response
+        attempts.get() shouldBe 1
+      } finally {
+        release.countDown()
+        workers.shutdownNow()
+      }
+    }
+
+    it("removes a failed request so the next caller can retry the same key") {
+      val request = RequestBuilder.get("localhost").build()
+      val context = CachingHttpClientContext.create().setCacheKey("retry")
+      val error = new IOException("no response")
+      val response = getBasicResponse
+      when(httpClient.execute(any[HttpHost], any[HttpRequest], any[HttpContext])).thenThrow(error).thenReturn(response)
+      intercept[IOException](cachingHttpClient.execute(request, context)) should be theSameInstanceAs error
+
+      val worker = Executors.newSingleThreadExecutor()
+      try {
+        val retry = worker.submit(new Callable[CloseableHttpResponse] {
+          override def call(): CloseableHttpResponse = cachingHttpClient.execute(request, context)
+        })
+        retry.get(3, TimeUnit.SECONDS) should be theSameInstanceAs response
+      } finally worker.shutdownNow()
+    }
+
+    it("closes a response if buffering its entity fails") {
+      val request = RequestBuilder.get("localhost").build()
+      val context = CachingHttpClientContext.create().setCacheKey("read")
+      val response = mock[CloseableHttpResponse]
+      val entity = mock[HttpEntity]
+      val failure = new IOException("incomplete body")
+      when(response.getEntity).thenReturn(entity)
+      when(entity.getContent).thenThrow(failure)
+      when(httpClient.execute(any[HttpHost], any[HttpRequest], any[HttpContext])).thenReturn(response)
+
+      intercept[IOException](cachingHttpClient.execute(request, context)) should be theSameInstanceAs failure
+      verify(response).close()
     }
 
     it("should rethrow an exception thrown by the underlying client") {
