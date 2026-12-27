@@ -24,7 +24,6 @@ import org.openrepose.framework.test.PortFinder
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
 
-import static org.linkedin.groovy.util.concurrent.GroovyConcurrentUtils.waitForCondition
 import static org.openrepose.framework.test.ReposeLauncher.MAX_STARTUP_TIME
 
 @Tag("scaffold.category.Core")
@@ -68,12 +67,7 @@ class InvalidServiceNameTest extends ReposeValveTest {
         repose.start(killOthersBeforeStarting: false,
                 waitOnJmxAfterStarting: false)
         then: "error should be logged"
-        waitForCondition(repose.clock, "${MAX_STARTUP_TIME}s", "2s") {
-            new File(reposeLogSearch.logFileLocation).exists()
-        }
-        waitForCondition(repose.clock, "${MAX_STARTUP_TIME}s", "2s") {
-            reposeLogSearch.searchByString(errorMessage).size() != 0
-        }
+        reposeLogSearch.awaitByString(errorMessage, 1, MAX_STARTUP_TIME)
 
         when: "making a request to repose with and invalid service name"
         deproxy.makeRequest(url: reposeEndpoint)
@@ -104,9 +98,7 @@ class InvalidServiceNameTest extends ReposeValveTest {
         repose.configurationProvider.applyConfigs("features/core/config/service-name-bad", params)
 
         then: "error should be logged and Repose should still return 200"
-        waitForCondition(repose.clock, "${MAX_STARTUP_TIME}s", "2s") {
-            reposeLogSearch.searchByString(errorMessage).size() != 0
-        }
+        reposeLogSearch.awaitByString(errorMessage, 1, MAX_STARTUP_TIME)
         deproxy.makeRequest(url: reposeEndpoint).receivedResponse.code == "200"
 
     }

@@ -19,7 +19,6 @@ dependencies {
     integrationTestImplementation "junit:junit"
     integrationTestImplementation "org.hamcrest:hamcrest"
     integrationTestImplementation "org.apache.groovy:groovy-all"
-    integrationTestImplementation "org.rackspace:deproxy"
     integrationTestImplementation "joda-time:joda-time"
     integrationTestImplementation project(":repose-aggregator:commons:commons-utilities")
     integrationTestImplementation project(":repose-aggregator:commons:commons-configuration")
@@ -67,8 +66,12 @@ check.dependsOn testing.suites.integrationTest
 
 def valveFileName = tasks.getByPath(':repose-aggregator:artifacts:valve:shadowJar').archiveFileName.get()
 
+def showLog = providers.gradleProperty('showLog').isPresent()
+
 processIntegrationTestResources {
+    inputs.property('showLog', showLog)
     expand(
+        deproxyLogLevel: showLog ? 'debug' : 'info',
         reposeHome: reposeHome.get().asFile,
         version: version,
         testRootDir: layout.buildDirectory.get().asFile,
@@ -93,22 +96,22 @@ tasks.named('integrationTest', Test) {
     }
 
     useJUnitPlatform {
-        def runTest = project.findProperty("run") ?: 'smoke'
-        if (runTest in ['all', 'unlicensed']) {
-            excludeTags 'scaffold.category.Bug'
-            if (runTest == 'unlicensed') {
-                excludeTags 'scaffold.category.SaxonEE'
+        def selection = project.findProperty('run') ?: 'smoke'
+        if (selection == 'unlicensed') {
+            excludeTags 'scaffold.category.SaxonEE'
+        } else if (selection != 'all') {
+            def categories = [core: 'Core', filters: 'Filters', identity: 'Identity', intense: 'Intense',
+                              recipe: 'Recipe', services: 'Services', smoke: 'Smoke', xml: 'XmlParsing']
+            if (!categories.containsKey(selection)) {
+                throw new GradleException("Unknown -Prun value '$selection'. Choose all, unlicensed, or ${categories.keySet().join(', ')}.")
             }
-        } else {
-            def categories = [bug: 'Bug', core: 'Core', filters: 'Filters', identity: 'Identity',
-                              intense: 'Intense', recipe: 'Recipe', services: 'Services', xml: 'XmlParsing']
-            includeTags "scaffold.category.${categories[runTest] ?: 'Smoke'}"
+            includeTags "scaffold.category.${categories[selection]}"
         }
     }
 
     maxParallelForks = (project.findProperty('integrationTestMaxParallelForks') ?: '1') as int
 
-    if (project.hasProperty('showLog')) {
+    if (showLog) {
         testLogging {
             showStandardStreams = true
         }

@@ -17,9 +17,8 @@ to the tag selection. Use `-Prun=all` to select a specification outside the smok
 [cols="1,2",options="header"]
 |===
 | `-Prun` value | JUnit Platform selection
-| `all` | All specifications except `scaffold.category.Bug`
+| `all` | All specifications
 | `unlicensed` | The `all` selection without the three licensed Saxon EE specifications
-| `bug` | `scaffold.category.Bug`
 | `core` | `scaffold.category.Core`
 | `filters` | `scaffold.category.Filters`
 | `identity` | `scaffold.category.Identity`
@@ -29,6 +28,9 @@ to the tag selection. Use `-Prun=all` to select a specification outside the smok
 | `xml` | `scaffold.category.XmlParsing`
 | `smoke` or omitted | `scaffold.category.Smoke`
 |===
+
+The former `bug` cases now run in the regular suite. An unknown `-Prun` value
+stops the build to prevent a typo from silently selecting only the smoke test.
 
 This specification belongs to the filter category.
 
@@ -49,7 +51,8 @@ only changes test selection. It leaves the packaged Saxon edition unchanged.
 == Execution and Reports
 
 The default is one fork. Set `-PintegrationTestMaxParallelForks=<count>` to
-change the fork count, and `-PshowLog` to show standard output and error.
+change the fork count. Use `-PshowLog` to show standard output, standard error,
+and detailed Deproxy request logs. These logs can include test headers and bodies.
 Each specification unpacks the shared EARs into its own directory under `build/test-homes`
 so another worker can shut down and clean up safely.
 HTML reports are written to `build/reports/tests/integrationTest` and XML results

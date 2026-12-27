@@ -32,7 +32,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
-import static org.linkedin.groovy.util.concurrent.GroovyConcurrentUtils.waitForCondition
 
 class ReposeValveLauncher extends ReposeLauncher {
 
@@ -113,12 +112,12 @@ class ReposeValveLauncher extends ReposeLauncher {
 
         if (waitOnJmxAfterStarting) {
             def jmxUrl = "service:jmx:rmi:///jndi/rmi://127.0.0.1:${jmxPort}/jmxrmi"
-            waitForCondition(clock, '60s', '1s') {
+            awaitCondition(60) {
                 connectViaJmxRemote(jmxUrl)
             }
             String expectedNode = nodeId ?: singleNodeId()
             print("Waiting for Repose node ${expectedNode} to start: ")
-            waitForCondition(clock, "${MAX_STARTUP_TIME}s", '1s') {
+            awaitCondition(MAX_STARTUP_TIME) {
                 isReposeNodeUp(jmx.server, expectedNode)
             }
         }

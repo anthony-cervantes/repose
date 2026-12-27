@@ -21,13 +21,12 @@ package org.openrepose.framework.test
 
 import org.apache.http.client.methods.RequestBuilder
 import org.apache.http.impl.client.HttpClients
-import org.linkedin.util.clock.SystemClock
 
-import static org.linkedin.groovy.util.concurrent.GroovyConcurrentUtils.waitForCondition
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 abstract class ReposeLauncher {
 
-    protected final clock = SystemClock.INSTANCE
     protected Process process
 
     abstract void start()
@@ -39,6 +38,17 @@ abstract class ReposeLauncher {
     }
 
     def static MAX_STARTUP_TIME = 120
+
+    static void awaitCondition(long timeoutSeconds, long intervalSeconds = 1, Closure<Boolean> ready) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+        while (!ready()) {
+            long remaining = deadline - System.nanoTime()
+            if (remaining <= 0) {
+                throw new TimeoutException("Repose did not become ready within ${timeoutSeconds}s")
+            }
+            TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.SECONDS.toNanos(intervalSeconds)))
+        }
+    }
 
     def waitForNon500FromUrl(url, int timeoutInSeconds = MAX_STARTUP_TIME, int intervalInSeconds = 2) {
 
@@ -54,7 +64,7 @@ abstract class ReposeLauncher {
 
         print("\n\nWaiting for repose to start at ${url} \n\n")
         HttpClients.custom().disableRedirectHandling().build().withCloseable { client ->
-            waitForCondition(clock, "${timeoutInSeconds}s", "${intervalInSeconds}s") {
+            awaitCondition(timeoutInSeconds, intervalInSeconds) {
                 try {
                     client.execute(RequestBuilder.get(url).build()).withCloseable { response ->
                         isResponseAcceptable(response.statusLine.statusCode)

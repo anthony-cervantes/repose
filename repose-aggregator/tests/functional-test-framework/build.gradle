@@ -3,13 +3,17 @@ dependencies {
     api project(':repose-aggregator:commons:commons-utilities')
     api project(':repose-aggregator:commons:commons-configuration')
     api 'org.apache.groovy:groovy-all'
-    api 'org.rackspace:deproxy'
+    api('org.rackspace:deproxy') {
+        exclude group: 'log4j', module: 'log4j'
+        exclude group: 'org.linkedin', module: 'org.linkedin.util-groovy'
+    }
+    // Groovy also resolves the legacy Logger type when compiling clients of Deproxy.
+    api 'org.apache.logging.log4j:log4j-1.2-api'
     api 'org.spockframework:spock-core'
     api 'org.apache.commons:commons-lang3'
     api 'org.springframework:spring-web'
     api 'jakarta.ws.rs:jakarta.ws.rs-api'
     api 'joda-time:joda-time'
-    api 'org.linkedin:org.linkedin.util-groovy'
     api 'com.squareup.okhttp3:okhttp' // Forces the version used by jaeger-core.
     api 'org.apache.thrift:libthrift' // Forces the version used by jaeger-core.
     api 'io.jaegertracing:jaeger-core'

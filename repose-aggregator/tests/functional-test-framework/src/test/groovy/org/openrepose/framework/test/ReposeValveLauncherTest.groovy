@@ -21,6 +21,7 @@ package org.openrepose.framework.test
 
 import spock.lang.Specification
 
+import java.util.concurrent.TimeoutException
 import javax.management.InstanceNotFoundException
 import javax.management.MBeanServerConnection
 import javax.management.MBeanServerFactory
@@ -30,6 +31,31 @@ import javax.management.StandardMBean
 class ReposeValveLauncherTest extends Specification {
     private final ObjectName bean = new ObjectName(
         'repose:001="org",002="openrepose",003="core",004="services",005="jmx",006="ConfigurationInformation"')
+
+    def "readiness retries false results and stops at the first success"() {
+        given:
+        int attempts = 0
+
+        when:
+        ReposeLauncher.awaitCondition(1, 0) { ++attempts == 3 }
+
+        then:
+        attempts == 3
+    }
+
+    def "readiness checks immediately and preserves failures"() {
+        when:
+        ReposeLauncher.awaitCondition(0) { false }
+
+        then:
+        thrown(TimeoutException)
+
+        when:
+        ReposeLauncher.awaitCondition(1) { throw new IllegalStateException('failed probe') }
+
+        then:
+        thrown(IllegalStateException)
+    }
 
     interface ReadinessMBean {
         boolean isNodeReady(String nodeId)

@@ -20,7 +20,6 @@
 package org.openrepose.framework.test
 
 import org.apache.commons.io.FileUtils
-import org.linkedin.util.clock.SystemClock
 import org.rackspace.deproxy.Deproxy
 import spock.lang.Shared
 import spock.lang.Specification
@@ -31,7 +30,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
-import static org.linkedin.groovy.util.concurrent.GroovyConcurrentUtils.waitForCondition
 import static org.openrepose.framework.test.ReposeLauncher.MAX_STARTUP_TIME
 
 abstract class ReposeValveTest extends Specification {
@@ -88,13 +86,12 @@ abstract class ReposeValveTest extends Specification {
     def waitUntilReadyToServiceRequests(String responseCode = '200',
                                         boolean throwException = true,
                                         boolean checkLogMessage = false) {
-        def clock = new SystemClock()
         def innerDeproxy = new Deproxy()
         def logSearch = new ReposeLogSearch(properties.logFile)
         if (checkLogMessage)
             logSearch.cleanLog()
         try {
-            waitForCondition(clock, "${MAX_STARTUP_TIME}s", '1s', {
+            ReposeLauncher.awaitCondition(MAX_STARTUP_TIME) {
                 if (checkLogMessage &&
                         // WARNING: This check is not node aware; if any node is ready, all of Repose is considered ready.
                         logSearch.awaitByString(
@@ -106,7 +103,7 @@ abstract class ReposeValveTest extends Specification {
                 } catch (Exception ignored) {
                     false
                 }
-            })
+            }
         } catch (TimeoutException exc) {
             if (throwException) throw exc
             return false
