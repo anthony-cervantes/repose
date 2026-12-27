@@ -27,6 +27,7 @@ import org.openrepose.commons.config.manager.UpdateListener
 import org.openrepose.core.services.RequestProxyService
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.services.datastore.DatastoreService
+import org.openrepose.core.services.datastore.distributed.config.DistributedDatastoreConfiguration
 import org.openrepose.core.services.healthcheck.HealthCheckService
 import org.openrepose.core.services.healthcheck.HealthCheckServiceProxy
 import org.openrepose.core.services.uriredaction.UriRedactionService
@@ -34,8 +35,11 @@ import org.openrepose.core.systemmodel.config.Service
 import org.openrepose.core.systemmodel.config.ServicesList
 import org.openrepose.core.systemmodel.config.SystemModel
 import org.openrepose.nodeservice.distributed.jetty.DistributedDatastoreLauncherService
+import org.openrepose.nodeservice.distributed.jetty.DistributedDatastoreServer
+import org.openrepose.nodeservice.distributed.servlet.DistributedDatastoreServlet
 import org.openrepose.nodeservice.remote.RemoteDatastoreLauncherService
 
+import static org.junit.Assert.assertThrows
 import static org.mockito.Mockito.*
 
 class DatastoreLauncherServiceTest {
@@ -66,6 +70,32 @@ class DatastoreLauncherServiceTest {
         launcher.initialize()
         checkLifecycle(launcher, 'dist-datastore', 'dist-datastore.cfg.xml')
         verify(config).subscribeTo(eq(''), eq('dist-datastore.cfg.xml'), any(URL), any(UpdateListener), any(Class))
+    }
+
+    @Test
+    void "a failed bind stays failed until the port is available and can be retried"() {
+        def server = new DistributedDatastoreServer('node', mock(DistributedDatastoreServlet), new DistributedDatastoreConfiguration())
+        def occupied = new ServerSocket(0)
+        int port = occupied.localPort
+        try {
+            2.times {
+                assertThrows(IOException) { server.runServer(port, '.') }
+                assert server.port == 0
+            }
+
+            occupied.close()
+            server.runServer(port, '.')
+            assert server.port == port
+            new Socket(InetAddress.loopbackAddress, port).close()
+
+            server.stop()
+            assert server.port == 0
+            server.runServer(port, '.')
+            new Socket(InetAddress.loopbackAddress, port).close()
+        } finally {
+            occupied.close()
+            server.stop()
+        }
     }
 
     private void checkLifecycle(launcher, String service, String filename) {

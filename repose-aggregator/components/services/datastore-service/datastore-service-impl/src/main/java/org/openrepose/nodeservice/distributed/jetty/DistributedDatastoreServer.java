@@ -29,9 +29,6 @@ import org.openrepose.commons.utils.io.FileUtilities;
 import org.openrepose.core.services.datastore.distributed.config.DistributedDatastoreConfiguration;
 import org.openrepose.nodeservice.distributed.servlet.DistributedDatastoreServlet;
 
-/**
- * Perhaps encapsulate the monitoring bits better
- */
 public class DistributedDatastoreServer {
 
     private final String nodeId;
@@ -50,67 +47,67 @@ public class DistributedDatastoreServer {
         this.ddConfig = ddConfig;
     }
 
-    /**
-     * Start the server on a port. If it's already started on that port, it won't do anything at all.
-     * If the port changes, the server will be stopped and a new one will be turned on using the same servlet.
-     *
-     * @param port
-     * @throws Exception
-     */
-    public void runServer(int port, String configRoot) throws Exception {
-        if (this.port != port) {
-            if (server != null) {
-                server.stop();
-            }
-
-            server = new Server();
-
-            ServerConnector conn;
-            if (ddConfig.getKeystoreFilename() != null) {
-                SslContextFactory.Server cf = new SslContextFactory.Server();
-                cf.setKeyStorePath(FileUtilities.guardedAbsoluteFile(configRoot, ddConfig.getKeystoreFilename()).getAbsolutePath());
-                cf.setKeyStorePassword(ddConfig.getKeystorePassword());
-                cf.setKeyManagerPassword(ddConfig.getKeyPassword());
-                cf.setNeedClientAuth(true);
-
-                if (ddConfig.getTruststoreFilename() != null) {
-                    cf.setTrustStorePath(FileUtilities.guardedAbsoluteFile(configRoot, ddConfig.getTruststoreFilename()).getAbsolutePath());
-                    cf.setTrustStorePassword(ddConfig.getTruststorePassword());
-                }
-
-                // TODO: Always use a certain protocol/cipher?
-
-                conn = new ServerConnector(server, cf);
-            } else {
-                conn = new ServerConnector(server);
-            }
-            conn.getConnectionFactory(HttpConnectionFactory.class)
-                    .getHttpConfiguration()
-                    .setSendServerVersion(false);
-
-            conn.setPort(port);
-            this.port = port; //Save the port so we know if it's changed
-            server.addConnector(conn);
-
-            ServletContextHandler rootContext = new ServletContextHandler();
-            rootContext.setContextPath("/");
-
-            ServletHolder holder = new ServletHolder(ddServlet);
-            holder.setName("DistDatastoreServlet-" + nodeId);
-            rootContext.addServlet(holder, "/*");
-            server.setHandler(rootContext);
-            server.setStopAtShutdown(true);
-            server.start();
+    /** Start or move the listener. Only a successfully bound port may be reused. */
+    public synchronized void runServer(int port, String configRoot) throws Exception {
+        if (server != null && server.isStarted() && this.port == port) {
+            return;
         }
+
+        stop();
+        Server candidate = new Server();
+        ServerConnector connector = createConnector(candidate, configRoot);
+        connector.getConnectionFactory(HttpConnectionFactory.class).getHttpConfiguration().setSendServerVersion(false);
+        connector.setPort(port);
+        candidate.addConnector(connector);
+
+        ServletContextHandler context = new ServletContextHandler();
+        context.setContextPath("/");
+        ServletHolder holder = new ServletHolder(ddServlet);
+        holder.setName("DistDatastoreServlet-" + nodeId);
+        context.addServlet(holder, "/*");
+        candidate.setHandler(context);
+        candidate.setStopAtShutdown(true);
+
+        try {
+            candidate.start();
+        } catch (Exception failure) {
+            try {
+                candidate.stop();
+            } catch (Exception cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+        server = candidate;
+        this.port = port;
     }
 
-    public void stop() throws Exception {
-        if (server != null && server.isStarted()) {
+    private ServerConnector createConnector(Server candidate, String configRoot) {
+        if (ddConfig.getKeystoreFilename() == null) {
+            return new ServerConnector(candidate);
+        }
+
+        SslContextFactory.Server tls = new SslContextFactory.Server();
+        tls.setKeyStorePath(FileUtilities.guardedAbsoluteFile(configRoot, ddConfig.getKeystoreFilename()).getAbsolutePath());
+        tls.setKeyStorePassword(ddConfig.getKeystorePassword());
+        tls.setKeyManagerPassword(ddConfig.getKeyPassword());
+        tls.setNeedClientAuth(true);
+        if (ddConfig.getTruststoreFilename() != null) {
+            tls.setTrustStorePath(FileUtilities.guardedAbsoluteFile(configRoot, ddConfig.getTruststoreFilename()).getAbsolutePath());
+            tls.setTrustStorePassword(ddConfig.getTruststorePassword());
+        }
+        return new ServerConnector(candidate, tls);
+    }
+
+    public synchronized void stop() throws Exception {
+        if (server != null) {
             server.stop();
+            server = null;
+            port = 0;
         }
     }
 
-    public int getPort() {
+    public synchronized int getPort() {
         return port;
     }
 }

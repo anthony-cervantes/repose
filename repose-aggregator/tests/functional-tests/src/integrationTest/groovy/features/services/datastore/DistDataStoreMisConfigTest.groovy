@@ -19,164 +19,89 @@
  */
 package features.services.datastore
 
-import spock.lang.Tag
 import org.openrepose.framework.test.PortFinder
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
-import spock.lang.Unroll
+import spock.lang.Tag
 
-import static org.openrepose.framework.test.TestUtils.timedSearch
-
-/**
- * Created by jennyvo on 4/9/14.
- */
 @Tag("scaffold.category.Services")
 class DistDataStoreMisConfigTest extends ReposeValveTest {
-    static def datastoreEndpoint
-
-
-    @Unroll("When start data store using config #configuration")
-    def "Test data store with wrong config"() {
-        given:
-        def searchError = "Configuration update error. Reason: "
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-        int dataStorePort = PortFinder.instance.getNextOpenPort()
+    private void startWithInvalidConfig(String variant, int port = PortFinder.instance.nextOpenPort) {
+        def params = properties.defaultTemplateParams + [datastorePort: port]
         reposeLogSearch.cleanLog()
-
-        datastoreEndpoint = "http://localhost:${dataStorePort}"
-
-        def params = properties.getDefaultTemplateParams()
-        params += [
-                'datastorePort': dataStorePort
-        ]
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/datastore", params)
-        repose.configurationProvider.applyConfigs("features/services/datastore/" + configuration, params)
-
-        when:
-        repose.start([waitOnJmxAfterStarting: false])
-        waitUntilReadyToServiceRequests("503")
-
-        then:
-        reposeLogSearch.searchByString("NullPointerException").size() == 0
-        timedSearch(10) {
-            reposeLogSearch.searchByString(searchError).size() > 0
-        }
-        timedSearch(10) {
-            reposeLogSearch.searchByString(searchMsg).size() > 0
-        }
-
-        where:
-        configuration        | searchMsg
-        "noportconfig"       | "port-config"
-        "noportelement"      | "The content of element 'port-config' is not complete"
-        "noportattribute"    | "Attribute 'port' must appear on element 'port'"
-
-    }
-
-    def "Test data store with mismatch config"() {
-        given:
-        def searchError = "Unable to determine Distributed Datastore port for" //nodeId
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-        int dataStorePort = PortFinder.instance.getNextOpenPort()
-        reposeLogSearch.cleanLog()
-
-        datastoreEndpoint = "http://localhost:${dataStorePort}"
-
-        def params = properties.getDefaultTemplateParams()
-        params += [
-                'datastorePort': dataStorePort
-        ]
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/datastore", params)
-        repose.configurationProvider.applyConfigs("features/services/datastore/nodemismatch", params)
-
-        when:
-        repose.start([waitOnJmxAfterStarting: false])
-        waitUntilReadyToServiceRequests("503")
-
-        then:
-        reposeLogSearch.searchByString("NullPointerException").size() == 0
-        timedSearch(10) {
-            reposeLogSearch.searchByString(searchError).size() > 0
-        }
-
-    }
-
-    @Unroll("When start data store with port out of range: #port")
-    def "Test data store with port out of range"() {
-        given:
-        def searchError = "Distributed Datastore port out of range: " + port
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-        int dataStorePort = port
-        reposeLogSearch.cleanLog()
-
-        datastoreEndpoint = "http://localhost:${dataStorePort}"
-
-        def params = properties.getDefaultTemplateParams()
-        params += [
-                'datastorePort': dataStorePort
-        ]
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/datastore", params)
-        repose.configurationProvider.applyConfigs("features/services/datastore/portranges", params)
-
-        when:
-        repose.start([waitOnJmxAfterStarting: false])
-        waitUntilReadyToServiceRequests("503")
-
-        then:
-        timedSearch(10) {
-            reposeLogSearch.searchByString(searchError).size() > 0
-        }
-
-        where:
-        port << [65536, -3] //-1 is used internally as "I can't find the port"
-    }
-
-    @Unroll("When start data store with reserved: #port")
-    def "Test start data store with reserved ports"() {
-        given:
-        def searchError = "Unable to start Distributed Datastore Server instance on ${port}"
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-        int dataStorePort = port
-        reposeLogSearch.cleanLog()
-
-        datastoreEndpoint = "http://localhost:${dataStorePort}"
-
-        def params = properties.getDefaultTemplateParams()
-        params += [
-                'datastorePort': dataStorePort
-        ]
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/datastore", params)
-        repose.configurationProvider.applyConfigs("features/services/datastore/portranges", params)
-
-        when:
-        repose.start([waitOnJmxAfterStarting: false])
-        waitUntilReadyToServiceRequests("503", false)
-
-        then:
-        reposeLogSearch.searchByString("NullPointerException").size() == 0
-        timedSearch(10) {
-            reposeLogSearch.searchByString(searchError).size() > 0
-        }
-
-        where:
-        port << [21, 22, 23, 1023]
-
+        repose.configurationProvider.applyConfigs('common', params)
+        repose.configurationProvider.applyConfigs('features/services/datastore', params)
+        repose.configurationProvider.applyConfigs("features/services/datastore/$variant", params)
+        repose.start(waitOnJmxAfterStarting: false)
+        waitUntilReadyToServiceRequests('503')
     }
 
     def cleanup() {
-        if (deproxy)
-            deproxy.shutdown()
+        repose.stop(throwExceptionOnKill: false)
+    }
 
-        if (repose)
-            repose.stop([throwExceptionOnKill: false])
+    def "report the missing port configuration in #variant"() {
+        when:
+        startWithInvalidConfig(variant)
 
+        then:
+        reposeLogSearch.awaitByString('Configuration update error', 1, 10)
+        reposeLogSearch.awaitByString(reason, 1, 10)
+        reposeLogSearch.searchByString('NullPointerException').empty
+
+        where:
+        variant           | reason
+        'noportconfig'    | 'port-config'
+        'noportelement'   | "The content of element 'port-config' is not complete"
+        'noportattribute' | "Attribute 'port' must appear on element 'port'"
+    }
+
+    def "reject a port configured only for a different node"() {
+        when:
+        startWithInvalidConfig('nodemismatch')
+
+        then:
+        reposeLogSearch.awaitByString('Unable to determine Distributed Datastore port for', 1, 10)
+        reposeLogSearch.searchByString('NullPointerException').empty
+    }
+
+    def "reject datastore port #port outside the valid range"() {
+        when:
+        startWithInvalidConfig('portranges', port)
+
+        then:
+        reposeLogSearch.awaitByString("Distributed Datastore port out of range: $port", 1, 10)
+        reposeLogSearch.searchByString('NullPointerException').empty
+
+        where:
+        port << [-3, 0, 65536]
+    }
+
+    def "remain unavailable after a failed bind and recover on the next configuration"() {
+        given:
+        // Low-numbered ports can be unprivileged in containers. Hold the port for the entire startup.
+        def occupied = new ServerSocket(0)
+        int port = occupied.localPort
+        deproxy = new Deproxy()
+        deproxy.addEndpoint(properties.targetPort)
+
+        when:
+        startWithInvalidConfig('portranges', port)
+
+        then:
+        reposeLogSearch.awaitByString("Unable to start Distributed Datastore Server instance on $port", 1, 10)
+        reposeLogSearch.searchByString('NullPointerException').empty
+
+        when:
+        occupied.close()
+        def params = properties.defaultTemplateParams + [datastorePort1: port, datastorePort2: PortFinder.instance.nextOpenPort]
+        repose.configurationProvider.applyConfigs('features/services/datastore', params)
+        waitUntilReadyToServiceRequests('200')
+
+        then:
+        deproxy.makeRequest(url: "http://localhost:$port", path: '/powerapi/dist-datastore/objects/missing').receivedResponse.code == '404'
+
+        cleanup:
+        occupied?.close()
     }
 }

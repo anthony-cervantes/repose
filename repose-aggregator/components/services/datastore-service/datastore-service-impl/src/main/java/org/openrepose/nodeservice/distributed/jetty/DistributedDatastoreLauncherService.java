@@ -49,7 +49,6 @@ import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import java.net.URL;
 import java.util.Collections;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
 @Named
@@ -70,9 +69,9 @@ public class DistributedDatastoreLauncherService {
     private final AtomicReference<DistributedDatastoreConfiguration> currentDDConfig = new AtomicReference<>();
     private static final String DD_CONFIG_ISSUE = "dist-datastore-config-issue";
     private volatile boolean isRunning = false;
-    private Optional<DistributedDatastoreServer> ddServer = Optional.empty();
-    private DistributedDatastoreServlet ddServlet = null;
-    private HealthCheckServiceProxy healthCheckServiceProxy;
+    private DistributedDatastoreServer ddServer;
+    private DistributedDatastoreServlet ddServlet;
+    private final HealthCheckServiceProxy healthCheckServiceProxy;
     private DistributedDatastoreConfigurationListener ddConfigListener;
 
 
@@ -115,16 +114,15 @@ public class DistributedDatastoreLauncherService {
         configurationService.unsubscribeFrom("dist-datastore.cfg.xml", ddConfigListener);
 
         synchronized (heartbeatLock) {
-            if (ddServer.isPresent()) {
-                DistributedDatastoreServer server = ddServer.get();
-                LOG.info("Stopping Distributed Datastore listener at port {} ", server.getPort());
+            if (ddServer != null) {
+                LOG.info("Stopping Distributed Datastore listener at port {} ", ddServer.getPort());
 
                 try {
-                    server.stop();
+                    ddServer.stop();
                 } catch (Exception e) {
-                    LOG.error("Unable to stop Distributed Datastore listener at port {}", server.getPort(), e);
+                    LOG.error("Unable to stop Distributed Datastore listener at port {}", ddServer.getPort(), e);
                 }
-                ddServer = Optional.empty();
+                ddServer = null;
                 ddServlet = null;
             }
             currentDDConfig.set(null);
@@ -134,80 +132,48 @@ public class DistributedDatastoreLauncherService {
 
     private void configurationHeartbeat() {
         synchronized (heartbeatLock) {
-            if (currentDDConfig.get() != null && currentSystemModel.get() != null && isRunning) {
-                DistributedDatastoreConfiguration ddConfig = currentDDConfig.get();
-                SystemModel systemModel = currentSystemModel.get();
-
-                //We have configuration options!
-                //extract data and do things with it?
-                int ddPort = ClusterMemberDeterminator.getNodeDDPort(ddConfig, nodeId);
-                if (ddPort == -1) {
-                    LOG.error("Unable to determine Distributed Datastore port for {}", nodeId);
-                    healthCheckServiceProxy.reportIssue(DD_CONFIG_ISSUE, "Dist-Datastore Configuration Issue: ddPort not defined", Severity.BROKEN);
-                    return;
-                }
-
-                //Do a manual port range check, because it's less complicated than trying to catch exceptions
-                if (ddPort <= 0 || ddPort > 65535) {
-                    LOG.error("Distributed Datastore port out of range: {}", ddPort);
-                    healthCheckServiceProxy.reportIssue(DD_CONFIG_ISSUE, "Dist-Datastore Configuration Issue: ddPort out of range", Severity.BROKEN);
-                    return;
-                }
-
-                //If there's no server running, fire one up, because we should have a server
-                if (!ddServer.isPresent()) {
-                    ClusterConfiguration configuration = new ClusterConfiguration(requestProxyService,
-                        UUIDEncodingProvider.getInstance(),
-                        ThreadSafeClusterView.singlePortClusterView(ddPort));
-
-                    //ddServlet provides a way to get a hold of the ClusterView now and the ACL, like it should
-                    ddServlet = new DistributedDatastoreServlet(datastoreService,
-                        configuration,
-                        new DatastoreAccessControl(Collections.emptyList(), false),
-                        ddConfig,
-                        tracer,
-                        reposeVersion,
-                        uriRedactionService);
-
-                    DistributedDatastoreServer server = new DistributedDatastoreServer(nodeId, ddServlet, ddConfig);
-                    this.ddServer = Optional.of(server);
-
-                    //Make sure the server is running now -- the dist datastore is up
-                    try {
-                        LOG.info("Starting Distributed Datastore listener on port {} ", ddPort);
-                        server.runServer(ddPort, configRoot);
-                        //Only resolving config problems after it's fully started
-                        healthCheckServiceProxy.resolveIssue(DD_CONFIG_ISSUE);
-                    } catch (Exception e) {
-                        LOG.error("Unable to start Distributed Datastore Server instance on {}", ddPort, e);
-                        healthCheckServiceProxy.reportIssue(DD_CONFIG_ISSUE,
-                            "Dist-Datastore Configuration Issue: Unable to start Distributed Datastore: " + e.getMessage(), Severity.BROKEN);
-                    }
-                }
-
-                //Have a port, now determine if we have a server running on that port.
-                //If we have a port that's different than the other port, restart it on the new port
-                if (ddServer.isPresent()) {
-                    try {
-                        int existingPort = ddServer.get().getPort();
-                        LOG.info("Updating existing Distributed Datastore Server instance on {} to {}", existingPort, ddPort);
-                        ddServer.get().runServer(ddPort, configRoot);
-                        healthCheckServiceProxy.resolveIssue(DD_CONFIG_ISSUE);
-                    } catch (Exception e) {
-                        LOG.error("Unable to start Distributed Datastore Server instance on {}", ddPort, e);
-                        healthCheckServiceProxy.reportIssue(DD_CONFIG_ISSUE,
-                            "Dist-Datastore Configuration Issue: Unable to start Distributed Datastore: " + e.getMessage(), Severity.BROKEN);
-                    }
-
-                    //Update the Servlet ClusterView and ACL
-                    ddServlet.getClusterView().updateMembers(
-                        ClusterMemberDeterminator.getClusterMembers(systemModel, ddConfig)
-                    );
-                    ddServlet.updateAcl(
-                        AccessListDeterminator.getAccessList(ddConfig, AccessListDeterminator.getClusterMembers(systemModel))
-                    );
-                }
+            DistributedDatastoreConfiguration ddConfig = currentDDConfig.get();
+            SystemModel systemModel = currentSystemModel.get();
+            if (ddConfig == null || systemModel == null || !isRunning) {
+                return;
             }
+
+            int ddPort = ClusterMemberDeterminator.getNodeDDPort(ddConfig, nodeId);
+            if (ddPort == -1) {
+                LOG.error("Unable to determine Distributed Datastore port for {}", nodeId);
+                healthCheckServiceProxy.reportIssue(DD_CONFIG_ISSUE, "Dist-Datastore Configuration Issue: ddPort not defined", Severity.BROKEN);
+                return;
+            }
+            if (ddPort <= 0 || ddPort > 65535) {
+                LOG.error("Distributed Datastore port out of range: {}", ddPort);
+                healthCheckServiceProxy.reportIssue(DD_CONFIG_ISSUE, "Dist-Datastore Configuration Issue: ddPort out of range", Severity.BROKEN);
+                return;
+            }
+
+            if (ddServer == null) {
+                ClusterConfiguration cluster = new ClusterConfiguration(requestProxyService,
+                    UUIDEncodingProvider.getInstance(), ThreadSafeClusterView.singlePortClusterView(ddPort));
+                ddServlet = new DistributedDatastoreServlet(datastoreService, cluster,
+                    new DatastoreAccessControl(Collections.emptyList(), false), ddConfig, tracer, reposeVersion, uriRedactionService);
+                ddServer = new DistributedDatastoreServer(nodeId, ddServlet, ddConfig);
+            }
+
+            try {
+                ddServer.runServer(ddPort, configRoot);
+            } catch (Exception e) {
+                if (ddServer.getPort() == 0) {
+                    ddServer = null;
+                    ddServlet = null;
+                }
+                LOG.error("Unable to start Distributed Datastore Server instance on {}", ddPort, e);
+                healthCheckServiceProxy.reportIssue(DD_CONFIG_ISSUE,
+                    "Dist-Datastore Configuration Issue: Unable to start Distributed Datastore: " + e.getMessage(), Severity.BROKEN);
+                return;
+            }
+
+            ddServlet.getClusterView().updateMembers(ClusterMemberDeterminator.getClusterMembers(systemModel, ddConfig));
+            ddServlet.updateAcl(AccessListDeterminator.getAccessList(ddConfig, AccessListDeterminator.getClusterMembers(systemModel)));
+            healthCheckServiceProxy.resolveIssue(DD_CONFIG_ISSUE);
         }
     }
 
