@@ -19,91 +19,65 @@
  */
 package features.filters.keystonev2basicauth
 
+import jakarta.ws.rs.core.HttpHeaders
 import org.apache.commons.codec.binary.Base64
-import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.openrepose.framework.test.mocks.MockIdentityV2Service
 import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
+import spock.lang.Shared
+import spock.lang.Tag
+import spock.lang.Unroll
 
-import jakarta.servlet.http.HttpServletResponse
-import jakarta.ws.rs.core.HttpHeaders
-
-/**
- * Created by jennyvo on 9/24/14.
- * simple token cache timeout test
- * Update on 01/21/16
- *  - Replace client-auth-n with keystone-v2 filter
- */
 @Tag("scaffold.category.Identity")
 class BasicAuthCacheTimeoutTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static MockIdentityV2Service fakeIdentityService
+    // The first exchange can include a cold start of the downstream Keystone filter.
+    private static final int CACHE_TTL_MILLIS = 10_000
+    @Shared MockIdentityV2Service identity
 
     def setupSpec() {
+        def params = properties.defaultTemplateParams + [cacheTtlMillis: CACHE_TTL_MILLIS]
+        repose.configurationProvider.applyConfigs('common', params)
+        repose.configurationProvider.applyConfigs('features/filters/keystonev2basicauth', params)
+        repose.configurationProvider.applyConfigs('features/filters/keystonev2basicauth/cache', params)
+
         deproxy = new Deproxy()
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params);
-        repose.configurationProvider.applyConfigs("features/filters/keystonev2basicauth", params);
-        repose.configurationProvider.applyConfigs("features/filters/keystonev2basicauth/cache", params);
+        deproxy.addEndpoint(properties.targetPort, 'origin service')
+        identity = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
+        identity.checkTokenValid = true
+        deproxy.addEndpoint(properties.identityPort, 'identity service', null, identity.handler)
         repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityService = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service', null, fakeIdentityService.handler)
-        fakeIdentityService.checkTokenValid = true
     }
 
-    def setup() {
-        fakeIdentityService.with {
-            // This is required to ensure that one piece of the authentication data is changed
-            // so that the cached version in the Akka Client is not used.
-            client_apikey = UUID.randomUUID().toString()
-            client_token = UUID.randomUUID().toString()
+    @Unroll("Basic authentication #behavior")
+    def "a token is reused until its cache entry expires"() {
+        given:
+        identity.client_apikey = UUID.randomUUID().toString()
+        identity.client_token = UUID.randomUUID().toString()
+        def encoded = Base64.encodeBase64URLSafeString("${identity.client_username}:${identity.client_apikey}".bytes)
+        def headers = [(HttpHeaders.AUTHORIZATION): "Basic $encoded".toString()]
+
+        when:
+        def first = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: headers)
+        def issued = identity.generateTokenCount
+        if (expired) sleep(CACHE_TTL_MILLIS + 100)
+        def second = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: headers)
+
+        then:
+        [first, second].each { chain ->
+            assert chain.receivedResponse.code == '200'
+            assert chain.handlings.size() == 1
+            def sent = chain.handlings.first().request.headers
+            assert sent.getCountByName('X-Auth-Token') == 1
+            assert sent.getFirstValue('X-Auth-Token') == identity.client_token
         }
-    }
+        first.orphanedHandlings.any { it.request.method == 'POST' && it.request.path == '/v2.0/tokens' }
+        second.orphanedHandlings.size() == newTokens
+        second.orphanedHandlings.every { it.request.method == 'POST' && it.request.path == '/v2.0/tokens' }
+        identity.generateTokenCount == issued + newTokens
 
-    def "Ensure that subsequent calls within the cache timeout are retrieving the token from the cache"() {
-        given: "the HTTP Basic authentication header containing the User Name and API Key"
-        def headers = [
-                (HttpHeaders.AUTHORIZATION): 'Basic ' + Base64.encodeBase64URLSafeString((fakeIdentityService.client_username + ":" + fakeIdentityService.client_apikey).bytes)
-        ]
-
-        when: "multiple requests that have the same HTTP Basic authentication header"
-        MessageChain mc0 = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: headers)
-        MessageChain mc1 = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: headers)
-
-        then: "get the token from the cache"
-        mc0.receivedResponse.code as Integer == HttpServletResponse.SC_OK
-        mc0.handlings[0].request.headers.getCountByName("X-Auth-Token") == 1
-        mc0.handlings[0].request.headers.getFirstValue("X-Auth-Token").equals(fakeIdentityService.client_token)
-        mc1.receivedResponse.code as Integer == HttpServletResponse.SC_OK
-        mc1.handlings[0].request.headers.getCountByName("X-Auth-Token") == 1
-        mc1.handlings[0].request.headers.getFirstValue("X-Auth-Token").equals(fakeIdentityService.client_token)
-        mc1.orphanedHandlings.size() == 0
-    }
-
-    def "Ensure that subsequent calls outside the cache timeout are retrieving a new token not from the cache"() {
-        given: "the HTTP Basic authentication header containing the User Name and API Key"
-        def headers = [
-                (HttpHeaders.AUTHORIZATION): 'Basic ' + Base64.encodeBase64URLSafeString((fakeIdentityService.client_username + ":" + fakeIdentityService.client_apikey).bytes)
-        ]
-
-        when: "multiple requests that have the same HTTP Basic authentication header, but are separated by more than the cache timeout"
-        MessageChain mc0 = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: headers)
-        sleep 3000 // How do I get this programmatically from the config.
-        MessageChain mc1 = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: headers)
-
-        then: "get the token from the Identity (Keystone) service"
-        mc0.receivedResponse.code as Integer == HttpServletResponse.SC_OK
-        mc0.handlings[0].request.headers.getCountByName("X-Auth-Token") == 1
-        mc0.handlings[0].request.headers.getFirstValue("X-Auth-Token").equals(fakeIdentityService.client_token)
-        mc1.receivedResponse.code as Integer == HttpServletResponse.SC_OK
-        mc1.handlings[0].request.headers.getCountByName("X-Auth-Token") == 1
-        mc1.handlings[0].request.headers.getFirstValue("X-Auth-Token").equals(fakeIdentityService.client_token)
-        mc1.orphanedHandlings.size() == 1
+        where:
+        expired | newTokens | behavior
+        false   | 0         | 'reuses a cached token'
+        true    | 1         | 'requests a fresh token after expiry'
     }
 }
