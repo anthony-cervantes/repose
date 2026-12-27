@@ -20,37 +20,27 @@
 package features.core.proxy
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.Response
 import spock.lang.Unroll
 
 @Tag("scaffold.category.Core")
-class PassThruTest extends ReposeValveTest {
+class PassThruTest extends ProxySpec {
 
-    def setupSpec() {
-        def params = properties.getDefaultTemplateParams()
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.getTargetPort())
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/core/proxy", params)
-        repose.start()
-    }
+    def "Jetty rejects the ambiguous path #path before forwarding it"() {
+        when:
+        def chain = deproxy.makeRequest(url: reposeEndpoint, path: path)
 
-    @Unroll("Should pass path #requestpath")
-    def "should pass all '/' characters to origin service"() {
-
-        when: "client passes a request through repose with extra '/' characters"
-        def messageChain = deproxy.makeRequest(url: reposeEndpoint, path: requestpath)
-        def requestAtOriginService = messageChain.handlings[0].request
-
-        then: "repose should preserve all '/' characters"
-        requestAtOriginService.path.equals(requestpath)
+        then:
+        chain.receivedResponse.code == '400'
+        chain.handlings.isEmpty()
 
         where:
-        requestpath               | _
-        "/something/////"         | _
-        "/something//resource///" | _
+        path << ['/something/////', '/something//resource///']
+    }
+
+    def "the origin receives a trailing slash unchanged"() {
+        expect:
+        deproxy.makeRequest(url: reposeEndpoint, path: '/something/').handlings.first().request.path == '/something/'
     }
 
     @Unroll("Header: #weirdHeader should be passed")

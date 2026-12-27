@@ -21,21 +21,11 @@
 package features.core.proxy
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import spock.lang.Unroll
 
 @Tag("scaffold.category.Core")
-class InvalidRequestMethodTest extends ReposeValveTest {
-    def setupSpec() {
-        def params = properties.getDefaultTemplateParams()
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.getTargetPort())
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/core/proxy", params)
-        repose.start()
-    }
+class InvalidRequestMethodTest extends ProxySpec {
 
     @Unroll
     def "Should return 405 when method name (#method) is invalid for request"() {

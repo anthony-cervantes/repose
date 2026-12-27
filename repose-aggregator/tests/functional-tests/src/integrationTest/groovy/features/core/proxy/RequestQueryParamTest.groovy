@@ -20,25 +20,11 @@
 package features.core.proxy
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import spock.lang.Unroll
 
 @Tag("scaffold.category.Core")
-class RequestQueryParamTest extends ReposeValveTest {
-
-    def setupSpec() {
-
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/core/proxy", params)
-        repose.start()
-
-    }
+class RequestQueryParamTest extends ProxySpec {
 
     @Unroll("When client requests: #method #uriSuffixGiven, repose should normalize to: #uriSuffixExpected")
     def "when given a query param list, Repose should forward a valid query param list"() {
