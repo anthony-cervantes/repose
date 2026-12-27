@@ -36,6 +36,9 @@ import java.io.InputStream;
 /** Validate the DOM separately because JAXB cannot process all XSD 1.1 constraints. */
 public class UnmarshallerValidator {
 
+    // XPath2 1.2.0 shares an unsynchronized result pool even across separate XSD 1.1 schemas.
+    private static final Object VALIDATION_LOCK = new Object();
+
     private final Unmarshaller unmarshaller;
     private final DocumentBuilder builder;
     private Schema schema;
@@ -54,7 +57,9 @@ public class UnmarshallerValidator {
     public DOMSource validate(Document document) throws IOException, SAXException {
         DOMSource source = new DOMSource(document);
         if (schema != null) {
-            schema.newValidator().validate(source);
+            synchronized (VALIDATION_LOCK) {
+                schema.newValidator().validate(source);
+            }
         }
         return source;
     }

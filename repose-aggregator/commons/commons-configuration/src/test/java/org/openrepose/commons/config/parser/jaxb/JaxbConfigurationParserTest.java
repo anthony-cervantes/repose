@@ -31,6 +31,7 @@ import org.xml.sax.SAXException;
 import java.io.FileNotFoundException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.stream.IntStream;
 
@@ -95,17 +96,32 @@ public class JaxbConfigurationParserTest {
                     </xs:element>
                 </xs:schema>
                 """);
-        var parser = new JaxbConfigurationParser<>(Element.class, JAXBContext.newInstance(Element.class), schema.toUri().toURL());
-        var failure = assertThrows(ClassCastException.class, () -> parser.read(greeting("invalid")));
-        assertTrue(failure.getCause() instanceof SAXException);
+        var context = JAXBContext.newInstance(Element.class);
+        var url = schema.toUri().toURL();
+        var parsers = List.of(new JaxbConfigurationParser<>(Element.class, context, url),
+                new JaxbConfigurationParser<>(Element.class, context, url));
+        for (var parser : parsers) {
+            assertInvalidGreeting(parser);
+        }
         Files.delete(schema);
         try (var workers = Executors.newFixedThreadPool(4)) {
             var reads = IntStream.range(0, 20)
-                    .mapToObj(i -> workers.submit(() -> parser.read(greeting("reader-" + i)).hello))
+                    .mapToObj(i -> workers.submit(() -> {
+                        var parser = parsers.get(i % parsers.size());
+                        if (i % 5 == 0) {
+                            assertInvalidGreeting(parser);
+                        }
+                        return parser.read(greeting("reader-" + i)).hello;
+                    }))
                     .toList();
             for (int i = 0; i < reads.size(); i++) {
                 assertEquals("reader-" + i, reads.get(i).get());
             }
         }
+    }
+
+    private static void assertInvalidGreeting(JaxbConfigurationParser<Element> parser) {
+        var failure = assertThrows(ClassCastException.class, () -> parser.read(greeting("invalid")));
+        assertTrue(failure.getCause() instanceof SAXException);
     }
 }

@@ -54,7 +54,6 @@ public class JaxbConfigurationParser<T> extends AbstractConfigurationObjectParse
         this(configurationClass, JAXBContext.newInstance(configurationClass.getPackage().getName(), loader), xsdStreamSource);
     }
 
-    // Only the context and compiled schema are thread-safe. Each read gets its own parser.
     private synchronized Schema schema() throws SAXException {
         if (schema == null && schemaUrl != null) {
             SchemaFactory factory = SchemaFactory.newInstance("http://www.w3.org/XML/XMLSchema/v1.1");
