@@ -6,7 +6,7 @@
         <logging-configuration href="file://${repose.config.directory}/log4j2-test.xml"/>
 
         <ssl-configuration>
-            <keystore-filename>server.jks</keystore-filename>
+            <keystore-filename>cors.p12</keystore-filename>
             <keystore-password>password</keystore-password>
             <key-password>password</key-password>
 
