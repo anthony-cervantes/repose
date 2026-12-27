@@ -7,7 +7,6 @@ buildscript {
     }
 
     dependencies {
-        classpath 'com.netflix.nebula:nebula-dependency-recommender:14.4.1'
         classpath 'org.scoverage:gradle-scoverage:9.1'
         classpath 'com.gradleup.shadow:shadow-gradle-plugin:9.6.1'
         classpath 'com.github.alisiikh:gradle-scalastyle-plugin:3.5.0'
@@ -17,7 +16,7 @@ buildscript {
     }
 }
 
-// Keep Nebula's module recommendations in sync with the Gradle catalog.
+// Use the version catalog for modules declared without a version.
 def dependencyCatalog = extensions.getByType(VersionCatalogsExtension).named('libs')
 def catalogRecommendations = dependencyCatalog.libraryAliases.collectEntries { alias ->
     def dependency = dependencyCatalog.findLibrary(alias).get().get()
@@ -38,10 +37,15 @@ allprojects {
     version = project.hasProperty('containerRelease') ? baseVersion : "$baseVersion~SNAPSHOT"
 
     apply plugin: 'idea'
-    apply plugin: 'com.netflix.nebula.dependency-recommender'
     apply from: rootProject.file('gradle/jakarta-servlet.gradle')
 
     configurations.configureEach {
+        resolutionStrategy.eachDependency { details ->
+            if (!details.requested.version) {
+                def version = catalogRecommendations[details.requested.module.toString()]
+                if (version) details.useVersion(version)
+            }
+        }
         // Do not let a transitive XSD 1.0-only Xerces implementation shadow
         // the selected XSD 1.1 provider. Java 27 supplies the XML API classes.
         if (name.endsWith('Classpath') || name in ['earlib', 'deploy', 'optimizerXslt']) {
@@ -360,8 +364,4 @@ subprojects {
         }
     }
     buildAll.dependsOn build
-}
-
-dependencyRecommendations {
-    map recommendations: catalogRecommendations
 }
