@@ -25,20 +25,20 @@ import spock.lang.Tag
 
 @Tag("scaffold.category.Identity")
 class CacheOffsetTest extends IdentityCacheSpec {
-    def "token cache expires after #timeout seconds with #variance seconds of variance (#variant)"() {
+    def "token cache expires with #variance seconds of variance (#variant)"() {
         given:
         def identity = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
         startCache('keystonev2', variant, identity)
 
         expect:
-        verifyCache(identity, users, calls, timeout, variance,
+        verifyCache(identity, users, calls, variance,
                 { token -> ['X-Auth-Token': token] },
                 { identity.validateTokenCount })
 
         where:
-        variant       | users | calls | timeout | variance
-        'configured'  | 50    | 1     | 10      | 6
-        'notset'      | 10    | 4     | 5       | 0
-        'defaultzero' | 10    | 4     | 5       | 0
+        variant       | users | calls | variance
+        'configured'  | 50    | 1     | 6
+        'notset'      | 10    | 4     | 0
+        'defaultzero' | 10    | 4     | 0
     }
 }

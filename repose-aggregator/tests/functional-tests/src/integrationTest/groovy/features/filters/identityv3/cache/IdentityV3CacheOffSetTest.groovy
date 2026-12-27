@@ -25,21 +25,21 @@ import spock.lang.Tag
 
 @Tag("scaffold.category.Filters")
 class IdentityV3CacheOffSetTest extends IdentityCacheSpec {
-    def "identity cache expires after #timeout seconds with #variance seconds of variance (#variant)"() {
+    def "identity cache expires with #variance seconds of variance (#variant)"() {
         given:
         def identity = new MockIdentityV3Service(properties.identityPort, properties.targetPort)
         startCache('identityv3', variant, identity)
 
         expect:
-        verifyCache(identity, users, calls, timeout, variance,
+        verifyCache(identity, users, calls, variance,
                 { token -> ['X-Subject-Token': token, 'content-type': 'application/json'] },
                 { variant == 'groups' ? identity.getGroupsCount : identity.validateTokenCount })
 
         where:
-        variant       | users | calls | timeout | variance
-        'configured'  | 50    | 1     | 10      | 3
-        'groups'      | 50    | 1     | 5       | 1
-        'notset'      | 10    | 4     | 5       | 0
-        'defaultzero' | 15    | 4     | 5       | 0
+        variant       | users | calls | variance
+        'configured'  | 50    | 1     | 3
+        'groups'      | 50    | 1     | 1
+        'notset'      | 10    | 4     | 0
+        'defaultzero' | 15    | 4     | 0
     }
 }

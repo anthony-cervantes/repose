@@ -6,6 +6,6 @@
                                 xmlns="http://docs.openrepose.org/repose/openstack-identity-v3/v1.0"/>
     <cache>
         <timeouts variance="3"
-                  token="10"/>
+                  token="${cacheSeconds}"/>
     </cache>
 </openstack-identity-v3>

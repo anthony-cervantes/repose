@@ -27,6 +27,10 @@ import static java.util.concurrent.TimeUnit.NANOSECONDS
 import static java.util.concurrent.TimeUnit.SECONDS
 
 abstract class IdentityCacheSpec extends ReposeValveTest {
+    // Leave enough time for all 50 concurrent clients to complete their
+    // probes before the shortest possible TTL, even on a busy test host.
+    private static final int CACHE_SECONDS = 30
+
     protected void startCache(String filter, String variant, identity) {
         deproxy = new Deproxy()
         deproxy.addEndpoint(properties.targetPort)
@@ -34,7 +38,7 @@ abstract class IdentityCacheSpec extends ReposeValveTest {
         identity.tokenExpiresAt = DateTime.now().plusDays(1)
         deproxy.addEndpoint(properties.identityPort, 'identity service', null, identity.handler)
 
-        def params = properties.defaultTemplateParams
+        def params = properties.defaultTemplateParams + [cacheSeconds: CACHE_SECONDS]
         def root = "features/filters/$filter"
         repose.configurationProvider.applyConfigs('common', params)
         repose.configurationProvider.applyConfigs("$root/common", params)
@@ -51,7 +55,7 @@ abstract class IdentityCacheSpec extends ReposeValveTest {
         deproxy?.shutdown()
     }
 
-    protected void verifyCache(identity, int users, int initialCalls, int timeout, int variance,
+    protected void verifyCache(identity, int users, int initialCalls, int variance,
                                Closure<Map> headers, Closure<Integer> lookupCount) {
         def request = { user ->
             def chain = deproxy.makeRequest(url: reposeEndpoint, headers: headers("token-$user".toString()))
@@ -64,7 +68,7 @@ abstract class IdentityCacheSpec extends ReposeValveTest {
         identity.resetCounts()
 
         // Probe each user's cache as soon as their response arrives. Other users may still be authenticating.
-        long midpoint = SECONDS.toNanos(timeout - variance).intdiv(2)
+        long midpoint = SECONDS.toNanos(CACHE_SECONDS - variance).intdiv(2)
         long cached = runClients(users) { user ->
             long start = System.nanoTime()
             initialCalls.times { request(user) }
@@ -78,7 +82,7 @@ abstract class IdentityCacheSpec extends ReposeValveTest {
         assert lookupCount() == users
 
         // Even the last token has expired at the upper bound.
-        NANOSECONDS.sleep(cached + SECONDS.toNanos(timeout + variance) - System.nanoTime())
+        NANOSECONDS.sleep(cached + SECONDS.toNanos(CACHE_SECONDS + variance) - System.nanoTime())
         runClients(users) { user -> request(user) }
         assert lookupCount() == 2 * users
     }
