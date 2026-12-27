@@ -101,6 +101,41 @@ with HttpDelegationManager {
   private def cachedBy(key: String): HttpContext =
     argThat(hasAttribute(CachingHttpClientContext.CACHE_KEY, HC.equalTo(key)))
 
+  // Block the first response until both requests have observed the same datastore miss.
+  private def missTogether(key: String): CountDownLatch = {
+    val misses = new CountDownLatch(2)
+    when(mockDatastore.get(key)).thenAnswer(new Answer[java.io.Serializable] {
+      override def answer(invocation: InvocationOnMock): java.io.Serializable = {
+        misses.countDown()
+        null
+      }
+    })
+    misses
+  }
+
+  private def afterMisses(misses: CountDownLatch, body: String): Answer[CloseableHttpResponse] =
+    new Answer[CloseableHttpResponse] {
+      override def answer(invocation: InvocationOnMock): CloseableHttpResponse = {
+        assert(misses.await(10, TimeUnit.SECONDS))
+        makeResponse(SC_OK, EntityBuilder.create().setText(body).build())
+      }
+    }
+
+  private def assertForwardedTogether(filter: KeystoneV2Filter, first: String, second: String): Unit = {
+    Using.resource(Executors.newFixedThreadPool(2)) { pool =>
+      val clients = Seq(first, second).map { token =>
+        pool.submit[Boolean](() => {
+          val request = new MockHttpServletRequest()
+          request.addHeader(CommonHttpHeader.AUTH_TOKEN, token)
+          val chain = new MockFilterChain
+          filter.doFilter(request, new MockHttpServletResponse, chain)
+          chain.getRequest != null
+        })
+      }
+      clients.foreach(_.get(15, TimeUnit.SECONDS) shouldBe true)
+    }
+  }
+
   override def beforeEach(): Unit = {
     reset(mockDatastore)
     reset(mockConfigurationService)
@@ -246,36 +281,13 @@ with HttpDelegationManager {
     }
 
     it("shares one sign-in when different tokens miss the admin cache together") {
-      // Hold the first POST until both clients have observed the same miss.
-      val misses = new CountDownLatch(2)
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenAnswer(new Answer[java.io.Serializable] {
-        override def answer(invocation: InvocationOnMock): java.io.Serializable = {
-          misses.countDown()
-          null
-        }
-      })
+      val misses = missTogether(ADMIN_TOKEN_KEY)
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
-        .thenAnswer(new Answer[CloseableHttpResponse] {
-          override def answer(invocation: InvocationOnMock): CloseableHttpResponse = {
-            assert(misses.await(10, TimeUnit.SECONDS))
-            makeResponse(SC_OK, EntityBuilder.create().setText(adminAuthenticationTokenResponse()).build())
-          }
-        })
+        .thenAnswer(afterMisses(misses, adminAuthenticationTokenResponse()))
       when(mockHttpClient.execute(authenticatedGet(), any[HttpContext]))
         .thenReturn(makeResponse(SC_OK, EntityBuilder.create().setText(validateTokenResponse()).build()))
 
-      Using.resource(Executors.newFixedThreadPool(2)) { pool =>
-        val clients = Seq("client-one", "client-two").map { token =>
-          pool.submit[Boolean](() => {
-            val request = new MockHttpServletRequest()
-            request.addHeader(CommonHttpHeader.AUTH_TOKEN, token)
-            val chain = new MockFilterChain
-            filter.doFilter(request, new MockHttpServletResponse, chain)
-            chain.getRequest != null
-          })
-        }
-        clients.foreach(_.get(15, TimeUnit.SECONDS) shouldBe true)
-      }
+      assertForwardedTogether(filter, "client-one", "client-two")
 
       verify(mockHttpClient).execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext])
       verify(mockDatastore).put(ADMIN_TOKEN_KEY, "glibglob")
@@ -730,11 +742,24 @@ with HttpDelegationManager {
     filter.configurationUpdated(configuration)
     filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
 
+    it("shares one endpoint lookup when two requests miss the same token's cache") {
+      val key = s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"
+      val misses = missTogether(key)
+      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(), Nil: _*)
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(key)))
+        .thenAnswer(afterMisses(misses, endpointsResponse()))
+
+      assertForwardedTogether(filter, VALID_TOKEN, VALID_TOKEN)
+
+      verify(mockHttpClient).execute(authenticatedGet(), cachedBy(key))
+      verify(mockDatastore).put(mockitoEq(key), any(classOf[EndpointsData]), mockitoEq(600), mockitoEq(TimeUnit.SECONDS))
+    }
+
     it("allows a user through if they have the endpoint configured in their endpoints list") {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
       when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
@@ -778,7 +803,6 @@ with HttpDelegationManager {
       testFilter.configurationUpdated(configurationDos)
       testFilter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
       when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
@@ -809,7 +833,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(), Nil: _*)
@@ -833,7 +856,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
@@ -855,7 +877,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
@@ -883,7 +904,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
@@ -906,7 +926,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
@@ -928,7 +947,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
@@ -954,7 +972,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
@@ -986,7 +1003,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
@@ -1010,8 +1026,7 @@ with HttpDelegationManager {
           val request = new MockHttpServletRequest()
         request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-        //Pretend like the admin token is cached all the time
-        when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+          when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
         when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
           SC_OK,
@@ -1036,8 +1051,7 @@ with HttpDelegationManager {
           val request = new MockHttpServletRequest()
         request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-        //Pretend like the admin token is cached all the time
-        when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+          when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
         when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
           SC_OK,
@@ -1061,8 +1075,7 @@ with HttpDelegationManager {
           val request = new MockHttpServletRequest()
         request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-        //Pretend like the admin token is cached all the time
-        when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+          when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
         when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
           SC_OK,
@@ -1164,7 +1177,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
@@ -1191,7 +1203,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
@@ -1211,7 +1222,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
@@ -1231,7 +1241,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
@@ -1251,7 +1260,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
@@ -1276,7 +1284,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
@@ -1301,7 +1308,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
@@ -1321,7 +1327,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
@@ -1467,7 +1472,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(), Nil: _*)
 
@@ -2243,7 +2247,6 @@ with HttpDelegationManager {
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
       request.setAttribute(CommonRequestAttributes.HTTP_LOGGING_CONTEXT, loggingContext)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
@@ -2274,7 +2277,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
@@ -2329,7 +2331,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
@@ -2358,7 +2359,6 @@ with HttpDelegationManager {
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
       request.setAttribute(CommonRequestAttributes.HTTP_LOGGING_CONTEXT, loggingContext)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
@@ -2390,7 +2390,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
@@ -2417,7 +2416,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
@@ -2444,7 +2442,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
@@ -2473,7 +2470,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
@@ -2500,7 +2496,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
@@ -2530,7 +2525,6 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
