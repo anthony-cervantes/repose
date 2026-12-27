@@ -90,6 +90,11 @@ allprojects {
 }
 
 subprojects {
+    // Parent projects only group modules. Keep their lifecycle tasks without producing empty JARs.
+    if (!childProjects.isEmpty()) {
+        apply plugin: 'base'
+        return
+    }
 
     apply plugin: 'java-library'
     apply plugin: 'groovy'
