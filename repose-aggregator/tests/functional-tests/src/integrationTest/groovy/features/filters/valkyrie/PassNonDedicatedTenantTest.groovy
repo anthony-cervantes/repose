@@ -147,7 +147,7 @@ class PassNonDedicatedTenantTest extends ReposeValveTest {
         mc.orphanedHandlings.size() == 1
         mc.handlings.size() == 1
         mc.receivedResponse.code.toInteger() == 200
-        result.values.size == 1
+        result.values.size() == 1
         result.metadata.count == 1
     }
 }

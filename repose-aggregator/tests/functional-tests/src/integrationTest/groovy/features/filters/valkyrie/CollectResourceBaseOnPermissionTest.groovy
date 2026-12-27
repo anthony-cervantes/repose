@@ -142,7 +142,7 @@ class CollectResourceBaseOnPermissionTest extends ReposeValveTest {
         then: "check response"
         mc.handlings.size() == 1
         mc.receivedResponse.code == responseCode
-        result.values.size == size
+        result.values.size() == size
         result.metadata.count == size
 
         //**This for tracing header on failed response REP-2147
@@ -196,7 +196,7 @@ class CollectResourceBaseOnPermissionTest extends ReposeValveTest {
         then: "check response"
         mc.handlings.size() == 1
         mc.receivedResponse.code == "200"
-        result.values.size == size
+        result.values.size() == size
         result.metadata.count == size
 
         where:
@@ -332,7 +332,7 @@ class CollectResourceBaseOnPermissionTest extends ReposeValveTest {
 
         then:
         mc.receivedResponse.code.toInteger() == 200
-        result.values.size == 0
+        result.values.size() == 0
         result.metadata.count == 0
 
         where:
@@ -375,7 +375,7 @@ class CollectResourceBaseOnPermissionTest extends ReposeValveTest {
         then: "check response"
         mc.handlings.size() == 1
         mc.receivedResponse.code == "200"
-        result.values.size == 1
+        result.values.size() == 1
         result.metadata.count == 1
 
         where:

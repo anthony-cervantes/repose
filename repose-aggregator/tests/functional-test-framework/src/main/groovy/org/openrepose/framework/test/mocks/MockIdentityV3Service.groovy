@@ -28,10 +28,6 @@ import org.joda.time.format.DateTimeFormatter
 import org.rackspace.deproxy.Request
 import org.rackspace.deproxy.Response
 
-import javax.xml.transform.stream.StreamSource
-import javax.xml.validation.Schema
-import javax.xml.validation.SchemaFactory
-import javax.xml.validation.Validator
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -47,15 +43,6 @@ class MockIdentityV3Service {
 
         this.port = identityPort
         this.servicePort = originServicePort
-
-        SchemaFactory factory = SchemaFactory.newInstance("http://www.w3.org/XML/XMLSchema/v1.1")
-
-        factory.setFeature("http://apache.org/xml/features/validation/cta-full-xpath-checking", true)
-        Schema schema = factory.newSchema(
-                new StreamSource(MockIdentityV3Service.class.getResourceAsStream("/schema/openstack/credentials.xsd")))
-
-
-        this.validator = schema.newValidator()
     }
 
     int port
@@ -130,7 +117,6 @@ class MockIdentityV3Service {
     Closure<Response> getProjectsHandler
     Closure<Response> generateTokenHandler
     Closure<Response> getCatalogHandler
-    //Closure<Response> getEndpointsHandler
     Closure<Response> getUserRolesOnDomainHandler
 
     def client_token = 'this-is-the-token'
@@ -154,7 +140,6 @@ class MockIdentityV3Service {
     def impersonate_name = ""
     def default_region = "ORD"
     def sleeptime = 0;
-    Validator validator
 
     void resetParameters() {
         client_token = 'this-is-the-token'
@@ -411,8 +396,7 @@ class MockIdentityV3Service {
                     new String(request.getBody() as byte[])
 
             def json = new JsonSlurper().parseText(requestBody)
-            if (json.auth.identity.methods.size != 1 ||
-                    json.auth.identity.methods[0] != "password" ||
+            if (json.auth.identity.methods != ["password"] ||
                     (json.auth.identity.password.user.name == null && json.auth.identity.password.user.id == null) ||
                     json.auth.identity.password.user.password == null) {
                 println("Admin token JSON validation error")

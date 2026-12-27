@@ -144,7 +144,7 @@ class CollectResourceAdminBypassTest extends ReposeValveTest {
         then: "check response"
         mc.handlings.size() == 1
         mc.receivedResponse.code == responseCode
-        result.values.size == size
+        result.values.size() == size
         result.metadata.count == size
 
         //**This for tracing header on failed response REP-2147
@@ -195,7 +195,7 @@ class CollectResourceAdminBypassTest extends ReposeValveTest {
         then: "check response"
         mc.handlings.size() == 1
         mc.receivedResponse.code == "200"
-        result.values.size == 2
+        result.values.size() == 2
         result.metadata.count == 2
 
         //**This for tracing header on failed response REP-2147

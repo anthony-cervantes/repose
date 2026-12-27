@@ -144,7 +144,7 @@ class CullingWMethodRestrictionTest extends ReposeValveTest {
         mc.handlings.size() == 1
         def slurper = new JsonSlurper()
         def result = slurper.parseText(mc.receivedResponse.body as String)
-        result.values.size == size
+        result.values.size() == size
         result.metadata.count == size
 
         //**This for tracing header on failed response REP-2147
@@ -197,7 +197,7 @@ class CullingWMethodRestrictionTest extends ReposeValveTest {
         mc.handlings.size() == 1
         def slurper = new JsonSlurper()
         def result = slurper.parseText(mc.receivedResponse.body as String)
-        result.values.size == size
+        result.values.size() == size
         result.metadata.count == size
 
         //**This for tracing header on failed response REP-2147

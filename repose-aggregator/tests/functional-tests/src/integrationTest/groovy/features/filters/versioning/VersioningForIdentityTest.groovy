@@ -88,7 +88,7 @@ class VersioningForIdentityTest extends ReposeValveTest {
 
         def json = new JsonSlurper().parseText(mc.receivedResponse.body as String)
         json.versions.values
-        json.versions.values.size == 5
+        json.versions.values.size() == 5
         json.versions.values[0].id
         json.versions.values[0].id.contains("/v")
         json.versions.values[0].links
