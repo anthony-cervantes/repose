@@ -180,7 +180,7 @@ class AtomFeedServiceConnectionPoolTest extends ReposeValveTest {
         startReposeWithConfigParams("atom-feed-id": "auth-feed-auth-timeout")
 
         when: "the authentication times out"
-        reposeLogSearch.awaitByString("Futures timed out after \\[1500 milliseconds\\]", 1, 5, TimeUnit.SECONDS)
+        reposeLogSearch.awaitByString("timed out after \\[1500 milliseconds\\]", 1, 5, TimeUnit.SECONDS)
 
         and: "the identity handler is updated to not take so long"
         identityEndpoint.defaultHandler = fakeIdentityV2Service.handler
