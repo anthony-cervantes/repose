@@ -10,7 +10,6 @@ dependencies {
     api "org.apache.abdera:abdera-core"
     api "org.apache.abdera:abdera-parser"
     api "org.springframework:spring-beans"
-    api "org.springframework:spring-context"
     api "org.playframework:play-json_$scalaMajDotMin"
     api "org.apache.httpcomponents:httpclient"
     api "org.apache.httpcomponents:httpcore"
@@ -27,6 +26,11 @@ dependencies {
     testImplementation "org.apache.logging.log4j:log4j-core"
     testImplementation "org.apache.logging.log4j:log4j-core-test"
     testImplementation "org.apache.pekko:pekko-testkit_$scalaMajDotMin"
+}
+
+// Re-reading an unchanged feed must preserve its reader and high-water mark.
+xjc {
+    extraArgs = ["-XsimpleEquals", "-XsimpleHashCode"]
 }
 
 ext.jacocoMinimum = 0.31

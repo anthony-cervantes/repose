@@ -72,7 +72,6 @@ class NotifierManager extends Actor with StrictLogging {
         notifiers = notifiers - id
 
         if (notifiers.isEmpty) {
-          // todo: if last notifier and no feed reader, destroy this manager (the service should be aware)
           feedReader.foreach(_ ! CancelScheduledReading)
         }
 
@@ -89,6 +88,7 @@ class NotifierManager extends Actor with StrictLogging {
       feedReader.foreach(_ ! CancelScheduledReading)
       isServiceEnabled = false
     case event@(FeedReaderCreated | FeedReaderActivated | FeedReaderDeactivated | FeedReaderDestroyed) =>
+      if (event == FeedReaderDestroyed && feedReader.contains(sender())) feedReader = None
       notifiers.valuesIterator.foreach(_.forward(event))
   }
 }

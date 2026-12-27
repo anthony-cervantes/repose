@@ -27,7 +27,6 @@ import org.apache.pekko.actor._
 import com.typesafe.scalalogging.StrictLogging
 import io.opentracing.Tracer
 import io.opentracing.tag.Tags
-import org.apache.abdera.Abdera
 import org.apache.abdera.i18n.iri.IRI
 import org.apache.abdera.parser.ParseException
 import org.openrepose.commons.utils.logging.TracingKey
@@ -38,7 +37,7 @@ import org.openrepose.nodeservice.atomfeed.AuthenticatedRequestFactory
 import org.openrepose.nodeservice.atomfeed.impl.AtomEntryStreamBuilder
 import org.openrepose.nodeservice.atomfeed.impl.AtomEntryStreamBuilder.{AuthenticationException, ClientErrorException}
 import org.openrepose.nodeservice.atomfeed.impl.actors.Notifier.{FeedReaderActivated, FeedReaderCreated, FeedReaderDeactivated, FeedReaderDestroyed}
-import org.openrepose.nodeservice.atomfeed.impl.actors.NotifierManager._
+import org.openrepose.nodeservice.atomfeed.impl.actors.NotifierManager.Notify
 import org.openrepose.nodeservice.atomfeed.impl.auth.AuthenticationRequestContextImpl
 import org.slf4j.MDC
 
@@ -94,7 +93,6 @@ class FeedReader(feedURIString: String,
 
   import FeedReader._
 
-  val parser = Abdera.getInstance().getParser
   val feedURI = new URI(feedURIString)
 
   var firstReadDone = false
@@ -102,18 +100,16 @@ class FeedReader(feedURIString: String,
   var schedule: Option[Cancellable] = None
 
   override def preStart(): Unit = {
-    // bind this feed reader to its corresponding notifier manager
-    notifierManager ! BindFeedReader(self)
     notifierManager ! FeedReaderCreated
   }
 
   override def postStop(): Unit = {
+    schedule.foreach(_.cancel())
     notifierManager ! FeedReaderDestroyed
   }
 
   override def receive: Receive = {
     case ReadFeed =>
-      val httpClient = httpClientService.getClient(connectionPoolId)
       val requestId = java.util.UUID.randomUUID().toString
       MDC.put(TracingKey.TRACING_KEY, requestId)
 
@@ -121,15 +117,12 @@ class FeedReader(feedURIString: String,
       scope.span().setTag(ReposeTags.ReposeVersion, reposeVersion)
 
       try {
-        // todo: add authenticatedRequestFactory and authenticationTimeout to the AuthenticationRequestContextImpl?
-        def getStream = AtomEntryStreamBuilder.build(
+        val startingStream = AtomEntryStreamBuilder.build(
           feedURI,
-          httpClient,
+          httpClientService.getClient(connectionPoolId),
           AuthenticationRequestContextImpl(reposeVersion, requestId),
           authenticatedRequestFactory,
           authenticationTimeout)
-
-        val startingStream = getStream
 
         if (firstReadDone) {
           val truncatedStream = highWaterMark match {
@@ -147,7 +140,6 @@ class FeedReader(feedURIString: String,
           orderedStream foreach { entry =>
             val entryString = new StringWriter()
             entry.writeTo(entryString)
-            // todo: wrap atom entry in type-safe object
             notifierManager ! Notify(entryString.toString)
           }
         }

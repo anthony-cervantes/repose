@@ -44,7 +44,7 @@ import org.openrepose.docs.repose.atom_feed_service.v1.EntryOrderType
 import org.openrepose.nodeservice.atomfeed.impl.MockService
 import org.openrepose.nodeservice.atomfeed.impl.actors.FeedReader.{CancelScheduledReading, ReadFeed, ScheduleReading}
 import org.openrepose.nodeservice.atomfeed.impl.actors.Notifier._
-import org.openrepose.nodeservice.atomfeed.impl.actors.NotifierManager.{BindFeedReader, Notify}
+import org.openrepose.nodeservice.atomfeed.impl.actors.NotifierManager.Notify
 import org.openrepose.nodeservice.atomfeed.{AuthenticatedRequestFactory, AuthenticationRequestContext, FeedReadRequest}
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
@@ -120,59 +120,15 @@ class FeedReaderTest
 
     mockAtomFeedService.start()
 
-    actorRef = TestActorRef(
-      new FeedReader(mockAtomFeedService.getUrl + "/feed",
-        mockHttpClientService,
-        mockTracer,
-        "",
-        Some(mockAuthRequestFactory),
-        1 second,
-        notifierProbe.ref,
-        5,
-        entryOrder,
-        "1.0")
-    )
-    notifierProbe.expectMsgClass(classOf[BindFeedReader])
+    actorRef = TestActorRef(new FeedReader(mockAtomFeedService.getUrl + "/feed", mockHttpClientService,
+      mockTracer, "", Some(mockAuthRequestFactory), 1.second, notifierProbe.ref, 5, entryOrder, "1.0"))
     notifierProbe.expectMsg(FeedReaderCreated)
   }
 
-  test("should bind to the notifier manager and send a lifecycle update when started") {
-    actorRef = TestActorRef(
-      new FeedReader("http://test.url/feed",
-        mockHttpClientService,
-        mockTracer,
-        "",
-        Some(mockAuthRequestFactory),
-        1 second,
-        notifierProbe.ref,
-        5,
-        EntryOrderType.READ,
-        "1.0")
-    )
-
-    notifierProbe.expectMsgClass(classOf[BindFeedReader])
-    notifierProbe.expectMsg(FeedReaderCreated)
-  }
-
-  test("should send a lifecycle update when stopped") {
-    actorRef = TestActorRef(
-      new FeedReader("http://test.url/feed",
-        mockHttpClientService,
-        mockTracer,
-        "",
-        Some(mockAuthRequestFactory),
-        1 second,
-        notifierProbe.ref,
-        5,
-        EntryOrderType.READ,
-        "1.0")
-    )
+  test("should send lifecycle updates when the reader starts and stops") {
+    finishSetup()
     actorRef.stop()
-
-    notifierProbe.fishForMessage() {
-      case FeedReaderDestroyed => true
-      case _ => false
-    }
+    notifierProbe.expectMsg(FeedReaderDestroyed)
   }
 
   test("schedule reading should schedule this feed to be read and send a lifecycle message to the notifier manager") {
@@ -185,6 +141,18 @@ class FeedReaderTest
       case FeedReaderActivated => true
       case _ => false
     }
+  }
+
+  test("stopping an active reader cancels its periodic task") {
+    finishSetup()
+    actorRef ! ScheduleReading
+    val task = actorRef.underlyingActor.schedule.get
+    actorRef.stop()
+    notifierProbe.fishForMessage() {
+      case FeedReaderDestroyed => true
+      case _ => false
+    }
+    assert(task.isCancelled)
   }
 
   test("cancelling scheduled reading should prevent this feed from being read and send a lifecycle message to the notifier manager") {

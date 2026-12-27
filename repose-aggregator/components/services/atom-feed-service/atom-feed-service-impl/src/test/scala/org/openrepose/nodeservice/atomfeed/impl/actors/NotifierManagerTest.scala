@@ -74,6 +74,16 @@ class NotifierManagerTest extends TestKit(ActorSystem("TestNotifierManager"))
     reader.expectMsg(ScheduleReading)
   }
 
+  test("a late shutdown from the previous reader cannot detach its replacement") {
+    val next = TestProbe()
+    manager ! BindFeedReader(reader.ref)
+    manager ! BindFeedReader(next.ref)
+    manager.tell(Notifier.FeedReaderDestroyed, reader.ref)
+    manager ! ServiceEnabled
+    add()
+    next.expectMsg(ScheduleReading)
+  }
+
   test("adding a notifier creates a child actor and logs") {
     add()
     manager.getSingleChild("test-idNotifier") shouldBe an[ActorRef]

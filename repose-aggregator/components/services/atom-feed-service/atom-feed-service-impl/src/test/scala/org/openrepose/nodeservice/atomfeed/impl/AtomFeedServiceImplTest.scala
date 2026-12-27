@@ -28,20 +28,21 @@ import org.apache.logging.log4j.core.test.appender.ListAppender
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.testkit.TestKit
 import org.junit.runner.RunWith
+import org.mockito.ArgumentCaptor
 import org.mockito.ArgumentMatchers.{eq => isEq, _}
 import org.mockito.Mockito.{reset, verify}
 import org.openrepose.commons.config.manager.UpdateListener
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.services.httpclient.HttpClientService
 import org.openrepose.core.systemmodel.config.SystemModel
-import org.openrepose.docs.repose.atom_feed_service.v1.AtomFeedServiceConfigType
-import org.openrepose.nodeservice.atomfeed.LifecycleEvents.{LISTENER_REGISTERED, LISTENER_UNREGISTERED}
+import org.openrepose.docs.repose.atom_feed_service.v1.{AtomFeedConfigType, AtomFeedServiceConfigType}
+import org.openrepose.nodeservice.atomfeed.LifecycleEvents.{FEED_CREATED, FEED_DESTROYED, LISTENER_REGISTERED, LISTENER_UNREGISTERED}
 import org.scalatest.funspec.AnyFunSpecLike
 import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
-import org.springframework.context.ApplicationContext
 
+import scala.concurrent.duration._
 import scala.jdk.CollectionConverters._
 
 @RunWith(classOf[JUnitRunner])
@@ -53,7 +54,7 @@ class AtomFeedServiceImplTest extends TestKit(ActorSystem("TestAtomFeedService")
   private def withService(check: AtomFeedServiceImpl => Unit): Unit = {
     reset(config)
     appender.clear()
-    val service = new AtomFeedServiceImpl("1.0", "nodeId", mock[HttpClientService], config, mock[ApplicationContext], mock[Tracer])
+    val service = new AtomFeedServiceImpl("1.0", "nodeId", mock[HttpClientService], config, mock[Tracer])
     try check(service)
     finally service.destroy()
   }
@@ -90,6 +91,42 @@ class AtomFeedServiceImplTest extends TestKit(ActorSystem("TestAtomFeedService")
         firstId should not equal secondId
         first.events.expectMsg(LISTENER_REGISTERED)
         second.events.expectMsg(LISTENER_REGISTERED)
+      }
+    }
+  }
+
+  describe("configuration updates") {
+    it("keeps unchanged readers and reconnects listeners when their feed returns") {
+      withService { service =>
+        service.init()
+        val updates = ArgumentCaptor.forClass(classOf[UpdateListener[AtomFeedServiceConfigType]])
+        verify(config).subscribeTo(isEq("atom-feed-service.cfg.xml"), any[URL](),
+          updates.capture(), isEq(classOf[AtomFeedServiceConfigType]))
+        val listener = new Listener
+        val id = service.registerListener("updates", listener)
+        listener.events.expectMsg(LISTENER_REGISTERED)
+
+        def configFor(feedId: String) = {
+          val feed = new AtomFeedConfigType()
+          feed.setId(feedId)
+          feed.setUri("http://localhost/feed")
+          val result = new AtomFeedServiceConfigType()
+          result.getFeed.add(feed)
+          result
+        }
+
+        val callback = updates.getValue
+        callback.configurationUpdated(configFor("updates"))
+        listener.events.expectMsg(10.seconds, FEED_CREATED)
+        callback.configurationUpdated(configFor("updates"))
+        listener.events.expectNoMessage()
+        callback.configurationUpdated(configFor("other"))
+        listener.events.expectMsg(10.seconds, FEED_DESTROYED)
+        callback.configurationUpdated(configFor("updates"))
+        listener.events.expectMsg(10.seconds, FEED_CREATED)
+
+        service.unregisterListener(id)
+        listener.events.expectMsg(LISTENER_UNREGISTERED)
       }
     }
   }

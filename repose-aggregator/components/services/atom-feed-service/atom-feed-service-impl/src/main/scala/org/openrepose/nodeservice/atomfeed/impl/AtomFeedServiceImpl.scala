@@ -31,40 +31,40 @@ import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.services.httpclient.HttpClientService
 import org.openrepose.core.spring.ReposeSpringProperties
 import org.openrepose.core.systemmodel.config.SystemModel
-import org.openrepose.docs.repose.atom_feed_service.v1.{AtomFeedConfigType, AtomFeedServiceConfigType, OpenStackIdentityV2AuthenticationType}
+import org.openrepose.docs.repose.atom_feed_service.v1.{AtomFeedConfigType, AtomFeedServiceConfigType}
 import org.openrepose.nodeservice.atomfeed.impl.actors.NotifierManager._
 import org.openrepose.nodeservice.atomfeed.impl.actors._
-import org.openrepose.nodeservice.atomfeed.{AtomFeedListener, AtomFeedService, AuthenticatedRequestFactory}
+import org.openrepose.nodeservice.atomfeed.impl.auth.OpenStackIdentityV2AuthenticatedRequestFactory
+import org.openrepose.nodeservice.atomfeed.{AtomFeedListener, AtomFeedService}
 import org.springframework.beans.factory.annotation.Value
-import org.springframework.beans.factory.config.AutowireCapableBeanFactory.AUTOWIRE_CONSTRUCTOR
-import org.springframework.context.ApplicationContext
-import org.springframework.context.annotation.AnnotationConfigApplicationContext
-import org.springframework.context.support.AbstractApplicationContext
 
-import scala.jdk.CollectionConverters._
 import scala.concurrent.duration._
-import scala.language.postfixOps
-import scala.util.{Failure, Success, Try}
+import scala.jdk.CollectionConverters._
 
 @Named
 class AtomFeedServiceImpl @Inject()(@Value(ReposeSpringProperties.CORE.REPOSE_VERSION) reposeVersion: String,
                                     @Value(ReposeSpringProperties.NODE.NODE_ID) nodeId: String,
                                     httpClientService: HttpClientService,
                                     configurationService: ConfigurationService,
-                                    applicationContext: ApplicationContext,
                                     tracer: Tracer)
   extends AtomFeedService with StrictLogging {
 
   import AtomFeedServiceImpl._
 
-  private val actorSystem: ActorSystem = ActorSystem.create("AtomFeedServiceSystem")
-
+  // Config callbacks and listener registrations share the same lock. A manager lives
+  // as long as the feed has a reader or listeners waiting for it to be configured.
+  private var system = Option.empty[ActorSystem]
+  private var managers = Map.empty[String, ActorRef]
+  private var readers = Map.empty[String, Reader]
+  private var listenerFeeds = Map.empty[String, String]
   private var isServiceEnabled = false
-  private var feedActors: Map[String, FeedActorTrio] = Map.empty
-  private var listenerNotifierManagers: Map[String, ActorRef] = Map.empty
-  private var feedConfigurations: Seq[AtomFeedConfigType] = Seq.empty
-  // note: feed readers creation/destruction determined by configuration updates
-  // note: notifier managers creation/destruction determined by registering/unregistering
+  private var stopped = false
+
+  private def actorSystem: ActorSystem = system.getOrElse {
+    val created = ActorSystem.create("AtomFeedServiceSystem")
+    system = Some(created)
+    created
+  }
 
   @PostConstruct
   def init(): Unit = {
@@ -90,152 +90,82 @@ class AtomFeedServiceImpl @Inject()(@Value(ReposeSpringProperties.CORE.REPOSE_VE
     configurationService.unsubscribeFrom(DefaultConfig, AtomFeedServiceConfigurationListener)
     configurationService.unsubscribeFrom(SystemModelConfig, SystemModelConfigurationListener)
 
-    actorSystem.terminate()
+    synchronized {
+      stopped = true
+      system.foreach(_.terminate())
+      system = None
+      managers = Map.empty
+      readers = Map.empty
+      listenerFeeds = Map.empty
+    }
   }
 
-  override def registerListener(feedId: String, listener: AtomFeedListener): String = {
+  private def managerFor(feedId: String): ActorRef = managers.getOrElse(feedId, {
+    val manager = actorSystem.actorOf(Props[NotifierManager]())
+    if (isServiceEnabled) manager ! ServiceEnabled
+    managers += feedId -> manager
+    manager
+  })
+
+  private def releaseManagerIfUnused(feedId: String): Unit = {
+    if (!readers.contains(feedId) && !listenerFeeds.valuesIterator.contains(feedId)) {
+      managers(feedId) ! PoisonPill
+      managers -= feedId
+    }
+  }
+
+  override def registerListener(feedId: String, listener: AtomFeedListener): String = synchronized {
+    if (stopped) throw new IllegalStateException("Atom feed service has stopped")
     val listenerId = java.util.UUID.randomUUID().toString
     logger.info("Attempting to register a listener with id: " + listenerId + " to feed with id: " + feedId)
-
-    val notifierManager = feedActors.get(feedId) match {
-      case Some(FeedActorTrio(manager, _, _)) =>
-        manager
-      case None =>
-        val manager = actorSystem.actorOf(Props[NotifierManager](), name = feedId + NotifierManagerTag)
-        feedActors += (feedId -> FeedActorTrio(manager, None, None))
-
-        if (isServiceEnabled) {
-          manager ! ServiceEnabled
-        }
-
-        manager
-    }
-
-    notifierManager ! AddNotifier(listenerId, listener)
-
-    listenerNotifierManagers += (listenerId -> notifierManager)
-
+    managerFor(feedId) ! AddNotifier(listenerId, listener)
+    listenerFeeds += listenerId -> feedId
     listenerId
   }
 
-  override def unregisterListener(listenerId: String): Unit = {
+  override def unregisterListener(listenerId: String): Unit = synchronized {
     logger.info("Attempting to unregister the listener with id: " + listenerId)
-
-    listenerNotifierManagers.get(listenerId) match {
-      case Some(notifierManager) =>
-        notifierManager ! RemoveNotifier(listenerId)
-        listenerNotifierManagers -= listenerId
+    listenerFeeds.get(listenerId) match {
+      case Some(feedId) =>
+        managers(feedId) ! RemoveNotifier(listenerId)
+        listenerFeeds -= listenerId
+        releaseManagerIfUnused(feedId)
       case None =>
         logger.debug("Listener not registered: " + listenerId)
     }
   }
 
-  case class FeedActorTrio(notifierManager: ActorRef, feedReader: Option[ActorRef], authenticationContext: Option[AbstractApplicationContext])
+  private def startReader(feed: AtomFeedConfigType): Unit = {
+    val authentication = Option(feed.getAuthentication)
+    // The schema fixes both the authentication type and its factory.
+    val factory = authentication.map(new OpenStackIdentityV2AuthenticatedRequestFactory(feed, _, httpClientService))
+    val timeout = authentication.map(_.getTimeout).filter(_ > 0).map(_.milliseconds).getOrElse(Duration.Inf)
+    val manager = managerFor(feed.getId)
+    val props = FeedReader.props(feed.getUri, httpClientService, tracer, feed.getConnectionPoolId,
+      factory, timeout, manager, feed.getPollingFrequency, feed.getEntryOrder, reposeVersion)
+    val reader = actorSystem.actorOf(props)
+    readers += feed.getId -> Reader(feed, reader)
+    // Bind here so a delayed actor startup cannot replace a newer reader on a rapid reload.
+    manager ! BindFeedReader(reader)
+  }
 
   private object AtomFeedServiceConfigurationListener extends UpdateListener[AtomFeedServiceConfigType] {
-    private var initialized = false
+    @volatile private var initialized = false
 
-    override def configurationUpdated(configurationObject: AtomFeedServiceConfigType): Unit = {
-      synchronized {
-        logger.trace("Service configuration updated")
+    override def configurationUpdated(config: AtomFeedServiceConfigType): Unit = AtomFeedServiceImpl.this.synchronized {
+      if (!stopped) {
+        val incoming = config.getFeed.asScala.iterator.map(feed => feed.getId -> feed).toMap
+        readers.foreach { case (id, reader) =>
+          if (!incoming.get(id).contains(reader.config)) {
+            reader.ref ! PoisonPill
+            readers -= id
+            releaseManagerIfUnused(id)
+          }
+        }
+        incoming.foreach { case (id, feed) =>
+          if (!readers.contains(id)) startReader(feed)
+        }
         initialized = true
-
-        // Destroy FeedReaders that have been removed from, or changed in, the configuration
-        feedConfigurations.diff(configurationObject.getFeed.asScala.toSeq) foreach { deadFeedConfig =>
-          feedActors.get(deadFeedConfig.getId) foreach { actorTrio =>
-            actorTrio.notifierManager ! PoisonPill
-            actorTrio.feedReader foreach (_ ! PoisonPill)
-            actorTrio.authenticationContext foreach (_.close())
-            feedActors -= deadFeedConfig.getId
-          }
-        }
-
-        // Create FeedReaders that are defined in the configuration
-        configurationObject.getFeed.asScala.toSeq.diff(feedConfigurations) foreach { newFeedConfig =>
-          val authenticationConfig = Option(newFeedConfig.getAuthentication)
-
-          // Define a new Spring context to hold the authentication component and its configuration.
-          val authenticationContext = new AnnotationConfigApplicationContext()
-
-          val notifierManager = feedActors.get(newFeedConfig.getId)
-            .map(_.notifierManager)
-            .getOrElse(actorSystem.actorOf(Props[NotifierManager](), name = newFeedConfig.getId + NotifierManagerTag))
-
-          def buildAuthenticatedRequestFactory(feedConfig: AtomFeedConfigType, authConfig: Any): AuthenticatedRequestFactory = {
-
-            def getFqcnFromConfig(cfg: Any): String = {
-              cfg match {
-                case good if good.isInstanceOf[OpenStackIdentityV2AuthenticationType] =>
-                  good.asInstanceOf[OpenStackIdentityV2AuthenticationType].getFqcn
-                case bad =>
-                  throw new IllegalArgumentException(bad.getClass.getName + " is not a know AuthenticatedRequestFactory")
-              }
-            }
-
-            def getClassFromFqcn(fqcn: String): Class[_ <: AuthenticatedRequestFactory] = {
-              try {
-                Class.forName(fqcn).asSubclass(classOf[AuthenticatedRequestFactory])
-              } catch {
-                case cnfe: ClassNotFoundException =>
-                  throw new IllegalArgumentException(fqcn + " was not found", cnfe)
-                case cce: ClassCastException =>
-                  throw new IllegalArgumentException(fqcn + " is not an AuthenticatedRequestFactory", cce)
-              }
-            }
-
-            authenticationContext.setParent(applicationContext)
-
-            // Register the feed's config and the authentication config as a Spring Bean so that it can be auto-wired
-            // when the AuthenticatedRequestFactory is created.
-            authenticationContext.getBeanFactory.registerSingleton(feedConfig.getId+"_FEED", feedConfig)
-            authenticationContext.getBeanFactory.registerSingleton(feedConfig.getId+"_AUTH", authConfig)
-            authenticationContext.refresh()
-
-            // Take the configured FQCN of the authentication component and create a complete Spring Bean in an
-            // isolated context (thereby auto-wiring Repose services).
-            val authCls = getClassFromFqcn(getFqcnFromConfig(authConfig))
-            val authenticatedRequestFactory = Try(authenticationContext
-              .getAutowireCapableBeanFactory
-              .createBean(authCls, AUTOWIRE_CONSTRUCTOR, true)
-            ) match {
-              case Success(success) => success
-              case Failure(ex) =>
-                // Since Spring didn't create the desired bean,
-                logger.debug("Bean Creation error. Reason: {}", ex.getLocalizedMessage)
-                logger.trace("", ex)
-                // try to manually creat a new instance of the class.
-                authCls.newInstance
-            }
-
-            Option(authenticatedRequestFactory.asInstanceOf[AuthenticatedRequestFactory]) match {
-              case Some(factory: AuthenticatedRequestFactory) =>
-                factory
-              case _ => throw new IllegalArgumentException("Unable to instantiate a valid AuthenticatedRequestFactory")
-            }
-          }
-
-          val feedReader = actorSystem.actorOf(
-            FeedReader.props(
-              newFeedConfig.getUri,
-              httpClientService,
-              tracer,
-              newFeedConfig.getConnectionPoolId,
-              authenticationConfig.map(buildAuthenticatedRequestFactory(newFeedConfig, _)),
-              authenticationConfig.map(_.getTimeout).filterNot(_ == 0).map(_.milliseconds).getOrElse(Duration.Inf),
-              notifierManager,
-              newFeedConfig.getPollingFrequency,
-              newFeedConfig.getEntryOrder,
-              reposeVersion),
-            newFeedConfig.getId + FeedReaderTag)
-
-          feedActors += (newFeedConfig.getId -> FeedActorTrio(notifierManager, Some(feedReader), Some(authenticationContext)))
-
-          if (isServiceEnabled) {
-            notifierManager ! ServiceEnabled
-          }
-
-          feedConfigurations = feedConfigurations :+ newFeedConfig
-        }
       }
     }
 
@@ -243,33 +173,19 @@ class AtomFeedServiceImpl @Inject()(@Value(ReposeSpringProperties.CORE.REPOSE_VE
   }
 
   private object SystemModelConfigurationListener extends UpdateListener[SystemModel] {
-    private var initialized = false
+    @volatile private var initialized = false
 
-    override def configurationUpdated(configurationObject: SystemModel): Unit = {
-      synchronized {
-        logger.trace("System model configuration updated")
-
+    override def configurationUpdated(config: SystemModel): Unit = AtomFeedServiceImpl.this.synchronized {
+      if (!stopped) {
+        isServiceEnabled = new SystemModelInterrogator(nodeId).getService(config, ServiceName).isPresent
+        val event = if (isServiceEnabled) ServiceEnabled else ServiceDisabled
+        managers.valuesIterator.foreach(_ ! event)
         initialized = true
-
-        val systemModelInterrogator = new SystemModelInterrogator(nodeId)
-
-        isServiceEnabled = systemModelInterrogator.getService(configurationObject, ServiceName).isPresent
-
-        if (isServiceEnabled) {
-          feedActors foreach { case (_, actorPair) =>
-            actorPair.notifierManager ! ServiceEnabled
-          }
-        } else {
-          feedActors foreach { case (_, actorPair) =>
-            actorPair.notifierManager ! ServiceDisabled
-          }
-        }
       }
     }
 
     override def isInitialized: Boolean = initialized
   }
-
 }
 
 object AtomFeedServiceImpl {
@@ -277,6 +193,5 @@ object AtomFeedServiceImpl {
 
   private final val DefaultConfig = ServiceName + ".cfg.xml"
   private final val SystemModelConfig = "system-model.cfg.xml"
-  private final val NotifierManagerTag = "NotifierManager"
-  private final val FeedReaderTag = "FeedReader"
+  private case class Reader(config: AtomFeedConfigType, ref: ActorRef)
 }

@@ -113,17 +113,6 @@
                     </xs:documentation>
                 </xs:annotation>
             </xs:enumeration>
-
-            <!--xs:enumeration value="updated">
-                <xs:annotation>
-                    <xs:documentation>
-                        <html:p>
-                            With this ordering, a feed listener will receive events in an order mirroring the
-                            chronological ordering of entries based on the "updated" field.
-                        </html:p>
-                    </xs:documentation>
-                </xs:annotation>
-            </xs:enumeration-->
         </xs:restriction>
     </xs:simpleType>
 
@@ -139,31 +128,7 @@
         </xs:restriction>
     </xs:simpleType>
 
-    <!-- todo: register this schema with the configuration service (will require modification to the service to take
-     multiple schemas, and to use .newSchema(Schema[]).-->
-    <!--<xs:complexType name="AuthenticationType" abstract="true">-->
-    <!--&lt;!&ndash; todo: assert requiring this type to have a fqcn string attribute &ndash;&gt;-->
-    <!--&lt;!&ndash; todo: how will the generated Java objects work, since the fqcn attribute is not in the root type? &ndash;&gt;-->
-    <!--</xs:complexType>-->
-
-    <!--<xs:complexType name="GenericAuthenticationType">-->
-    <!--<xs:complexContent>-->
-    <!--<xs:extension base="AuthenticationType">-->
-    <!--<xs:attribute name="fqcn" type="xs:string" use="required">-->
-    <!--<xs:annotation>-->
-    <!--<xs:documentation>-->
-    <!--<html:p>Defines the fully qualified class name of a class which can authenticate requests.-->
-    <!--</html:p>-->
-    <!--</xs:documentation>-->
-    <!--</xs:annotation>-->
-    <!--</xs:attribute>-->
-    <!--</xs:extension>-->
-    <!--</xs:complexContent>-->
-    <!--</xs:complexType>-->
-
     <xs:complexType name="OpenStackIdentityV2AuthenticationType">
-        <!--<xs:complexContent>-->
-        <!--<xs:extension base="AuthenticationType">-->
         <xs:attribute name="fqcn" type="xs:string"
                       fixed="org.openrepose.nodeservice.atomfeed.impl.auth.OpenStackIdentityV2AuthenticatedRequestFactory">
             <xs:annotation>
@@ -213,7 +178,5 @@
                 </xs:documentation>
             </xs:annotation>
         </xs:attribute>
-        <!--</xs:extension>-->
-        <!--</xs:complexContent>-->
     </xs:complexType>
 </xs:schema>
