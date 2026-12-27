@@ -84,6 +84,17 @@ HTTP/1.1 reason phrases. Successful and delegated response bodies are unchanged.
 ./gradlew build
 ----
 
+The build runs unit tests and the functional smoke tests. To run the wider
+functional suite without a Saxon EE license, use the following command.
+
+[source,shell]
+----
+./gradlew :repose-aggregator:tests:functional-tests:integrationTest -Prun=unlicensed
+----
+
+The link:repose-aggregator/docs/src/asciibinder/developer/functional.adoc[functional testing guide]
+lists the test groups, licensed cases, and options for running a single specification.
+
 == Release Versions and GHCR
 
 Release tags use Semantic Versioning. `10.0.0` is the major release for the Java 27,
