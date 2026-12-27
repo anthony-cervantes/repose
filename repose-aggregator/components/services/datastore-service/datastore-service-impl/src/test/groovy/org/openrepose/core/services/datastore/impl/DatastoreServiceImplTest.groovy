@@ -19,6 +19,7 @@
  */
 package org.openrepose.core.services.datastore.impl
 
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.openrepose.core.services.datastore.DatastoreManager
@@ -26,6 +27,7 @@ import org.openrepose.core.services.datastore.distributed.DistributedDatastore
 
 import static org.junit.Assert.assertNotNull
 import static org.junit.Assert.assertNull
+import static org.junit.Assert.assertSame
 import static org.mockito.Mockito.mock
 import static org.mockito.Mockito.verify
 import static org.mockito.Mockito.when
@@ -38,16 +40,23 @@ public class DatastoreServiceImplTest {
 
     @Before
     public void setUp() {
-        datastoreService = new DatastoreServiceImpl(Optional.empty())
+        datastoreService = new DatastoreServiceImpl()
         remoteDatastore = mock(DistributedDatastore.class)
         remoteManager = mock(DatastoreManager.class)
         when(remoteManager.getDatastore()).thenReturn(remoteDatastore)
         when(remoteManager.isDistributed()).thenReturn(true)
     }
 
+    @After
+    void tearDown() {
+        datastoreService.shutdown()
+    }
+
     @Test
-    public void shouldGetDefaultDatastore() {
-        assertNotNull(datastoreService.getDefaultDatastore())
+    void shouldShareOneDefaultDatastore() {
+        def store = datastoreService.defaultDatastore
+        assertNotNull(store)
+        assertSame(store, datastoreService.defaultDatastore)
     }
 
     @Test

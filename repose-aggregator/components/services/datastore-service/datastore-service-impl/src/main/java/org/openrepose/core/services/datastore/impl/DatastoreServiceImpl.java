@@ -28,16 +28,13 @@ import org.openrepose.core.services.datastore.distributed.ClusterConfiguration;
 import org.openrepose.core.services.datastore.distributed.DistributedDatastore;
 import org.openrepose.core.services.datastore.impl.distributed.HashRingDatastoreManager;
 import org.openrepose.core.services.datastore.impl.ehcache.EHCacheDatastoreManager;
-import org.openrepose.core.services.reporting.metrics.MetricsService;
 import org.openrepose.core.services.datastore.impl.remote.RemoteDatastoreManager;
 import org.slf4j.LoggerFactory;
 
 import jakarta.annotation.PreDestroy;
-import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import java.net.InetSocketAddress;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Named
@@ -45,14 +42,8 @@ public class DatastoreServiceImpl implements DatastoreService {
 
     private static final org.slf4j.Logger LOG = LoggerFactory.getLogger(DatastoreServiceImpl.class);
 
-    private final DatastoreManager localDatastoreManager;
-    private final Map<String, DatastoreManager> distributedManagers;
-
-    @Inject
-    public DatastoreServiceImpl(Optional<MetricsService> metricsService) {
-        localDatastoreManager = new EHCacheDatastoreManager(metricsService);
-        distributedManagers = new ConcurrentHashMap<>();
-    }
+    private final DatastoreManager localDatastoreManager = new EHCacheDatastoreManager();
+    private final Map<String, DatastoreManager> distributedManagers = new ConcurrentHashMap<>();
 
     @PreDestroy
     public void destroy() {

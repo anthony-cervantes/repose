@@ -21,6 +21,7 @@ package org.openrepose.core.services.datastore.distributed.impl.ehcache;
 
 import org.apache.commons.lang3.StringUtils;
 import org.openrepose.commons.utils.encoding.UUIDEncodingProvider;
+import org.openrepose.core.services.datastore.Datastore;
 import org.openrepose.core.services.datastore.DatastoreService;
 import org.openrepose.core.services.datastore.hash.MD5MessageDigestFactory;
 import org.slf4j.Logger;
@@ -47,16 +48,9 @@ public class ReposeLocalCache implements ReposeLocalCacheMBean {
         this.datastoreService = datastoreService;
     }
 
-    private String getCacheKey(String tenantId, String token) {
-
-        String key;
-        if (StringUtils.isNotBlank(tenantId)) {
-            key = tenantId + ":" + token;
-        } else {
-            key = token;
-        }
-
-        return key;
+    private boolean removeIdentityEntry(String prefix, String tenantId, String token) {
+        String key = StringUtils.isNotBlank(tenantId) ? tenantId + ":" + token : token;
+        return datastoreService.getDefaultDatastore().remove(prefix + "." + key);
     }
 
     private String getEncodedUserCacheKey(String user) throws NoSuchAlgorithmException {
@@ -69,8 +63,7 @@ public class ReposeLocalCache implements ReposeLocalCacheMBean {
     @Override
     @ManagedOperation
     public boolean removeTokenAndRoles(String tenantId, String token) {
-        boolean removed = datastoreService.getDefaultDatastore()
-                .remove(AUTH_TOKEN_CACHE_PREFIX + "." + getCacheKey(tenantId, token));
+        boolean removed = removeIdentityEntry(AUTH_TOKEN_CACHE_PREFIX, tenantId, token);
 
         LOG.info("Removed token from cache: " + removed +
                 (StringUtils.isNotBlank(tenantId) ? " (" + tenantId + ")" : ""));
@@ -81,8 +74,7 @@ public class ReposeLocalCache implements ReposeLocalCacheMBean {
     @Override
     @ManagedOperation
     public boolean removeGroups(String tenantId, String token) {
-        boolean removed = datastoreService.getDefaultDatastore()
-                .remove(AUTH_GROUP_CACHE_PREFIX + "." + getCacheKey(tenantId, token));
+        boolean removed = removeIdentityEntry(AUTH_GROUP_CACHE_PREFIX, tenantId, token);
 
         LOG.info("Removed groups from cache: " + removed +
                 (StringUtils.isNotBlank(tenantId) ? " (" + tenantId + ")" : ""));
@@ -93,37 +85,24 @@ public class ReposeLocalCache implements ReposeLocalCacheMBean {
     @Override
     @ManagedOperation
     public boolean removeLimits(String userId) {
-        boolean removed = removeWithUnencodedUser(userId);
-
-        if (!removed) {
-            removed = removeWithEncodedUser(userId);
+        Datastore datastore = datastoreService.getDefaultDatastore();
+        if (datastore.remove(userId)) {
+            return true;
         }
-
-        return removed;
+        try {
+            boolean removed = datastore.remove(getEncodedUserCacheKey(userId));
+            LOG.info("Removed rate limits from cache: {}{}", removed,
+                    StringUtils.isNotBlank(userId) ? " (" + userId + ")" : "");
+            return removed;
+        } catch (NoSuchAlgorithmException e) {
+            LOG.error("Your instance of the Java Runtime Environment does not support the MD5 hash algorithm.", e);
+            return false;
+        }
     }
 
     @Override
     @ManagedOperation
     public void removeAllCacheData() {
         datastoreService.getDefaultDatastore().removeAll();
-    }
-
-    private boolean removeWithUnencodedUser(String userId) {
-        return datastoreService.getDefaultDatastore().remove(userId);
-    }
-
-    private boolean removeWithEncodedUser(String userId) {
-        boolean removed = false;
-
-        try {
-            removed = datastoreService.getDefaultDatastore().remove(getEncodedUserCacheKey(userId));
-
-            LOG.info("Removed rate limits from cache: " + removed +
-                    (StringUtils.isNotBlank(userId) ? " (" + userId + ")" : ""));
-        } catch (NoSuchAlgorithmException e) {
-            LOG.error("Your instance of the Java Runtime Environment does not support the MD5 hash algorithm.", e);
-        }
-
-        return removed;
     }
 }
