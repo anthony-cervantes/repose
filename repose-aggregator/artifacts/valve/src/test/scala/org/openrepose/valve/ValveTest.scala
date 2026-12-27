@@ -22,12 +22,23 @@ package org.openrepose.valve
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
+import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch, TimeUnit}
+import java.util.function.Supplier
 
 import com.typesafe.config.ConfigFactory
 import org.junit.runner.RunWith
+import org.mockito.Mockito.mock
+import org.openrepose.core.services.config.ConfigurationService
+import org.openrepose.valve.spring.ValveRunner
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.junit.JUnitRunner
+import org.springframework.context.support.GenericApplicationContext
+
+import scala.concurrent.{Await, Future}
+import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.duration._
+import scala.jdk.CollectionConverters._
 
 @RunWith(classOf[JUnitRunner])
 class ValveTest extends AnyFunSuite with Matchers {
@@ -67,5 +78,77 @@ class ValveTest extends AnyFunSuite with Matchers {
       val missing = parent.resolve("missing")
       shortCircuit("--config-file", missing.toString) should include(s"Unable to read from directory: $missing")
     } finally Files.delete(parent)
+  }
+
+  private def configuredValve(core: GenericApplicationContext, runner: ValveRunner): Valve = {
+    val valve = new Valve()
+    valve.valveContext.setParent(core)
+    val factory: Supplier[ValveRunner] = () => runner
+    valve.valveContext.registerBean(classOf[ValveRunner], factory)
+    valve.valveContext.refresh()
+    valve
+  }
+
+  test("a node reload leaves the Valve running and core shutdown waits for the runner") {
+    val core = new GenericApplicationContext()
+    core.refresh()
+    val order = new ConcurrentLinkedQueue[String]()
+    core.getDefaultListableBeanFactory.registerDisposableBean("service", () => {
+      order.add("core")
+      ()
+    })
+    val started = new CountDownLatch(1)
+    val valve = configuredValve(core, new ValveRunner(mock(classOf[ConfigurationService]), null, null) {
+      override def run(testMode: Boolean): Int = {
+        started.countDown()
+        try super.run(testMode)
+        finally order.add("runner")
+      }
+    })
+
+    try {
+      val result = Future(valve.run(testMode = false))
+      started.await(10, TimeUnit.SECONDS) shouldBe true
+
+      val node = new GenericApplicationContext(core)
+      node.refresh()
+      node.close()
+      valve.valveContext.isActive shouldBe true
+      result.isCompleted shouldBe false
+
+      core.close()
+      Await.result(result, 10.seconds) shouldBe 0
+      valve.valveContext.isActive shouldBe false
+      order.asScala.toList shouldBe List("runner", "core")
+    } finally {
+      valve.shutdown()
+      core.close()
+    }
+  }
+
+  test("a core that closed during startup cannot leave the runner waiting") {
+    val core = new GenericApplicationContext()
+    core.refresh()
+    val valve = configuredValve(core, new ValveRunner(null, null, null) {
+      override def run(testMode: Boolean): Int = fail("core already closed")
+    })
+    core.close()
+    valve.run(testMode = false) shouldBe 0
+    valve.valveContext.isActive shouldBe false
+  }
+
+  test("a failed run closes the Valve and leaves the core to its owner") {
+    val core = new GenericApplicationContext()
+    core.refresh()
+    val failure = new IllegalStateException("failed to start")
+    val valve = configuredValve(core, new ValveRunner(null, null, null) {
+      override def run(testMode: Boolean): Int = throw failure
+    })
+    try {
+      intercept[IllegalStateException](valve.run(testMode = false)) shouldBe failure
+      valve.valveContext.isActive shouldBe false
+      core.isActive shouldBe true
+      valve.shutdown()
+    } finally core.close()
   }
 }
