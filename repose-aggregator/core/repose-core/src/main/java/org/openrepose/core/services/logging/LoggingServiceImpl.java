@@ -110,11 +110,6 @@ public class LoggingServiceImpl implements LoggingService {
                 LoggerContext context = (LoggerContext) LogManager.getContext(false);
                 context.reconfigure();
                 LOG.info("Logging Service reconfigured!");
-                LOG.error("ERROR LEVEL LOG STATEMENT");
-                LOG.warn("WARN  LEVEL LOG STATEMENT");
-                LOG.info("INFO  LEVEL LOG STATEMENT");
-                LOG.debug("DEBUG LEVEL LOG STATEMENT");
-                LOG.trace("TRACE LEVEL LOG STATEMENT");
             } else if (currentConfigFileName == null) {
                 String fallBackResource = this.getClass().getResource("/org/openrepose/core/services/logging/log4j2-DEFAULT.xml").toString();
                 System.setProperty(ConfigurationFactory.CONFIGURATION_FILE_PROPERTY, fallBackResource);

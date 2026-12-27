@@ -1,0 +1,13 @@
+Configuration:
+  monitorInterval: 1
+  appenders:
+    List:
+      name: "@name@"
+  Loggers:
+    Root:
+      level: debug
+      appender-ref:
+        ref: "@name@"
+    logger:
+      name: org.openrepose.core.services.logging.LoggingServiceImplTest
+      level: "@level@"
