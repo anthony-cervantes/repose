@@ -20,53 +20,15 @@
 package features.filters.valkyrie
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.openrepose.framework.test.mocks.MockValkyrie
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import spock.lang.Unroll
 
 import static org.openrepose.commons.utils.http.OpenStackServiceHeader.ROLES
 
-/**
- * Updated by jennyvo on 11/04/15.
- * if account_admin role make additional call (inventory) to valkyrie to get the full list of devices
- *  Test with:
- *      mock valkyrie return with a list of > 500 devices
- * Update on 01/28/15
- *  - replace client-auth with keystone-v2
- */
 @Tag("scaffold.category.Filters")
-class AccountAdminTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static valkyrieEndpoint
-
-    def static MockIdentityV2Service fakeIdentityService
-    def static MockValkyrie fakeValkyrie
-    def static Map params = [:]
-
-    def static random = new Random()
-
+class AccountAdminTest extends ValkyrieSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-
-        params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie/accountadmin", params);
-
-        repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityService = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service', null, fakeIdentityService.handler)
-        fakeIdentityService.checkTokenValid = true
-
-        fakeValkyrie = new MockValkyrie(properties.valkyriePort)
-        valkyrieEndpoint = deproxy.addEndpoint(properties.valkyriePort, 'valkyrie service', null, fakeValkyrie.handler)
+        startValkyrie('valkyrie', 'valkyrie/accountadmin')
     }
 
     def setup() {
@@ -186,9 +148,5 @@ class AccountAdminTest extends ReposeValveTest {
 
         where:
         method << ["HEAD", "GET", "PUT", "POST", "PATCH", "DELETE"]
-    }
-
-    def String randomTenant() {
-        "hybrid:" + random.nextInt()
     }
 }

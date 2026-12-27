@@ -21,91 +21,15 @@ package features.filters.valkyrie
 
 import groovy.json.JsonSlurper
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.openrepose.framework.test.mocks.MockValkyrie
 import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
 import spock.lang.Unroll
 
-/**
- * Created by jennyvo on 8/13/15.
- * Update on 01/28/15
- *  - replace client-auth with keystone-v2
- */
 @Tag("scaffold.category.Filters")
-class CollectResourceBaseOnPermissionTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static valkyrieEndpoint
-
-    def static MockIdentityV2Service fakeIdentityService
-    def static MockValkyrie fakeValkyrie
-    def static Map params = [:]
-    def static deviceId1 = "520707"
-    def static deviceId2 = "520708"
-
-    def static random = new Random()
-    def static String jsonrespbody = """{
-        "values": [
-            {
-                "id": "en6bShuX7a",
-                "label": "brad@morgabra.com",
-                "ip_addresses": null,
-                "metadata": {
-                    "userId": "325742",
-                    "email": "brad@morgabra.com"
-                },
-                "managed": false,
-                "uri": "http://core.rackspace.com/accounts/123456/devices/$deviceId1",
-                "agent_id": "e333a7d9-6f98-43ea-aed3-52bd06ab929f",
-                "active_suppressions": [],
-                "scheduled_suppressions": [],
-                "created_at": 1405963090100,
-                "updated_at": 1409247144717
-            },
-            {
-                "id": "enADqSly1y",
-                "label": "test",
-                "ip_addresses": null,
-                "metadata": null,
-                "managed": false,
-                "uri": "http://core.rackspace.com/accounts/123456/devices/$deviceId2",
-                "agent_id": null,
-                "active_suppressions": [],
-                "scheduled_suppressions": [],
-                "created_at": 1411055897191,
-                "updated_at": 1411055897191
-            }
-        ],
-        "metadata": {
-            "count": 2,
-            "limit": 2,
-            "marker": null,
-            "next_marker": "enB11JvqNv",
-            "next_href": "https://monitoring.api.rackspacecloud.com/v1.0/731078/entities?limit=2&marker=enB11JvqNv"
-        }
-    }"""
-
+class CollectResourceBaseOnPermissionTest extends ValkyrieCollectionSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-
-        params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie/collectionresources", params);
-
-        repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityService = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service', null, fakeIdentityService.handler)
-        fakeIdentityService.checkTokenValid = true
-
-        fakeValkyrie = new MockValkyrie(properties.valkyriePort)
-        valkyrieEndpoint = deproxy.addEndpoint(properties.valkyriePort, 'valkyrie service', null, fakeValkyrie.handler)
+        startValkyrie('valkyrie', 'valkyrie/collectionresources')
     }
 
     @Unroll("permission: #permission for #method with tenant: #tenantID and deviceIDs: #deviceID, #deviceID2 should return a #responseCode")
@@ -124,7 +48,7 @@ class CollectResourceBaseOnPermissionTest extends ReposeValveTest {
         }
 
         and: "a JSON Response from origin service"
-        def jsonResp = { request -> return new Response(200, "OK", ["content-type": "application/json"], jsonrespbody) }
+        def jsonResp = { request -> return new Response(200, "OK", ["content-type": "application/json"], DEVICES) }
 
         when: "a request is made against a device with Valkyrie set permissions"
         MessageChain mc = deproxy.makeRequest(url: reposeEndpoint + "/resources", method: method,
@@ -178,7 +102,7 @@ class CollectResourceBaseOnPermissionTest extends ReposeValveTest {
         }
 
         and: "a JSON Response from origin service"
-        def jsonResp = { request -> return new Response(200, "OK", ["content-type": "application/json"], jsonrespbody) }
+        def jsonResp = { request -> return new Response(200, "OK", ["content-type": "application/json"], DEVICES) }
 
         when: "a request is made against a device with Valkyrie set permissions"
         MessageChain mc = deproxy.makeRequest(url: reposeEndpoint + "/resources", method: "GET",
@@ -299,8 +223,8 @@ class CollectResourceBaseOnPermissionTest extends ReposeValveTest {
 
         and: "permissions defined in Valkyrie"
         fakeValkyrie.with {
-            device_id = deviceId1
-            device_id2 = deviceId2
+            device_id = DEVICE_ONE
+            device_id2 = DEVICE_TWO
             device_perm = 'view_product'
         }
 
@@ -356,7 +280,7 @@ class CollectResourceBaseOnPermissionTest extends ReposeValveTest {
         }
 
         and: "a JSON Response from origin service"
-        def jsonResp = { request -> return new Response(200, "OK", ["content-type": "application/json; charset=$charset"], jsonrespbody.getBytes(charset)) }
+        def jsonResp = { request -> return new Response(200, "OK", ["content-type": "application/json; charset=$charset"], DEVICES.getBytes(charset)) }
 
         when: "a request is made against a device with Valkyrie set permissions"
         MessageChain mc = deproxy.makeRequest(url: reposeEndpoint + "/resources", method: "GET",
@@ -380,9 +304,5 @@ class CollectResourceBaseOnPermissionTest extends ReposeValveTest {
 
         where:
         charset << ['UTF-8', 'UTF-16', 'ISO-8859-1', 'ASCII']
-    }
-
-    def String randomTenant() {
-        'hybrid:' + random.nextInt()
     }
 }

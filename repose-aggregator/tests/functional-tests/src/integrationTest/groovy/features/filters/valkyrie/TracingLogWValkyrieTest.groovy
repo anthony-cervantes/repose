@@ -21,49 +21,13 @@ package features.filters.valkyrie
 
 import spock.lang.Tag
 import org.openrepose.commons.utils.logging.TracingHeaderHelper
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.openrepose.framework.test.mocks.MockValkyrie
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import spock.lang.Unroll
 
-/**
- * Created by jennyvo on 5/21/15.
- * Update on 01/28/15
- *  - replace client-auth with keystone-v2
- */
 @Tag("scaffold.category.Filters")
-class TracingLogWValkyrieTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static valkyrieEndpoint
-
-    def static MockIdentityV2Service fakeIdentityService
-    def static MockValkyrie fakeValkyrie
-    def static Map params = [:]
-
-    def static random = new Random()
-
+class TracingLogWValkyrieTest extends ValkyrieSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-
-        params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie/tracinglog", params);
-
-        repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityService = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service', null, fakeIdentityService.handler)
-        fakeIdentityService.checkTokenValid = true
-
-        fakeValkyrie = new MockValkyrie(properties.valkyriePort)
-        valkyrieEndpoint = deproxy.addEndpoint(properties.valkyriePort, 'valkyrie service', null, fakeValkyrie.handler)
-        reposeLogSearch.cleanLog()
+        startValkyrie('valkyrie', 'valkyrie/tracinglog')
     }
 
     @Unroll("permission: #permission for #method with tenant: #tenantID and deviceID: #deviceID should return a #responseCode")
@@ -103,7 +67,6 @@ class TracingLogWValkyrieTest extends ReposeValveTest {
             e -> assert e.request.headers.contains("x-trans-id")
         }
 
-
         where:
         method   | tenantID                   | deviceID | permission      | responseCode
         "GET"    | randomTenant()             | "520707" | "view_product"  | "200"
@@ -130,9 +93,5 @@ class TracingLogWValkyrieTest extends ReposeValveTest {
         "POST"   | randomTenant()             | "520707" | "_22_reimer"    | "403"
         "PATCH"  | randomTenant()             | "520707" | "blah"          | "403"
 
-    }
-
-    def String randomTenant() {
-        "hybrid:" + random.nextInt()
     }
 }

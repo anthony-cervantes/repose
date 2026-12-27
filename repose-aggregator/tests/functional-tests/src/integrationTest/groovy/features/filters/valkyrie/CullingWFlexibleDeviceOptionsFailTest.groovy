@@ -20,84 +20,10 @@
 package features.filters.valkyrie
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.openrepose.framework.test.mocks.MockValkyrie
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
-import org.rackspace.deproxy.Response
-import spock.lang.Unroll
-
-import static features.filters.valkyrie.CullingWFlexibleDeviceOptionsTestsHelper.jsonrespbody
-import static features.filters.valkyrie.CullingWFlexibleDeviceOptionsTestsHelper.randomTenant
 
 @Tag("scaffold.category.Filters")
-class CullingWFlexibleDeviceOptionsFailTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static valkyrieEndpoint
-
-    static MockIdentityV2Service fakeIdentityService
-    static MockValkyrie fakeValkyrie
-    static Map params = [:]
-
+class CullingWFlexibleDeviceOptionsFailTest extends MissingDeviceIdSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-        reposeLogSearch.cleanLog()
-
-        params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie", params)
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie/collectionresources", params)
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie/collectionresources/nullidaction", params)
-        repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityService = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service', null, fakeIdentityService.handler)
-        fakeIdentityService.checkTokenValid = true
-
-        fakeValkyrie = new MockValkyrie(properties.valkyriePort)
-        valkyrieEndpoint = deproxy.addEndpoint(properties.valkyriePort, 'valkyrie service', null, fakeValkyrie.handler)
-    }
-
-    @Unroll
-    def "Fail - permission: #permission for #method with tenant: #tenantID and deviceIDs: #deviceID, #deviceID2 should return a #responseCode"() {
-        given: "a user defined in Identity"
-        fakeIdentityService.with {
-            client_token = UUID.randomUUID().toString()
-            client_tenantid = tenantID
-        }
-
-        and: "permissions defined in Valkyrie"
-        fakeValkyrie.with {
-            device_id = deviceID
-            device_id2 = deviceID2
-            device_perm = permission
-        }
-
-        and: "a JSON Response from origin service"
-        def jsonResp = { request -> return new Response(200, "OK", ["content-type": "application/json"], jsonrespbody) }
-
-        when: "a request is made against a device with Valkyrie set permissions"
-        MessageChain mc = deproxy.makeRequest(url: reposeEndpoint + "/resources", method: method,
-            headers: [
-                'content-type': 'application/json',
-                'X-Auth-Token': fakeIdentityService.client_token,
-                'x-contact-id': '123456'
-            ],
-            defaultHandler: jsonResp
-        )
-
-        then: "check response"
-        mc.receivedResponse.code == responseCode
-
-        where:
-        method | tenantID       | deviceID | deviceID2 | permission     | responseCode
-        "GET"  | randomTenant() | "520707" | "511123"  | "view_product" | "500"
-        "GET"  | randomTenant() | "520708" | "511123"  | "view_product" | "500"
-        "GET"  | randomTenant() | "520707" | "520708"  | "view_product" | "500"
-        "GET"  | randomTenant() | "520705" | "520706"  | "view_product" | "500"
+        startWithAction('fail', 'valkyrie/collectionresources/nullidaction')
     }
 }
