@@ -19,43 +19,51 @@
  */
 package org.openrepose.framework.test.spockExtensions
 
+import org.openrepose.framework.test.ReposeLogSearch
 import org.openrepose.framework.test.TestProperties
 import org.spockframework.runtime.AbstractRunListener
 import org.spockframework.runtime.model.ErrorInfo
 import org.spockframework.runtime.model.SpecInfo
 
-/**
- * http://tomaszdziurko.pl/2013/05/taking-screenshot-in-failing-ui-tests-using-geb/
- *
- * Used this as an example to grab the repose logs on any test error.
- * Jenkins doesn't output them, and so it's stupid hard to figure out wtf is going on.
- */
+import java.nio.charset.StandardCharsets
+
 class GrabReposeLogsOnFailureListener extends AbstractRunListener {
+    private static final int MAX_BYTES = 16 * 1024
+    private File logFile
 
     @Override
     void beforeSpec(SpecInfo spec) {
-        println("===================== Cleaning repose log file! =====================")
-        def properties = new TestProperties(spec.reflection.canonicalName.replace('.', '/'))
-        def logFile = new File(properties.logFile)
-        if (logFile.exists() && logFile.canWrite()) {
-            new FileOutputStream(logFile).getChannel().truncate(0).close()
-            System.out.println("Truncated ${logFile}")
-        }
-        println("=============================  COMPLETED ============================")
+        // The concrete suite owns the server, even for features inherited from another spec.
+        logFile = new File(TestProperties.logFileFor(spec.reflection.canonicalName.replace('.', '/')))
+        new ReposeLogSearch(logFile.path).cleanLog()
     }
 
     @Override
     void error(ErrorInfo error) {
+        if (!logFile?.isFile() || !logFile.canRead()) return
 
-        //This should grab the repose logs on each error, and output them for Jenkins to have
-        def properties = new TestProperties(error.method.parent.reflection.canonicalName.replace('.', '/'))
+        try {
+            println("Repose log tail (full log at $logFile)")
+            println(tail(logFile))
+        } catch (IOException ex) {
+            System.err.println("Could not read $logFile: $ex.message")
+        }
+    }
 
-        def logFile = new File(properties.logFile)
-        if (logFile.exists() && logFile.canRead()) {
-            //Cat the contents of the log file?
-            println("==================== REPOSE LOG FILE CONTENTS ====================")
-            println(logFile.text)
-            println("=============================== END ==============================")
+    // A parameterized failure must not copy the entire growing log into every test report.
+    static String tail(File file) {
+        try (def input = new RandomAccessFile(file, 'r')) {
+            long end = input.length()
+            int size = (int) Math.min(end, MAX_BYTES)
+            input.seek(end - size)
+            byte[] bytes = new byte[size]
+            input.readFully(bytes)
+            def text = new String(bytes, StandardCharsets.UTF_8)
+            int newline = text.indexOf('\n')
+            if (end > size && newline >= 0 && newline < text.size() - 1) {
+                return text.substring(newline + 1)
+            }
+            return text
         }
     }
 }

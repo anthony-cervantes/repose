@@ -20,6 +20,7 @@
 package org.openrepose.framework.test
 
 class TestProperties {
+    private static final Properties SETTINGS = readSettings()
 
     String runDirectory
     String configDirectory
@@ -52,7 +53,7 @@ class TestProperties {
 
     PortFinder portFinder = PortFinder.instance
 
-    TestProperties(String testRunDirectory = null) {
+    private static Properties readSettings() {
         def properties = new Properties()
         for (String name in ['default-repose-test.properties', 'repose-test.properties']) {
             URL resource = TestProperties.classLoader.getResource(name)
@@ -60,12 +61,26 @@ class TestProperties {
             resource.withInputStream { properties.load(it) }
         }
 
+        properties
+    }
+
+    private static String homeFor(String testRunDirectory) {
+        testRunDirectory ? "${SETTINGS.getProperty('test.root.directory')}/test-homes/$testRunDirectory" :
+            SETTINGS.getProperty('repose.home')
+    }
+
+    static String logFileFor(String testRunDirectory) {
+        homeFor(testRunDirectory) + SETTINGS.getProperty('repose.log.name')
+    }
+
+    TestProperties(String testRunDirectory = null) {
+        def properties = SETTINGS
         testRootDirectory = properties.getProperty('test.root.directory')
         reposeHome = properties.getProperty('repose.home')
-        runDirectory = testRunDirectory ? "$testRootDirectory/test-homes/$testRunDirectory" : reposeHome
+        runDirectory = homeFor(testRunDirectory)
         configDirectory = runDirectory + properties.getProperty('repose.config.directory')
         configTemplates = properties.getProperty('repose.config.templates')
-        logFile = runDirectory + properties.getProperty('repose.log.name')
+        logFile = logFileFor(testRunDirectory)
         logFilePattern = runDirectory + properties.getProperty('repose.log.pattern')
         reposeJar = properties.getProperty('repose.jar')
         reposeVersion = properties.getProperty('repose.version')
