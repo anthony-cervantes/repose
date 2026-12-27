@@ -45,6 +45,24 @@ class ReposeLogSearchTest extends Specification {
         writer.join()
     }
 
+    def "clients can switch the log location between searches"() {
+        given:
+        def first = new File(directory, 'first.log')
+        def next = new File(directory, 'next.log')
+        first.text = 'ready 1'
+        next.text = 'ready 2'
+        def search = new ReposeLogSearch(first.path)
+
+        expect:
+        search.searchByString('ready') == ['ready 1']
+
+        when:
+        search.setLogFileLocation(next.path)
+
+        then:
+        search.searchByString('ready') == ['ready 2']
+    }
+
     def "waiting for missing lines times out and cleaning keeps the log file"() {
         given:
         def log = new File(directory, 'server.log')

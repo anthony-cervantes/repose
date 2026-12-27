@@ -24,7 +24,7 @@ import java.util.concurrent.TimeoutException
 import java.util.regex.Pattern
 
 class ReposeLogSearch {
-    final String logFileLocation
+    String logFileLocation
 
     ReposeLogSearch(String logFileLocation) {
         this.logFileLocation = logFileLocation
