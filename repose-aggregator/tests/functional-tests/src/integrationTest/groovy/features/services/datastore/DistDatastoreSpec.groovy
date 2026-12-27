@@ -44,9 +44,13 @@ abstract class DistDatastoreSpec extends ReposeValveTest {
         ]
         distDatastoreEndpoint = "http://localhost:${params.datastorePort1}"
         repose.configurationProvider.applyConfigs('common', params)
-        repose.configurationProvider.applyConfigs('features/services/datastore', params)
+        configureDatastore(params)
         repose.start([clusterId: 'repose', nodeId: 'nofilters'])
         repose.waitForNon500FromUrl(reposeEndpoint, 120)
+    }
+
+    protected void configureDatastore(Map params) {
+        repose.configurationProvider.applyConfigs('features/services/datastore', params)
     }
 
     Response request(String method, String objectKey = key, byte[] body = null, Map headers = ['X-TTL': '10']) {
