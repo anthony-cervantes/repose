@@ -235,9 +235,11 @@ subprojects {
     }
 
     tasks.withType(JacocoReportBase).configureEach {
-        def javaSources = [sourceSets.main.java, sourceSets.generated.java]
-        sourceDirectories.setFrom(javaSources.collect { it.srcDirs })
-        classDirectories.setFrom(javaSources.collect { source ->
+        // Jointly compiled modules send all Java and Scala sources to Zinc.
+        def main = sourceSets.main
+        def sources = [main.java.srcDirs.empty ? main.scala : main.java, sourceSets.generated.java]
+        sourceDirectories.setFrom(sources.collect { it.srcDirs })
+        classDirectories.setFrom(sources.collect { source ->
             source.classesDirectory.asFileTree.matching { exclude '**/ObjectFactory.class' }
         })
     }
