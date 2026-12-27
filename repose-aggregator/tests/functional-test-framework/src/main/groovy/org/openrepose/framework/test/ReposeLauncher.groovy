@@ -34,18 +34,9 @@ abstract class ReposeLauncher {
 
     abstract void stop()
 
-    abstract void enableDebug()
-
     boolean isUp() {
         this.process?.isAlive() ?: false
     }
-
-    /**
-     * This enables easier debugging from the actual code under test.
-     * This should call or fullfill all of the contracts performed by enableDebug().
-     * This will print the port number to connect the debugger to and suspend the VM until it is connected.
-     */
-    abstract void enableSuspend()
 
     def static MAX_STARTUP_TIME = 120
 

@@ -19,53 +19,13 @@
  */
 package features.core.headers
 
-import spock.lang.Tag
-import org.openrepose.framework.test.ReposeConfigurationProvider
-import org.openrepose.framework.test.ReposeValveLauncher
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
+import spock.lang.Tag
 import spock.lang.Unroll
 
 @Tag("scaffold.category.Core")
-class CaseSensitiveHeadersTest extends ReposeValveTest {
-
-    static int originServicePort
-    static int reposePort
-    static String url
-    static ReposeConfigurationProvider reposeConfigProvider
-
-    def setupSpec() {
-        deproxy = new Deproxy()
-        originServicePort = properties.targetPort
-        deproxy.addEndpoint(originServicePort)
-
-        reposePort = properties.reposePort
-        url = "http://localhost:${reposePort}"
-
-        reposeConfigProvider = new ReposeConfigurationProvider(configDirectory, configTemplates)
-        repose = new ReposeValveLauncher(
-                reposeConfigProvider,
-                properties.getReposeJar(),
-                url,
-                properties.getConfigDirectory(),
-                reposePort
-        )
-        repose.enableDebug()
-
-        def params = properties.getDefaultTemplateParams()
-
-        reposeConfigProvider.cleanConfigDirectory()
-        reposeConfigProvider.applyConfigs("common", params)
-        reposeConfigProvider.applyConfigs("features/core/headers", params)
-
-        repose.start(killOthersBeforeStarting: false,
-                waitOnJmxAfterStarting: false)
-
-        repose.waitForNon500FromUrl(url)
-    }
-
+class CaseSensitiveHeadersTest extends HeaderHandlingSpec {
     @Unroll("Requests - headers: #headerName with \"#headerValue\" keep its case")
     def "Requests - headers should keep its case in requests"() {
 
@@ -75,14 +35,12 @@ class CaseSensitiveHeadersTest extends ReposeValveTest {
         ]
         headers[headerName.toString()] = headerValue.toString()
 
-        MessageChain mc = deproxy.makeRequest(url: url, headers: headers)
-
+        MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, headers: headers)
 
         then: "the request should keep headerName and headerValue case"
         mc.handlings.size() == 1
         mc.handlings[0].request.headers.contains(headerName)
         mc.handlings[0].request.headers.getFirstValue(headerName) == headerValue
-
 
         where:
         headerName         | headerValue
@@ -105,14 +63,12 @@ class CaseSensitiveHeadersTest extends ReposeValveTest {
         ]
         headers[headerName.toString()] = headerValue.toString()
 
-        MessageChain mc = deproxy.makeRequest(url: url, defaultHandler: { new Response(200, null, headers) })
-
+        MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, defaultHandler: { new Response(200, null, headers) })
 
         then: "the response should keep headerName and headerValue case"
         mc.handlings.size() == 1
         mc.receivedResponse.headers.contains(headerName)
         mc.receivedResponse.headers.getFirstValue(headerName) == headerValue
-
 
         where:
         headerName     | headerValue

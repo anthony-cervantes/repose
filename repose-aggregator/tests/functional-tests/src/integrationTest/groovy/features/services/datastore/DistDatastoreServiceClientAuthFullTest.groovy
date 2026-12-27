@@ -19,89 +19,56 @@
  */
 package features.services.datastore
 
-import spock.lang.Tag
-import org.openrepose.framework.test.*
+import org.openrepose.framework.test.PortFinder
+import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
-import org.spockframework.runtime.SpockAssertionError
-import spock.lang.Specification
+import spock.lang.Shared
+import spock.lang.Tag
 
 import java.util.concurrent.TimeUnit
 
 import static org.openrepose.framework.test.ReposeLauncher.MAX_STARTUP_TIME
 
 @Tag("scaffold.category.Intense")
-class DistDatastoreServiceClientAuthFullTest extends Specification {
-    static String reposeEndpoint1
-    static String reposeEndpoint2
-
-    static Deproxy deproxy
-    static ReposeLauncher repose1
-    static ReposeLauncher repose2
+class DistDatastoreServiceClientAuthFullTest extends ReposeValveTest {
+    @Shared String secondEndpoint
 
     def setupSpec() {
-        def properties = new TestProperties(this.getClass().canonicalName.replace('.', '/'))
-        def reposeLogSearch = new ReposeLogSearch(properties.logFile)
-
-        def reposePort1 = properties.reposePort
-        def reposePort2 = PortFinder.instance.getNextOpenPort()
-        def dataStorePort1 = PortFinder.instance.getNextOpenPort()
-        def dataStorePort2 = PortFinder.instance.getNextOpenPort()
-
-        reposeEndpoint1 = "http://localhost:${reposePort1}"
-        reposeEndpoint2 = "http://localhost:${reposePort2}"
-
-        def params = properties.getDefaultTemplateParams()
-        params += [
-                'reposePort1'      : reposePort1,
-                'reposePort2'      : reposePort2,
-                'repose.node.id'   : 'node1',
-                'datastorePort1'   : dataStorePort1,
-                'datastorePort2'   : dataStorePort2
+        def secondPort = PortFinder.instance.nextOpenPort
+        secondEndpoint = "http://localhost:$secondPort"
+        def params = properties.defaultTemplateParams + [
+            reposePort1: properties.reposePort,
+            reposePort2: secondPort,
+            'repose.node.id': 'node1',
+            datastorePort1: PortFinder.instance.nextOpenPort,
+            datastorePort2: PortFinder.instance.nextOpenPort
         ]
+        def configs = repose.configurationProvider
+        configs.applyConfigs('common', params)
+        configs.applyConfigs('features/services/datastore/multinode', params)
+        configs.applyConfigs('features/services/datastore/multinode/clientauth', params)
 
-        def configTemplates = properties.getConfigTemplates()
-        def configDirectory = properties.getConfigDirectory()
-        def config = new ReposeConfigurationProvider(configDirectory, configTemplates)
-        config.applyConfigs("common", params)
-        config.applyConfigs("features/services/datastore/multinode", params)
-        config.applyConfigs("features/services/datastore/multinode/clientauth", params)
-
-        reposeLogSearch.cleanLog()
         deproxy = new Deproxy()
         deproxy.addEndpoint(properties.targetPort)
-
-        def reposeJar = properties.getReposeJar()
-
-        repose1 = new ReposeValveLauncher(config, reposeJar, reposeEndpoint1, configDirectory,  reposePort1)
-        repose1.enableDebug()
-        repose1.start(clusterId: "repose1", nodeId: "node1")
-        reposeLogSearch.awaitByString("node1 -- Repose ready", 1, MAX_STARTUP_TIME, TimeUnit.SECONDS)
-        reposeLogSearch.awaitByString("node2 -- Repose ready", 1, MAX_STARTUP_TIME, TimeUnit.SECONDS)
-    }
-
-    def "Test repose container with multi-nodes"() {
-        given:
-        MessageChain mc
-        def user = UUID.randomUUID().toString()
-
-        // This tests rate limit share between 2 nodes which is accomplished using the dist datastore.
-        when: "the request hit the first node using up all limit"
-        3.times {
-            mc = deproxy.makeRequest(url: reposeEndpoint1 + "/test", headers: ['X-PP-USER': user])
-            if (mc.receivedResponse.code != "200") {
-                throw new SpockAssertionError("Expected 200 response from repose but was " + mc.receivedResponse.code)
-            }
+        reposeLogSearch.cleanLog()
+        repose.start(nodeId: 'node1')
+        ['node1', 'node2'].each { node ->
+            reposeLogSearch.awaitByString("$node -- Repose ready", 1, MAX_STARTUP_TIME, TimeUnit.SECONDS)
         }
-        mc = deproxy.makeRequest(url: reposeEndpoint2 + "/test", headers: ['X-PP-USER': user])
-
-        then: "the request hit second node will be rate limit"
-        mc.receivedResponse.code == "413"
     }
 
-    def cleanupSpec() {
-        repose2?.stop()
-        repose1?.stop()
-        deproxy?.shutdown()
+    def "two nodes in one container share the same rate limit"() {
+        given:
+        def headers = ['X-PP-USER': UUID.randomUUID().toString()]
+
+        when:
+        def first = (1..3).collect { deproxy.makeRequest(url: "$reposeEndpoint/test", headers: headers) }
+        def blocked = deproxy.makeRequest(url: "$secondEndpoint/test", headers: headers)
+
+        then:
+        first*.receivedResponse*.code == ['200', '200', '200']
+        first.every { it.handlings.size() == 1 }
+        blocked.receivedResponse.code == '413'
+        blocked.handlings.empty
     }
 }

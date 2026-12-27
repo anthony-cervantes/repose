@@ -23,11 +23,7 @@ import org.apache.commons.lang3.StringUtils
 import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
 
-/**
- *  Connection framework tests ported over from python
- */
 @Tag("scaffold.category.Core")
 class ConnectionFrameworkTest extends ReposeValveTest {
 
@@ -43,67 +39,26 @@ class ConnectionFrameworkTest extends ReposeValveTest {
         waitUntilReadyToServiceRequests()
     }
 
-    def "When accept header is absent"() {
-        setup:
-        MessageChain messageChain
-        def headers = ["Host": "localhost:" + String.valueOf(repose.reposePort), "User-Agent": deproxy.VERSION_STRING]
+    def "forward the Accept header when its value is #accept"() {
+        given:
+        def headers = ['Host': "localhost:$properties.reposePort", 'User-Agent': deproxy.VERSION_STRING]
+        if (accept != null) headers.Accept = accept
 
         when:
-        messageChain = deproxy.makeRequest(url: reposeEndpoint + "/", headers: headers, addDefaultHeaders: false)
+        def chain = deproxy.makeRequest(url: reposeEndpoint + '/', headers: headers, addDefaultHeaders: false)
 
         then:
-        !messageChain.handlings[0].request.headers.contains("accept")
-    }
+        chain.handlings.size() == 1
+        def forwarded = chain.handlings.first().request.headers
+        if (accept == null) {
+            assert !forwarded.contains('accept')
+        } else if (accept.empty) {
+            assert StringUtils.isBlank(forwarded.getFirstValue('accept'))
+        } else {
+            assert forwarded.getFirstValue('accept') == accept
+        }
 
-    def "When accept header is empty"() {
-        setup:
-        MessageChain messageChain
-        def headers = ["Host"  : "localhost:" + String.valueOf(repose.reposePort), "User-Agent": deproxy.VERSION_STRING,
-                       "Accept": ""]
-
-        when:
-        messageChain = deproxy.makeRequest(url: reposeEndpoint + "/", headers: headers, addDefaultHeaders: false)
-
-        then:
-        StringUtils.isBlank(messageChain.handlings[0].request.headers.getFirstValue("accept"))
-    }
-
-    def "When accept header is asterisks"() {
-        setup:
-        MessageChain messageChain
-        def headers = ["Host"  : "localhost:" + String.valueOf(repose.reposePort), "User-Agent": deproxy.VERSION_STRING,
-                       "Accept": "*/*"]
-
-        when:
-        messageChain = deproxy.makeRequest(url: reposeEndpoint + "/", headers: headers, addDefaultHeaders: false)
-
-        then:
-        messageChain.handlings[0].request.headers.getFirstValue("accept").equals("*/*")
-    }
-
-    def "When accept header is type asterisk"() {
-        setup:
-        MessageChain messageChain
-        def headers = ["Host"  : "localhost:" + String.valueOf(repose.reposePort), "User-Agent": deproxy.VERSION_STRING,
-                       "Accept": "text/*"]
-
-        when:
-        messageChain = deproxy.makeRequest(url: reposeEndpoint + "/", headers: headers, addDefaultHeaders: false)
-
-        then:
-        messageChain.handlings[0].request.headers.getFirstValue("accept").equals("text/*")
-    }
-
-    def "When accept header is subtype"() {
-        setup:
-        MessageChain messageChain
-        def headers = ["Host"  : "localhost:" + String.valueOf(repose.reposePort), "User-Agent": deproxy.VERSION_STRING,
-                       "Accept": "text/plain"]
-
-        when:
-        messageChain = deproxy.makeRequest(url: reposeEndpoint + "/", headers: headers, addDefaultHeaders: false)
-
-        then:
-        messageChain.handlings[0].request.headers.getFirstValue("accept").equals("text/plain")
+        where:
+        accept << [null, '', '*/*', 'text/*', 'text/plain']
     }
 }

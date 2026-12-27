@@ -48,7 +48,6 @@ class AddHeadersTest extends ReposeValveTest {
         repose.configurationProvider.applyConfigs("features/filters/splitheaders", params)
         repose.configurationProvider.applyConfigs("features/filters/splitheaders/addHeader", params)
 
-        repose.enableDebug()
         repose.start(killOthersBeforeStarting: false, waitOnJmxAfterStarting: false)
         repose.waitForNon500FromUrl(url)
     }

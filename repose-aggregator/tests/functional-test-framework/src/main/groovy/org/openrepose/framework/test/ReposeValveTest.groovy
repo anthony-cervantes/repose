@@ -65,7 +65,6 @@ abstract class ReposeValveTest extends Specification {
         ReposeConfigurationProvider reposeConfigProvider = new ReposeConfigurationProvider(properties)
 
         repose = new ReposeValveLauncher(reposeConfigProvider, properties)
-        repose.enableDebug()
         reposeLogSearch = new ReposeLogSearch(logFile)
     }
 

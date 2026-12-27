@@ -36,17 +36,11 @@ import static org.linkedin.groovy.util.concurrent.GroovyConcurrentUtils.waitForC
 
 class ReposeValveLauncher extends ReposeLauncher {
 
-    boolean debugEnabled
-    boolean doSuspend
-    String reposeJar
-    String configDir
-
-    def reposeEndpoint
-    int reposePort
-
+    final String reposeJar
+    final String configDir
+    final ReposeConfigurationProvider configurationProvider
     JmxClient jmx
-    def jmxPort = null
-    def debugPort = null
+    Integer jmxPort
     private final Map<String, String> additionalEnvironment = [:]
 
     // Parallel Gradle workers may be running their own Repose instances.
@@ -57,28 +51,10 @@ class ReposeValveLauncher extends ReposeLauncher {
     static def DEFAULT_REPOSE_XMX = "1024M"
     static def DEFAULT_REPOSE_XMS = "512M"
 
-    ReposeConfigurationProvider configurationProvider
-
-    ReposeValveLauncher(ReposeConfigurationProvider configurationProvider,
-                        TestProperties properties) {
-        this(configurationProvider,
-                properties.reposeJar,
-                properties.reposeEndpoint,
-                properties.configDirectory,
-                properties.reposePort
-        )
-    }
-
-    ReposeValveLauncher(ReposeConfigurationProvider configurationProvider,
-                        String reposeJar,
-                        String reposeEndpoint,
-                        String configDir,
-                        int reposePort) {
+    ReposeValveLauncher(ReposeConfigurationProvider configurationProvider, TestProperties properties) {
         this.configurationProvider = configurationProvider
-        this.reposeJar = reposeJar
-        this.reposeEndpoint = reposeEndpoint
-        this.reposePort = reposePort
-        this.configDir = configDir
+        this.reposeJar = properties.reposeJar
+        this.configDir = properties.configDirectory
     }
 
     @Override
@@ -121,11 +97,6 @@ class ReposeValveLauncher extends ReposeLauncher {
             '-Dcom.sun.management.jmxremote.ssl=false',
             '-Dcom.sun.management.jmxremote.local.only=true'
         ]
-        if (debugEnabled) {
-            debugPort = debugPort ?: PortFinder.instance.getNextOpenPort()
-            command << "-agentlib:jdwp=transport=dt_socket,address=$debugPort,server=y,suspend=${doSuspend ? 'y' : 'n'}"
-            if (doSuspend) println("Connect the debugger to port $debugPort to continue")
-        }
 
         def coverage = System.getProperty('jacocoArguments')
         if (coverage) command << coverage
@@ -194,17 +165,6 @@ class ReposeValveLauncher extends ReposeLauncher {
                 throw new TimeoutException("Repose did not shut down within ${timeout}ms")
             }
         }
-    }
-
-    @Override
-    void enableDebug() {
-        this.debugEnabled = true
-    }
-
-    @Override
-    void enableSuspend() {
-        this.debugEnabled = true
-        this.doSuspend = true
     }
 
     void addToEnvironment(String key, String value) {

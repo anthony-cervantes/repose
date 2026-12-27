@@ -55,4 +55,13 @@ so another worker can shut down and clean up safely.
 HTML reports are written to `build/reports/tests/integrationTest` and XML results
 to `build/test-results/integrationTest`.
 
+Valve starts without a debugger by default. To attach one during a single-node test,
+pass JVM options through `-PjavaArguments` and connect to the selected loopback port.
+
+[source,shell]
+----
+./gradlew :repose-aggregator:tests:functional-tests:integrationTest -Prun=smoke \
+  '-PjavaArguments=-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5005'
+----
+
 For framework setup, see <<../recipes/functional-test-framework.adoc#,Functional Test Framework>>.
