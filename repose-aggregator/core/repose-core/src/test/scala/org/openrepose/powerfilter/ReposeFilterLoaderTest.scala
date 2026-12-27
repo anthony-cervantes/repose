@@ -40,10 +40,10 @@ import org.openrepose.core.services.deploy.ApplicationDeploymentEvent.APPLICATIO
 import org.openrepose.core.services.deploy.{ApplicationDeploymentEvent, ArtifactManager}
 import org.openrepose.core.services.event.EventService
 import org.openrepose.core.services.event.impl.SimpleEvent
-import org.openrepose.core.services.healthcheck.{HealthCheckService, HealthCheckServiceProxy}
+import org.openrepose.core.services.healthcheck.{HealthCheckService, HealthCheckServiceProxy, Severity}
 import org.openrepose.core.services.jmx.ConfigurationInformation
 import org.openrepose.core.systemmodel.config.{SystemModel, TracingHeaderConfig, Filter => FilterConfig}
-import org.openrepose.powerfilter.ReposeFilterLoader.{FilterContext, FilterContextList, FilterContextRegistrar}
+import org.openrepose.powerfilter.ReposeFilterLoader.{ApplicationDeploymentHealthReport, FilterContext, FilterContextList, FilterContextRegistrar}
 import org.openrepose.powerfilter.ReposeFilterLoaderTest._
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
@@ -138,6 +138,18 @@ class ReposeFilterLoaderTest extends FunSpec with Matchers with MockitoSugar wit
   }
 
   describe("onEvent") {
+    it("should report duplicate applications until they are removed") {
+      def update(names: String*): Unit =
+        reposeFilterLoader.onEvent(new SimpleEvent(APPLICATION_COLLECTION_MODIFIED, names.asJava, eventService))
+
+      update("one", "two", "two")
+      verify(healthCheckServiceProxy).reportIssue(isEq(ApplicationDeploymentHealthReport), any[String], isEq(Severity.BROKEN))
+      verify(healthCheckServiceProxy, never).resolveIssue(ApplicationDeploymentHealthReport)
+      update("two")
+      verify(healthCheckServiceProxy).resolveIssue(ApplicationDeploymentHealthReport)
+    }
+
+
     Seq(
       ("", true, 1),
       (" not", false, 0)
@@ -171,8 +183,18 @@ class ReposeFilterLoaderTest extends FunSpec with Matchers with MockitoSugar wit
       assertTrue("The FilterContextList should be empty.", reposeFilterLoader.getFilterContextList.isEmpty)
     }
 
-    //TODO: can't test this without mocking the entire classloader mechanism :(
-    ignore("should return a populated list if the internals have all been configured") {
+    it("should make a configured chain available until the loader shuts down") {
+      when(artifactManager.allArtifactsLoaded()).thenReturn(true)
+      val systemModel = systemModelString(SystemModelXml)
+      systemModel.setFilters(null)
+      reposeFilterLoader.setServletContext(mock[ServletContext])
+      reposeFilterLoader.configurationUpdated(systemModel)
+
+      val chain = reposeFilterLoader.getFilterContextList.value
+      chain.filterContexts shouldBe empty
+      reposeFilterLoader.destroy()
+      reposeFilterLoader.getFilterContextList shouldBe empty
+      chain.close()
     }
   }
 
@@ -252,7 +274,22 @@ class ReposeFilterLoaderTest extends FunSpec with Matchers with MockitoSugar wit
       }
 
       describe("close") {
-        it("should destroy the filters if there there are no bound Filter Context Lists") {
+        it("should wait for every request and destroy each filter once") {
+          beforeEachInnerClass()
+          val one = filterContextRegistrar.bind()
+          val two = filterContextRegistrar.bind()
+
+          filterContextRegistrar.close()
+          one.close()
+          one.close()
+          verify(fooFilter, never).destroy()
+          two.close()
+          two.close()
+          filterContextRegistrar.close()
+          verify(fooFilter).destroy()
+        }
+
+        it("should destroy the filters if there are no bound Filter Context Lists") {
           beforeEachInnerClass()
           filterContextRegistrar.close()
           verify(fooFilter).destroy()

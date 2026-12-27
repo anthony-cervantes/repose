@@ -125,9 +125,8 @@ class ReposeFilterChain(val filterChain: List[FilterContext],
 
     val scope = ScopeHelper.startActive(tracer, tracer.buildSpan(s"Filter $filter"))
 
-    requestProcess(request, response)
-
-    scope.close()
+    try requestProcess(request, response)
+    finally scope.close()
 
     val elapsedTime = System.currentTimeMillis() - startTime
     optMetricRegistry.foreach(_.timer(MetricRegistry.name(FilterProcessingMetric, filter)).update(elapsedTime, TimeUnit.MILLISECONDS))
