@@ -21,11 +21,17 @@ package org.openrepose.core.servlet.boot.event;
 
 import org.junit.Before;
 import org.junit.Test;
+import org.openrepose.core.services.event.Event;
 import org.openrepose.core.services.event.EventDispatcher;
 import org.openrepose.core.services.event.EventListener;
 import org.openrepose.core.services.event.EventService;
 import org.openrepose.core.services.event.EventServiceImpl;
+import org.openrepose.core.services.event.PowerProxyEventKernel;
+import org.openrepose.core.services.threading.impl.ThreadingServiceImpl;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.*;
@@ -158,6 +164,78 @@ public class EventServiceImplTest {
     }
 
     @Test
+    public void shouldDispatchEachSubscriptionOnlyOnceAndPreserveOrder() throws InterruptedException {
+        AtomicInteger calls = new AtomicInteger();
+        EventListener<TestEvent, String> listener = event -> calls.incrementAndGet();
+        manager.listen(listener, TestEvent.ONE, TestEvent.ONE);
+        manager.listen(listener, TestEvent.ONE, TestEvent.TWO);
+        manager.newEvent(TestEvent.ONE, "first");
+        manager.newEvent(TestEvent.TWO, "second");
+
+        EventDispatcher first = manager.nextDispatcher();
+        assertEquals("first", first.getEvent().payload());
+        first.dispatch();
+        assertEquals(1, calls.get());
+        EventDispatcher second = manager.nextDispatcher();
+        assertEquals("second", second.getEvent().payload());
+        second.dispatch();
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    public void shouldLetListenersUnsubscribeDuringDispatch() throws InterruptedException {
+        AtomicInteger calls = new AtomicInteger();
+        class OneShot implements EventListener<TestEvent, String> {
+            @Override
+            public void onEvent(Event<TestEvent, String> event) {
+                calls.incrementAndGet();
+                manager.squelch(this, TestEvent.class);
+            }
+        }
+        manager.listen(new OneShot(), TestEvent.class);
+        manager.listen(new OneShot(), TestEvent.class);
+        manager.newEvent(TestEvent.ONE, "");
+        manager.newEvent(TestEvent.TWO, "");
+        manager.nextDispatcher().dispatch();
+        manager.nextDispatcher().dispatch();
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    public void shouldHandleEnumConstantsWithTheirOwnClassBodies() throws InterruptedException {
+        manager.listen(event -> eventFiredTracker = true, OtherTestEvent.class);
+        manager.newEvent(OtherTestEvent.EVENT_OCCURRED, "");
+        manager.nextDispatcher().dispatch();
+        assertTrue(eventFiredTracker);
+    }
+
+    @Test(timeout = 10000)
+    public void shouldStopTheKernelWhileItWaitsForEvents() throws InterruptedException {
+        AtomicReference<Thread> worker = new AtomicReference<>();
+        PowerProxyEventKernel kernel = new PowerProxyEventKernel(manager, new ThreadingServiceImpl() {
+            @Override
+            public Thread newThread(Runnable task, String name) {
+                Thread thread = super.newThread(task, name);
+                thread.setDaemon(true);
+                worker.set(thread);
+                return thread;
+            }
+        });
+        CountDownLatch delivered = new CountDownLatch(1);
+        manager.listen(event -> delivered.countDown(), TestEvent.ONE);
+        kernel.init();
+        try {
+            manager.newEvent(TestEvent.ONE, "");
+            assertTrue(delivered.await(5, TimeUnit.SECONDS));
+            kernel.destroy();
+            assertFalse(worker.get().isAlive());
+            kernel.destroy();
+        } finally {
+            worker.get().interrupt();
+        }
+    }
+
+    @Test
     public void shouldBlockWhenNoEventsAreAvailable() throws InterruptedException {
         final OtherTestEvent sentEvent = OtherTestEvent.EVENT_OCCURRED;
         final AtomicReference<Enum> receivedEvent = new AtomicReference<>();
@@ -192,6 +270,6 @@ public class EventServiceImplTest {
     }
 
     public enum OtherTestEvent {
-        EVENT_OCCURRED
+        EVENT_OCCURRED { }
     }
 }

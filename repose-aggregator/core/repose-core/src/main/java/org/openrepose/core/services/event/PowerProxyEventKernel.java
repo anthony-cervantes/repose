@@ -38,7 +38,7 @@ public class PowerProxyEventKernel implements Runnable, Destroyable {
 
     private final EventService eventManager;
     private final ThreadingService threadingService;
-    private volatile boolean shouldContinue;
+    private volatile boolean shouldContinue = true;
 
     private DestroyableThreadWrapper eventKernelThread;
 
@@ -51,36 +51,26 @@ public class PowerProxyEventKernel implements Runnable, Destroyable {
 
     @PostConstruct
     public void init() {
-        eventKernelThread = new DestroyableThreadWrapper(threadingService.newThread(this, "Event Kernel Thread"), this);
+        Thread worker = threadingService.newThread(this, "Event Kernel Thread");
+        eventKernelThread = new DestroyableThreadWrapper(worker, () -> shouldContinue = false);
         eventKernelThread.start();
     }
 
     @Override
     public void run() {
-        shouldContinue = true;
-
         try {
             while (shouldContinue) {
                 final EventDispatcher dispatcher = eventManager.nextDispatcher();
 
-                if (LOG.isDebugEnabled()) {
-                    final Enum eventType = dispatcher.getEvent().type();
-
-                    LOG.debug("Dispatching event: " + eventType.getClass().getSimpleName() + "." + eventType.name());
-                }
-
+                Enum<?> type = dispatcher.getEvent().type();
+                LOG.debug("Dispatching event: {}.{}", type.getDeclaringClass().getSimpleName(), type.name());
                 try {
                     dispatcher.dispatch();
                 } catch (Exception ex) {
-                    LOG.error("Exception caught while dispatching event, \""
-                            + dispatcher.getEvent().type().getClass().getSimpleName() + "$" + dispatcher.getEvent().type().name()
-                            + "\" - Reason: " + ex.getMessage(), ex);
+                    LOG.error("Exception caught while dispatching event {}.{}", type.getDeclaringClass().getSimpleName(), type.name(), ex);
                 }
             }
         } catch (InterruptedException ie) {
-            LOG.warn("Event kernel received an interrupt. Exiting event kernel loop.", ie);
-            shouldContinue = false;
-
             Thread.currentThread().interrupt();
         }
     }
@@ -88,7 +78,6 @@ public class PowerProxyEventKernel implements Runnable, Destroyable {
     @Override
     @PreDestroy
     public void destroy() {
-        shouldContinue = false;
         eventKernelThread.destroy();
     }
 }

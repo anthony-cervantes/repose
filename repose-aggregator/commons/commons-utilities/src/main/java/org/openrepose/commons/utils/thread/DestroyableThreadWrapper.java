@@ -20,15 +20,13 @@
 package org.openrepose.commons.utils.thread;
 
 import org.openrepose.commons.utils.Destroyable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public class DestroyableThreadWrapper implements Destroyable {
 
-    private static final Logger LOG = LoggerFactory.getLogger(DestroyableThreadWrapper.class);
-    private static final int WAIT_TIME = 15;
     private final Thread threadReference;
     private final Destroyable threadLogic;
+    private boolean destroyed;
+
     public DestroyableThreadWrapper(Thread threadReference, Destroyable threadLogic) {
         if (threadReference == null || threadLogic == null) {
             throw new IllegalArgumentException("References for creating a destroyable thread reference must not be null."
@@ -43,29 +41,31 @@ public class DestroyableThreadWrapper implements Destroyable {
         return new DestroyableThreadWrapper(new Thread(threadLogic), threadLogic);
     }
 
-    public void start() {
-        // Was it started?
-        if (threadReference.getState() != Thread.State.NEW) {
-            throw new IllegalStateException("Thread already started. Thread object: " + threadReference);
+    public synchronized void start() {
+        if (destroyed || threadReference.getState() != Thread.State.NEW) {
+            throw new IllegalStateException("Thread cannot be started: " + threadReference);
         }
-
         threadReference.start();
     }
 
     @Override
-    public synchronized void destroy() {
-        threadLogic.destroy();
+    public void destroy() {
+        synchronized (this) {
+            if (destroyed) {
+                return;
+            }
+            destroyed = true;
+        }
 
-        // Was it started?
-        if (threadReference.getState() != Thread.State.NEW) {
-            threadReference.interrupt();
-
-            while (threadReference.getState() != Thread.State.TERMINATED) {
+        try {
+            threadLogic.destroy();
+        } finally {
+            if (threadReference != Thread.currentThread() && threadReference.isAlive()) {
+                threadReference.interrupt();
                 try {
-                    wait(WAIT_TIME);
+                    threadReference.join();
                 } catch (InterruptedException ie) {
-                    LOG.error("Caught an interrupted exception while waiting for thread death.", ie);
-                    break;
+                    Thread.currentThread().interrupt();
                 }
             }
         }
