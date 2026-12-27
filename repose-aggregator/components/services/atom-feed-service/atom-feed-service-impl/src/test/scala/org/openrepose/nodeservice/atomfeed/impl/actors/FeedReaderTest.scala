@@ -39,7 +39,7 @@ import org.apache.pekko.actor.ActorSystem
 import org.junit.runner.RunWith
 import org.mockito.{AdditionalAnswers, ArgumentCaptor}
 import org.mockito.ArgumentMatchers.{any, anyString}
-import org.mockito.Mockito.{reset, verify, when}
+import org.mockito.Mockito.{verify, when}
 import org.openrepose.commons.utils.logging.TracingKey
 import org.openrepose.core.services.httpclient.{HttpClientService, HttpClientServiceClient}
 import org.openrepose.docs.repose.atom_feed_service.v1.EntryOrderType
@@ -59,7 +59,7 @@ import scala.concurrent.duration._
 class FeedReaderTest
   extends TestKit(ActorSystem("FeedReaderTest")) with FunSuiteLike with BeforeAndAfterEach with MockitoSugar with AtomFeedTestKit {
 
-  val mockAuthRequestFactory = mock[AuthenticatedRequestFactory]
+  private var mockAuthRequestFactory: AuthenticatedRequestFactory = _
   var notifierProbe: TestProbe = _
   val abdera = Abdera.getInstance()
 
@@ -74,13 +74,25 @@ class FeedReaderTest
   var mockSpan: Span = _
 
   override def afterEach(): Unit = {
-    Option(actorRef).foreach(system.stop)
-    Option(client).foreach(_.close())
-    Option(mockAtomFeedService).foreach(_.close())
-    super.afterEach()
+    try {
+      // A scheduled poll can still be using the client when the test completes.
+      Option(actorRef).foreach { reader =>
+        watch(reader)
+        system.stop(reader)
+        expectTerminated(reader, 10.seconds)
+      }
+    } finally {
+      try Option(client).foreach(_.close())
+      finally {
+        try Option(mockAtomFeedService).foreach(_.close())
+        finally super.afterEach()
+      }
+    }
   }
 
-  override def beforeEach() = {
+  override def beforeEach(): Unit = {
+    super.beforeEach()
+    actorRef = null
     notifierProbe = TestProbe()
     mockHttpClientService = mock[HttpClientService]
     client = HttpClients.createDefault()
@@ -99,7 +111,7 @@ class FeedReaderTest
     when(mockSpanBuilder.start()).thenReturn(mockSpan)
     when(mockTracer.activateSpan(mockSpan)).thenReturn(mockScope)
 
-    reset(mockAuthRequestFactory)
+    mockAuthRequestFactory = mock[AuthenticatedRequestFactory]
     when(mockAuthRequestFactory.authenticateRequest(any[FeedReadRequest], any[AuthenticationRequestContext]))
       .thenAnswer(AdditionalAnswers.returnsFirstArg())
 
