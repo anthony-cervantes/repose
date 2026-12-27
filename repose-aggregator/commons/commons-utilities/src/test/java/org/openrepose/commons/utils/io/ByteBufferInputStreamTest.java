@@ -20,13 +20,9 @@
 package org.openrepose.commons.utils.io;
 
 import org.junit.Before;
-import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.experimental.runners.Enclosed;
 import org.junit.runner.RunWith;
-import org.mockito.ArgumentMatcher;
-import org.mockito.invocation.InvocationOnMock;
-import org.mockito.stubbing.Answer;
 import org.openrepose.commons.utils.io.buffer.ByteBuffer;
 import org.openrepose.commons.utils.io.buffer.CyclicByteBuffer;
 
@@ -38,69 +34,11 @@ import static org.mockito.Mockito.*;
 @RunWith(Enclosed.class)
 public class ByteBufferInputStreamTest {
 
-    public static byte[] anyByteArray() {
-        return argThat(new IsByteArray());
-    }
-
-    /**
-     * Test of read method, of class ByteBufferInputStream.
-     */
-    @Test
-    public void testRead_byteArr() throws Exception {
-        System.out.println("read");
-        byte[] b = null;
-        ByteBufferInputStream instance = null;
-        int expResult = 0;
-        int result = instance.read(b);
-        assertEquals(expResult, result);
-        // TODO review the generated test code and remove the default call to fail.
-        fail("The test case is a prototype.");
-    }
-
-    /**
-     * Test of read method, of class ByteBufferInputStream.
-     */
-    @Test
-    public void testRead_3args() throws Exception {
-        System.out.println("read");
-        byte[] b = null;
-        int off = 0;
-        int len = 0;
-        ByteBufferInputStream instance = null;
-        int expResult = 0;
-        int result = instance.read(b, off, len);
-        assertEquals(expResult, result);
-        // TODO review the generated test code and remove the default call to fail.
-        fail("The test case is a prototype.");
-    }
-
-    /**
-     * Test of skip method, of class ByteBufferInputStream.
-     */
-    @Test
-    public void testSkip() throws Exception {
-        System.out.println("skip");
-        long n = 0L;
-        ByteBufferInputStream instance = null;
-        long expResult = 0L;
-        long result = instance.skip(n);
-        assertEquals(expResult, result);
-        // TODO review the generated test code and remove the default call to fail.
-        fail("The test case is a prototype.");
-    }
-
     public static class WhenStreamIsClosed {
-
-        private ByteBuffer buffer;
-        private ByteBufferInputStream stream;
+        private final ByteBufferInputStream stream = new ByteBufferInputStream(new CyclicByteBuffer());
 
         @Before
         public void setUp() throws IOException {
-            buffer = mock(ByteBuffer.class);
-
-            when(buffer.available()).thenReturn(10);
-
-            stream = new ByteBufferInputStream(buffer);
             stream.close();
         }
 
@@ -111,14 +49,12 @@ public class ByteBufferInputStreamTest {
 
         @Test(expected = IOException.class)
         public void shouldThrowExceptionWhenReadingByteBuffer() throws IOException {
-            byte[] bytes = new byte[0];
-            stream.read(bytes);
+            stream.read(new byte[0]);
         }
 
         @Test(expected = IOException.class)
         public void shouldThrowExceptionWhenReadingByteBufferWithOffset() throws IOException {
-            byte[] bytes = new byte[0];
-            stream.read(bytes, 0, 10);
+            stream.read(new byte[1], 0, 1);
         }
 
         @Test(expected = IOException.class)
@@ -131,213 +67,143 @@ public class ByteBufferInputStreamTest {
             stream.available();
         }
 
-        @Test(expected = IOException.class)
-        public void shouldThrowExceptionWhenClosing() throws IOException {
+        @Test
+        public void shouldAllowRepeatedClose() throws IOException {
             stream.close();
+            assertTrue(stream.isFinished());
+            assertFalse(stream.isReady());
         }
     }
 
     public static class WhenSkippingData {
-
-        private static final int MAGIC_SKIP = 42;
-        private ByteBuffer buffer;
-        private ByteBufferInputStream stream;
-
-        @Before
-        public void setUp() {
-            buffer = mock(ByteBuffer.class);
-
-            when(buffer.available()).thenReturn(10);
-            when(buffer.skip(anyInt())).thenAnswer(new CustomSkipAnswer());
-
-            stream = new ByteBufferInputStream(buffer);
-        }
+        private final ByteBuffer buffer = mock(ByteBuffer.class);
+        private final ByteBufferInputStream stream = new ByteBufferInputStream(buffer);
 
         @Test
         public void shouldIgnoreZeroSkip() throws IOException {
-            int expected = 0;
-            assertEquals(expected, stream.skip(0));
-            verify(buffer, times(0)).skip(anyInt());
+            assertEquals(0, stream.skip(0));
+            verifyNoInteractions(buffer);
         }
 
         @Test
         public void shouldIgnoreNegativeSkip() throws IOException {
-            int expected = 0;
-            assertEquals(expected, stream.skip(-10));
-            verify(buffer, times(0)).skip(anyInt());
+            assertEquals(0, stream.skip(-10));
+            verifyNoInteractions(buffer);
         }
 
         @Test
         public void shouldExitIfZeroSkipped() throws IOException {
-            int expected = 0;
-            assertEquals(expected, stream.skip(MAGIC_SKIP));
-            verify(buffer, times(1)).skip(anyInt());
+            assertEquals(0, stream.skip(42));
+            verify(buffer).skip(42);
         }
 
         @Test
         public void shouldPassSkipValueToBuffer() throws IOException {
-            int expected = 10;
-
-            stream.skip(expected);
-
-            verify(buffer).skip(expected);
+            when(buffer.skip(10)).thenReturn(10);
+            assertEquals(10, stream.skip(10));
+            verify(buffer).skip(10);
         }
 
         @Test
         public void shouldCallSkipUntilTotalBytesSkipped() throws IOException {
-            int expected = 100;
-
-            stream.skip(expected);
-
+            when(buffer.skip(anyInt())).thenReturn(10);
+            assertEquals(100, stream.skip(100));
             verify(buffer, times(10)).skip(anyInt());
         }
 
         @Test
         public void shouldNotSkipMoreThanMaxIntBytesAtOnce() throws IOException {
-
-            long expected = 3 * new Long(Integer.MAX_VALUE) + 1;
-            long actual = stream.skip(expected);
-
-            assertEquals("Should skip requested number of bytes", expected, actual);
-            verify(buffer, times(4)).skip(anyInt());
+            when(buffer.skip(anyInt())).thenAnswer(call -> call.getArgument(0));
+            long expected = 3L * Integer.MAX_VALUE + 1;
+            assertEquals(expected, stream.skip(expected));
+            verify(buffer, times(3)).skip(Integer.MAX_VALUE);
+            verify(buffer).skip(1);
         }
 
-        private static class CustomSkipAnswer implements Answer {
-
-            @Override
-            public Object answer(InvocationOnMock invocation) throws Throwable {
-                Object[] args = invocation.getArguments();
-                for (Object arg : args) {
-                    if (arg instanceof Integer) {
-                        int value = (Integer) arg;
-                        if (value == MAGIC_SKIP) {
-                            // magic skip value tells buffer to not skip any values
-                            return 0;
-                        }
-                        if (value > 10 && value <= 100) {
-                            // skip in blocks of 10 when skip value <= 100
-                            return 10;
-                        }
-                        return value;
-                    }
-                }
-
-                return null;
-            }
-        }
-    }
-
-    @Ignore
-    public static class IsByteArray implements ArgumentMatcher<byte[]> {
-
-        @Override
-        public boolean matches(byte[] argument) {
-            boolean result = (argument instanceof byte[]);
-
-            return result;
-        }
-    }
-
-    @Ignore
-    public static class ByteReadAnswer implements Answer {
-
-        @Override
-        public Object answer(InvocationOnMock invocation) throws Throwable {
-
-            // Fill the byte array with integers based on the index
-            int count = 0;
-            Object[] args = invocation.getArguments();
-            for (Object arg : args) {
-                if (arg instanceof byte[]) {
-                    byte[] bytes = (byte[]) arg;
-                    for (int i = 0; i < bytes.length; i++) {
-                        bytes[i] = (byte) i;
-                        count++;
-                    }
-                }
-            }
-            return new Integer(count);
+        @Test
+        public void shouldStopAtTheEndOfTheBuffer() throws IOException {
+            ByteBuffer data = new CyclicByteBuffer();
+            data.put(new byte[]{1, 2, 3});
+            ByteBufferInputStream input = new ByteBufferInputStream(data);
+            assertEquals(3, input.skip(10));
+            assertEquals(-1, input.read());
         }
     }
 
     public static class WhenReadingData {
-
-        private ByteBuffer buffer;
-        private ByteBufferInputStream stream;
-
-        @Before
-        public void setUp() throws IOException {
-            buffer = mock(ByteBuffer.class);
-
-            when(buffer.available()).thenReturn(10);
-            when(buffer.get()).thenReturn((byte) 1);
-            when(buffer.get(anyByteArray())).thenAnswer(new ByteReadAnswer());
-            when(buffer.get(anyByteArray(), anyInt(), anyInt())).thenAnswer(new ByteReadAnswer());
-
-            stream = new ByteBufferInputStream(buffer);
-        }
+        private final ByteBuffer buffer = new CyclicByteBuffer();
+        private final ByteBufferInputStream stream = new ByteBufferInputStream(buffer);
 
         @Test
-        public void shouldStopReadingOnNoBytesRemaining() throws Exception {
-            final byte[] bytes = new byte[]{1, 2, 3};
-            ByteBuffer localBuffer = new CyclicByteBuffer();
-            localBuffer.put(bytes);
-
-            stream = new ByteBufferInputStream(localBuffer.copy());
-
-            for (int c = 0; c < 4; c++) {
-                if (c == 3) {
-                    assertEquals(-1, stream.read());
-                } else {
-                    assertEquals(bytes[c], stream.read());
-                }
-            }
+        public void shouldStopReadingOnNoBytesRemaining() throws IOException {
+            buffer.put(new byte[]{1, 2, 3});
+            assertArrayEquals(new byte[]{1, 2, 3}, stream.readAllBytes());
+            assertTrue(stream.isFinished());
+            assertEquals(-1, stream.read());
+            assertEquals(-1, stream.read(new byte[1]));
         }
 
         @Test
         public void shouldNotSupportMark() {
-            assertFalse("Should not support marking", stream.markSupported());
+            assertFalse(stream.markSupported());
         }
 
         @Test
         public void shouldReturnAvailableIfSourceHasDataAvailable() throws IOException {
-            int expected = 10;
-
-            assertEquals("Should have data available", expected, stream.available());
-            verify(buffer).available();
+            buffer.put(new byte[10]);
+            assertEquals(10, stream.available());
+            assertFalse(stream.isFinished());
         }
 
         @Test
         public void shouldReturnOneByteWhenReading() throws IOException {
-            byte expected = 1;
-            assertEquals(expected, stream.read());
-            verify(buffer).get();
+            buffer.put((byte) 1);
+            assertEquals(1, stream.read());
         }
 
-        private void checkArrayValues(byte[] array) {
-            for (int i = 0; i < array.length; i++) {
-                assertEquals((byte) i, array[i]);
+        @Test
+        public void shouldDistinguishEveryUnsignedByteFromTheEndOfStream() throws IOException {
+            for (int value = 0; value < 256; value++) {
+                buffer.put((byte) value);
             }
+            for (int value = 0; value < 256; value++) {
+                assertEquals(value, stream.read());
+            }
+            assertEquals(-1, stream.read());
         }
 
         @Test
         public void shouldFillByteArray() throws IOException {
-            byte[] array = new byte[5];
-            assertEquals(array.length, stream.read(array));
-
-            checkArrayValues(array);
-
-            verify(buffer).get(anyByteArray());
+            byte[] expected = {0, 1, 2, 3, 4};
+            buffer.put(expected);
+            byte[] actual = new byte[expected.length];
+            assertEquals(expected.length, stream.read(actual));
+            assertArrayEquals(expected, actual);
         }
 
         @Test
         public void shouldPassOffsetAndLength() throws IOException {
-            byte[] array = new byte[5];
-            assertEquals(array.length, stream.read(array, 2, 5));
+            buffer.put(new byte[]{1, 2, 3, 4});
+            byte[] bytes = new byte[5];
+            assertEquals(2, stream.read(bytes, 2, 2));
+            assertArrayEquals(new byte[]{0, 0, 1, 2, 0}, bytes);
+            assertEquals(3, stream.read());
+        }
 
-            checkArrayValues(array);
+        @Test
+        public void shouldReturnZeroForAnEmptyReadEvenAtEndOfStream() throws IOException {
+            assertEquals(0, stream.read(new byte[0]));
+            buffer.put((byte) 42);
+            assertEquals(0, stream.read(new byte[1], 1, 0));
+            assertEquals(42, stream.read());
+        }
 
-            verify(buffer).get(anyByteArray(), eq(2), eq(5));
+        @Test
+        public void shouldRejectInvalidOffsetsEvenAtEndOfStream() {
+            byte[] bytes = new byte[2];
+            assertThrows(IndexOutOfBoundsException.class, () -> stream.read(bytes, -1, 1));
+            assertThrows(IndexOutOfBoundsException.class, () -> stream.read(bytes, 1, 2));
+            assertThrows(IndexOutOfBoundsException.class, () -> stream.read(bytes, 0, -1));
         }
     }
 }

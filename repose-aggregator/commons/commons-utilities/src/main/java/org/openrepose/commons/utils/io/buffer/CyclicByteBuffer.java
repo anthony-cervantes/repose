@@ -20,20 +20,22 @@
 package org.openrepose.commons.utils.io.buffer;
 
 import java.io.IOException;
+import java.util.Objects;
 
+/** A growable FIFO. The readable bytes start at head and may wrap once. */
 public class CyclicByteBuffer implements ByteBuffer {
 
     private static final ByteArrayProvider DEFAULT_BYTE_ARRAY_PROVIDER = HeapspaceByteArrayProvider.getInstance();
     private static final int DEFAULT_BUFFER_SIZE = 2048;
+
     private final int initialSize;
     private final ByteArrayProvider byteArrayProvider;
-    private int nextWritableIndex;
-    private int nextReadableIndex;
-    private boolean hasElements;
     private byte[] buffer;
+    private int head;
+    private int size;
 
     public CyclicByteBuffer() {
-        this(DEFAULT_BYTE_ARRAY_PROVIDER, DEFAULT_BUFFER_SIZE, 0, 0, false, false);
+        this(DEFAULT_BUFFER_SIZE, false);
     }
 
     public CyclicByteBuffer(int initialSize, boolean lazyAllocate) {
@@ -44,42 +46,26 @@ public class CyclicByteBuffer implements ByteBuffer {
         this(byteArrayProvider, DEFAULT_BUFFER_SIZE, 0, 0, false, false);
     }
 
-    protected CyclicByteBuffer(ByteArrayProvider byteArrayProvider, int allocationSize, int nextWritableIndex, int nextReadableIndex, boolean hasElements, boolean lazyAllocate) {
-        this.byteArrayProvider = byteArrayProvider;
-        this.nextWritableIndex = nextWritableIndex;
-        this.nextReadableIndex = nextReadableIndex;
-        this.hasElements = hasElements;
-        this.initialSize = allocationSize;
-        if (lazyAllocate) {
-            buffer = null;
-        } else {
-            buffer = byteArrayProvider.allocate(initialSize);
+    protected CyclicByteBuffer(ByteArrayProvider provider, int allocationSize, int nextWritableIndex,
+                               int nextReadableIndex, boolean hasElements, boolean lazyAllocate) {
+        byteArrayProvider = provider;
+        initialSize = allocationSize;
+        head = nextReadableIndex;
+        size = nextWritableIndex - nextReadableIndex;
+        if (size < 0 || (size == 0 && hasElements)) {
+            size += allocationSize;
+        }
+        if (!lazyAllocate) {
+            buffer = provider.allocate(initialSize);
         }
     }
 
-    public CyclicByteBuffer(ByteArrayProvider byteArrayProvider, CyclicByteBuffer byteBuffer) {
-        this.byteArrayProvider = byteArrayProvider;
-        final int readableLength = byteBuffer.available();
-        final int allocationSize = readableLength > 0 && readableLength > DEFAULT_BUFFER_SIZE ? readableLength : DEFAULT_BUFFER_SIZE;
-        initialSize = allocationSize;
-
-        if (byteBuffer.buffer != null) {
-
-            buffer = byteArrayProvider.allocate(allocationSize);
-
-            if (byteBuffer.nextReadableIndex + readableLength > byteBuffer.buffer.length) {
-                final int trimmedLength = byteBuffer.buffer.length - byteBuffer.nextReadableIndex;
-
-                System.arraycopy(byteBuffer.buffer, byteBuffer.nextReadableIndex, buffer, 0, trimmedLength);
-                System.arraycopy(byteBuffer.buffer, 0, buffer, trimmedLength, readableLength - trimmedLength);
-            } else {
-                System.arraycopy(byteBuffer.buffer, byteBuffer.nextReadableIndex, buffer, 0, readableLength);
-            }
+    public CyclicByteBuffer(ByteArrayProvider provider, CyclicByteBuffer source) {
+        this(provider, Math.max(DEFAULT_BUFFER_SIZE, source.size), 0, 0, false, source.buffer == null);
+        size = source.size;
+        if (size > 0) {
+            source.copyTo(buffer, 0, size);
         }
-
-        this.nextReadableIndex = 0;
-        this.nextWritableIndex = (readableLength < allocationSize) ? readableLength : 0;
-        this.hasElements = byteBuffer.available() > 0;
     }
 
     public void allocate() {
@@ -90,144 +76,99 @@ public class CyclicByteBuffer implements ByteBuffer {
 
     @Override
     public void clear() {
-        nextReadableIndex = 0;
-        nextWritableIndex = 0;
-        hasElements = false;
-    }
-
-    @Override
-    public int skip(int len) {
-        allocate();
-        int bytesSkipped = len;
-
-        if (len > available()) {
-            bytesSkipped = available();
-
-            nextReadableIndex = 0;
-            nextWritableIndex = 0;
-        } else {
-            nextReadableIndex = nextReadableIndex + len < buffer.length
-                    ? nextReadableIndex + len
-                    : len - (buffer.length - nextReadableIndex);
-        }
-
-        if (nextReadableIndex == nextWritableIndex) {
-            hasElements = false;
-        }
-
-        return bytesSkipped;
+        head = 0;
+        size = 0;
     }
 
     @Override
     public int available() {
-        if (buffer == null) {
-            return 0;
-        }
-
-        if (nextWritableIndex == nextReadableIndex && hasElements) {
-            return buffer.length;
-        }
-
-        return nextWritableIndex < nextReadableIndex ? nextWritableIndex + (buffer.length - nextReadableIndex) : nextWritableIndex - nextReadableIndex;
+        return size;
     }
 
     @Override
     public int remaining() {
-        if (buffer == null) {
-            return initialSize;
-        }
-
-        if (nextWritableIndex == nextReadableIndex && hasElements) {
-            return 0;
-        }
-
-        return nextWritableIndex < nextReadableIndex ? nextReadableIndex - nextWritableIndex : buffer.length - nextWritableIndex + nextReadableIndex;
+        return (buffer == null ? initialSize : buffer.length) - size;
     }
 
-    private void grow(int minLength) {
-        allocate();
+    private int index(int offset) {
+        int beforeWrap = buffer.length - head;
+        return offset < beforeWrap ? head + offset : offset - beforeWrap;
+    }
 
-        final int newSize = buffer.length + buffer.length * (minLength / buffer.length + 1);
-        final byte[] newBuffer = byteArrayProvider.allocate(newSize);
+    private void copyTo(byte[] destination, int offset, int count) {
+        int first = Math.min(count, buffer.length - head);
+        System.arraycopy(buffer, head, destination, offset, first);
+        if (first < count) {
+            System.arraycopy(buffer, 0, destination, offset + first, count - first);
+        }
+    }
 
-        final int read = get(newBuffer, 0, newSize);
-        buffer = newBuffer;
+    private void ensureCapacity(int extra) {
+        int required = Math.addExact(size, extra);
+        if (buffer == null) {
+            buffer = byteArrayProvider.allocate(Math.max(initialSize, required));
+        } else if (required > buffer.length) {
+            int capacity = (int) Math.min(Integer.MAX_VALUE, Math.max(required, 2L * buffer.length));
+            byte[] replacement = byteArrayProvider.allocate(capacity);
+            copyTo(replacement, 0, size);
+            buffer = replacement;
+            head = 0;
+        }
+    }
 
-        nextWritableIndex = read;
-        nextReadableIndex = 0;
-        hasElements = true;
+    @Override
+    public int skip(int len) {
+        int count = Math.min(size, Math.max(0, len));
+        if (count > 0) {
+            head = index(count);
+            size -= count;
+        }
+        return count;
     }
 
     @Override
     public int put(byte[] b, int off, int len) {
+        Objects.checkFromIndexSize(off, len, b.length);
         if (len == 0) {
-            // nothing to do - especially don't change "hasElements"
             return 0;
         }
-
-        allocate();
-        final int remaining = remaining();
-
-        if (remaining < len) {
-            grow(len - remaining);
+        ensureCapacity(len);
+        int tail = index(size);
+        int first = Math.min(len, buffer.length - tail);
+        System.arraycopy(b, off, buffer, tail, first);
+        if (first < len) {
+            System.arraycopy(b, off + first, buffer, 0, len - first);
         }
-
-        if (nextWritableIndex + len > buffer.length) {
-            final int trimmedLength = buffer.length - nextWritableIndex;
-
-            System.arraycopy(b, off, buffer, nextWritableIndex, trimmedLength);
-            System.arraycopy(b, off + trimmedLength, buffer, 0, len - trimmedLength);
-            nextWritableIndex = len - trimmedLength;
-        } else {
-            System.arraycopy(b, off, buffer, nextWritableIndex, len);
-            nextWritableIndex += len;
-        }
-
-        hasElements = true;
-
+        size += len;
         return len;
     }
 
     @Override
     public int get(byte[] b, int off, int len) {
-        allocate();
-        final int readableLength = available() > len ? len : available();
-
-        if (hasElements) {
-            if (nextReadableIndex + readableLength > buffer.length) {
-                final int trimmedLength = buffer.length - nextReadableIndex;
-
-                System.arraycopy(buffer, nextReadableIndex, b, off, trimmedLength);
-                System.arraycopy(buffer, 0, b, off + trimmedLength, readableLength - trimmedLength);
-                nextReadableIndex = readableLength - trimmedLength;
-            } else {
-                System.arraycopy(buffer, nextReadableIndex, b, off, readableLength);
-                nextReadableIndex = nextReadableIndex + readableLength <= buffer.length ? nextReadableIndex + readableLength : readableLength - (buffer.length - nextReadableIndex);
-            }
-
-            if (nextWritableIndex == nextReadableIndex) {
-                hasElements = false;
-            }
+        Objects.checkFromIndexSize(off, len, b.length);
+        int count = Math.min(size, len);
+        if (count > 0) {
+            copyTo(b, off, count);
+            skip(count);
         }
-
-        return readableLength;
+        return count;
     }
 
     @Override
     public void put(byte b) {
-        put(new byte[]{b}, 0, 1);
+        ensureCapacity(1);
+        buffer[index(size)] = b;
+        size++;
     }
 
     @Override
     public byte get() {
-        allocate();
-        final byte[] singleByte = new byte[]{-1};
-
-        if (available() > 0) {
-            get(singleByte, 0, 1);
+        if (size == 0) {
+            return -1;
         }
-
-        return singleByte[0];
+        byte value = buffer[head];
+        skip(1);
+        return value;
     }
 
     @Override

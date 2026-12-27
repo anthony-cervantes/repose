@@ -19,11 +19,12 @@
  */
 package org.openrepose.commons.utils.io;
 
+import jakarta.servlet.ReadListener;
+import jakarta.servlet.ServletInputStream;
 import org.openrepose.commons.utils.io.buffer.ByteBuffer;
 
-import jakarta.servlet.ServletInputStream;
-import jakarta.servlet.ReadListener;
 import java.io.IOException;
+import java.util.Objects;
 
 public class ByteBufferInputStream extends ServletInputStream {
 
@@ -32,25 +33,17 @@ public class ByteBufferInputStream extends ServletInputStream {
 
     public ByteBufferInputStream(ByteBuffer sharedBuffer) {
         this.sharedBuffer = sharedBuffer;
-
-        closed = false;
     }
 
     private void checkForClosedStream() throws IOException {
         if (closed) {
-            throw new IOException("InputStream has been closed. Futher operations are prohibited");
+            throw new IOException("InputStream has been closed. Further operations are prohibited");
         }
-    }
-
-    @Override
-    public boolean markSupported() {
-        return false;
     }
 
     @Override
     public int available() throws IOException {
         checkForClosedStream();
-
         return sharedBuffer.available();
     }
 
@@ -71,54 +64,40 @@ public class ByteBufferInputStream extends ServletInputStream {
 
     @Override
     public void close() throws IOException {
-        checkForClosedStream();
-
         closed = true;
     }
 
     @Override
     public int read() throws IOException {
         checkForClosedStream();
-
-        return sharedBuffer.get();
-    }
-
-    @Override
-    public int read(byte[] b) throws IOException {
-        checkForClosedStream();
-
-        return normalizeBufferReadLength(sharedBuffer.get(b));
+        // The buffer uses the same signed byte for 0xff and EOF.
+        synchronized (sharedBuffer) {
+            return sharedBuffer.available() == 0 ? -1 : Byte.toUnsignedInt(sharedBuffer.get());
+        }
     }
 
     @Override
     public int read(byte[] b, int off, int len) throws IOException {
         checkForClosedStream();
-
-        return normalizeBufferReadLength(sharedBuffer.get(b, off, len));
-    }
-
-    private int normalizeBufferReadLength(int readLength) {
-        return readLength == 0 ? -1 : readLength;
+        Objects.checkFromIndexSize(off, len, b.length);
+        if (len == 0) {
+            return 0;
+        }
+        int count = sharedBuffer.get(b, off, len);
+        return count == 0 ? -1 : count;
     }
 
     @Override
     public long skip(long n) throws IOException {
         checkForClosedStream();
-
-        long skipped;
-        long skippedTotal = 0;
-        long c = n;
-
-        if (c > 0) {
-            do {
-                int toSkip = c > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) c;
-                skipped = sharedBuffer.skip(toSkip);
-
-                skippedTotal += skipped;
-                c -= skipped;
-            } while (c > 0 && skipped > 0);
+        long skipped = 0;
+        while (skipped < n) {
+            int count = sharedBuffer.skip((int) Math.min(Integer.MAX_VALUE, n - skipped));
+            if (count <= 0) {
+                break;
+            }
+            skipped += count;
         }
-
-        return skippedTotal;
+        return skipped;
     }
 }
