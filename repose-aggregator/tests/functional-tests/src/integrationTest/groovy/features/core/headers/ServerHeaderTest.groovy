@@ -19,73 +19,36 @@
  */
 package features.core.headers
 
-import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
-import org.springframework.http.HttpHeaders
-import org.springframework.http.HttpStatus
-import spock.lang.Unroll
+import spock.lang.Tag
+
+import static jakarta.servlet.http.HttpServletResponse.SC_OK
+import static org.springframework.http.HttpHeaders.SERVER
 
 @Tag("scaffold.category.Core")
-class ServerHeaderTest extends ReposeValveTest {
+class ServerHeaderTest extends HeaderHandlingSpec {
+    def "the proxy omits the origin Server field"() {
+        when:
+        def chain = deproxy.makeRequest(url: reposeEndpoint, defaultHandler: {
+            new Response(SC_OK, null, value == null ? [:] : [(SERVER): value])
+        })
 
-    def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/core/headers", params)
-
-        repose.start(
-            killOthersBeforeStarting: false,
-            waitOnJmxAfterStarting: false)
-
-        repose.waitForNon500FromUrl(reposeEndpoint)
-    }
-
-    @Unroll("The received response should have the Server header value of \"#headerValue\"")
-    def "The received response should have the Server header value of \"#headerValue\""() {
-        given: "a set of Origin Service headers"
-        def headers = [
-            'Content-Length': '0'
-        ]
-        Optional.ofNullable(headerValue).ifPresent {
-            value -> headers[HttpHeaders.SERVER] = value
-        }
-
-        when: "a request is made"
-        MessageChain mc = deproxy.makeRequest(
-            url: reposeEndpoint,
-            defaultHandler: { new Response(HttpStatus.OK, null, headers) })
-
-        then: "it should make it to the origin service"
-        mc.handlings.size() == 1
-
-        and: "the response's header should have the correct value"
-        // TODO: Current behavior is to remove all Server headers coming from the Origin Service.
-        //       This is will be corrected as part of: https://repose.atlassian.net/browse/REP-5320
-        //mc.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == expectedCount
-        //mc.receivedResponse.headers.getFirstValue(HttpHeaders.SERVER) == headerValue
-        mc.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 0
+        then:
+        chain.receivedResponse.code.toInteger() == SC_OK
+        chain.handlings.size() == 1
+        chain.receivedResponse.headers.getCountByName(SERVER) == 0
 
         where:
-        headerValue           | expectedCount
-        "OriginServiceHeader" | 1
-        null                  | 0
+        value << [null, 'OriginServiceHeader', 'ServerSoft/1.2.3 libwww/9.53.7b2 (comment, comment, comment)']
     }
 
-    def "The received response should have the Server header if set by a filter"() {
-        when: "a request is made"
-        MessageChain mc = deproxy.makeRequest(url: "$reposeEndpoint/add/server/header")
+    def "the response includes the Server field set by the add-header filter"() {
+        when:
+        def chain = deproxy.makeRequest(url: "$reposeEndpoint/add/server/header")
 
-        then: "it should make it to the origin service"
-        mc.handlings.size() == 1
-
-        and: "the response should have the server header"
-        mc.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 1
+        then:
+        chain.receivedResponse.code.toInteger() == SC_OK
+        chain.handlings.size() == 1
+        chain.receivedResponse.headers.findAll(SERVER) == ['FooServer 1.0']
     }
 }
