@@ -21,26 +21,23 @@ package org.openrepose.core.services.config.impl
 
 import org.junit.Before
 import org.junit.Test
+import org.mockito.ArgumentCaptor
 import org.mockito.InOrder
 import org.openrepose.commons.config.manager.ConfigurationUpdateManager
 import org.openrepose.commons.config.manager.UpdateListener
 import org.openrepose.commons.config.parser.common.ConfigurationParser
 import org.openrepose.commons.config.resource.ConfigurationResource
 import org.openrepose.commons.config.resource.ConfigurationResourceResolver
+import org.openrepose.commons.config.resource.impl.ByteArrayConfigurationResource
 import org.openrepose.core.services.config.ConfigurationService
+import org.openrepose.core.systemmodel.config.SystemModel
 
 import static org.mockito.ArgumentMatchers.any
 import static org.mockito.Mockito.*
 
-/**
- * Created with IntelliJ IDEA.
- * User: adrian
- * Date: 3/13/15
- * Time: 3:18 PM
- */
 class ConfigurationServiceImplTest {
-    def ConfigurationService configurationService
-    def ConfigurationUpdateManager configurationUpdateManager
+    private ConfigurationService configurationService
+    private ConfigurationUpdateManager configurationUpdateManager
     private ConfigurationResourceResolver configurationResourceResolver
 
     @Before
@@ -48,9 +45,9 @@ class ConfigurationServiceImplTest {
         configurationUpdateManager = mock(ConfigurationUpdateManager)
         configurationResourceResolver = mock(ConfigurationResourceResolver)
 
-        configurationService = new ConfigurationServiceImpl(this.configurationUpdateManager, "butts")
+        configurationService = new ConfigurationServiceImpl(configurationUpdateManager, 'config')
         configurationService.init()
-        configurationService.setResourceResolver(this.configurationResourceResolver)
+        configurationService.setResourceResolver(configurationResourceResolver)
     }
 
     @Test
@@ -58,12 +55,34 @@ class ConfigurationServiceImplTest {
         UpdateListener updateListener = mock(UpdateListener)
         ConfigurationParser configurationParser = mock(ConfigurationParser)
         ConfigurationResource configurationResource = mock(ConfigurationResource)
-        when(configurationResourceResolver.resolve("butts configuration")).thenReturn(configurationResource)
+        when(configurationResourceResolver.resolve('test.cfg.xml')).thenReturn(configurationResource)
 
-        configurationService.subscribeTo("butts filter", "butts configuration", updateListener, configurationParser, true)
+        configurationService.subscribeTo('test-filter', 'test.cfg.xml', updateListener, configurationParser, true)
         InOrder inOrder = inOrder(updateListener, configurationResource, configurationUpdateManager)
         inOrder.verify(updateListener).configurationUpdated(any())
         inOrder.verify(configurationResource).updated()
-        inOrder.verify(configurationUpdateManager).registerListener(updateListener, configurationResource, configurationParser, "butts filter")
+        inOrder.verify(configurationUpdateManager).registerListener(updateListener, configurationResource, configurationParser, 'test-filter')
+    }
+
+    @Test
+    void "reuse parsers only for the same configuration class and schema"() {
+        def xml = '''<system-model xmlns="http://docs.openrepose.org/repose/system-model/v2.0">
+            <nodes><node id="test" hostname="localhost" http-port="8080"/></nodes>
+            <destinations><endpoint id="target" protocol="http" port="8081" default="true"/></destinations>
+        </system-model>'''
+        def resource = new ByteArrayConfigurationResource('system-model.cfg.xml', xml.getBytes('UTF-8'))
+        when(configurationResourceResolver.resolve(resource.name())).thenReturn(resource)
+        def listener = mock(UpdateListener)
+        def schema = getClass().getResource('/META-INF/schema/system-model/system-model.xsd')
+
+        configurationService.subscribeTo(resource.name(), schema, listener, SystemModel)
+        configurationService.subscribeTo(resource.name(), schema, listener, SystemModel)
+        configurationService.subscribeTo(resource.name(), listener, SystemModel)
+
+        def parsers = ArgumentCaptor.forClass(ConfigurationParser)
+        verify(configurationUpdateManager, times(3)).registerListener(eq(listener), eq(resource), parsers.capture(), eq(''))
+        verify(listener, times(3)).configurationUpdated(any(SystemModel))
+        assert parsers.allValues[0].is(parsers.allValues[1])
+        assert !parsers.allValues[0].is(parsers.allValues[2])
     }
 }
