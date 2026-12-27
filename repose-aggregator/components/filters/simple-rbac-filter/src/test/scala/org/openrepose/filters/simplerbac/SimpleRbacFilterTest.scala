@@ -20,11 +20,10 @@
 package org.openrepose.filters.simplerbac
 
 import java.io.{ByteArrayInputStream, File, IOException, InputStream}
-import org.scalatest.funspec.{AnyFunSpec => FunSpec}
-import org.scalatest.matchers.should.Matchers
 import java.net.URL
-import jakarta.servlet.http.HttpServletResponse.{SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED, SC_NOT_FOUND, SC_OK}
+import java.nio.file.Files
 
+import jakarta.servlet.http.HttpServletResponse.{SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED, SC_NOT_FOUND, SC_OK, SC_SERVICE_UNAVAILABLE}
 import org.apache.logging.log4j.LogManager
 import org.apache.logging.log4j.core.LoggerContext
 import org.apache.logging.log4j.core.test.appender.ListAppender
@@ -33,57 +32,94 @@ import org.mockito.{ArgumentCaptor, ArgumentMatchers => MockitoMatchers, Mockito
 import org.openrepose.commons.config.resource.{ConfigurationResource, ConfigurationResourceResolver}
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.filters.simplerbac.config.{DelegatingType, ResourcesType, SimpleRbacConfig}
-import org.scalatest._
+import org.scalatest.BeforeAndAfterAll
+import org.scalatest.funspec.AnyFunSpec
+import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
 import org.springframework.mock.web.{MockFilterChain, MockFilterConfig, MockHttpServletRequest, MockHttpServletResponse}
 
+import scala.collection.mutable
 import scala.jdk.CollectionConverters._
 
 @RunWith(classOf[JUnitRunner])
-class SimpleRbacFilterTest extends FunSpec with BeforeAndAfterEach with GivenWhenThen with org.scalatest.matchers.should.Matchers with MockitoSugar {
-  var filter: SimpleRbacFilter = _
-  var config: SimpleRbacConfig = _
-  var servletRequest: MockHttpServletRequest = _
-  var servletResponse: MockHttpServletResponse = _
-  var filterChain: MockFilterChain = _
-  var mockConfigService: ConfigurationService = _
-  var mockFilterConfig: MockFilterConfig = _
+class SimpleRbacFilterTest extends AnyFunSpec with BeforeAndAfterAll with Matchers with MockitoSugar {
+  private val policy =
+    """/path/to/this  get       role1,role2,role3,role4
+      |/path/to/this  PUT       role1,role2,role3
+      |/path/to/this  POST      role1,role2
+      |/path/to/this  DELETE    role1
+      |/path/to/that  GET,put   any
+      |/path/to/that  ALL       role1""".stripMargin
+  private val methods = List("GET", "PUT", "POST", "DELETE")
 
-  override def beforeEach(): Unit = {
-    servletRequest = new MockHttpServletRequest
-    servletResponse = new MockHttpServletResponse
-    filterChain = new MockFilterChain
-    mockConfigService = mock[ConfigurationService]
-    mockFilterConfig = new MockFilterConfig("SimpleRbacFilter")
-    filter = new SimpleRbacFilter(mockConfigService, new File("./build").getAbsolutePath)
-    config = new SimpleRbacConfig
-    config.setWadlOutput("simple-rbac.wadl")
-    config.setDotOutput("simple-rbac.dot")
+  private def newFilter(service: ConfigurationService = mock[ConfigurationService]): SimpleRbacFilter =
+    new SimpleRbacFilter(service, new File("./build").getAbsolutePath)
+
+  private def config(rules: String = policy): SimpleRbacConfig = {
+    val settings = new SimpleRbacConfig
     val resources = new ResourcesType
-    resources.setValue(
-      """/path/to/this  get       role1,role2,role3,role4
-        |/path/to/this  PUT       role1,role2,role3
-        |/path/to/this  POST      role1,role2
-        |/path/to/this  DELETE    role1
-        |/path/to/that  GET,put   any
-        |/path/to/that  ALL       role1
-        |""".stripMargin.trim()
-    )
-    config.setResources(resources)
+    resources.setValue(rules)
+    settings.setResources(resources)
+    settings
   }
 
-  override def afterEach(): Unit = {
-    if (filter.isInitialized) filter.destroy()
+  private def checkUpdate(settings: SimpleRbacConfig, service: ConfigurationService = mock[ConfigurationService])
+                         (check: SimpleRbacFilter => Unit): Unit = {
+    val filter = newFilter(service)
+    try {
+      filter.configuration shouldBe null
+      filter.isInitialized shouldBe false
+      filter.configurationUpdated(settings)
+      filter.isInitialized shouldBe true
+      filter.configuration shouldBe settings
+      check(filter)
+    } finally filter.destroy()
   }
 
-  def resultShould: Int => String = { int => if (int == SC_OK) "should" else "should not" }
-  def maskWith: Boolean => String = { boolean => if (boolean) "with" else "without" }
+  // Compile each read-only policy once. Requests, responses and chains stay local to a single test.
+  private case class Policy(rules: String, masked: Boolean, coverage: Boolean)
+  private val policies = mutable.Map.empty[Policy, SimpleRbacFilter]
+
+  private def configured(rules: String = policy, masked: Boolean = false, coverage: Boolean = false): SimpleRbacFilter =
+    policies.getOrElseUpdate(Policy(rules, masked, coverage), {
+      val filter = newFilter()
+      val settings = config(rules)
+      settings.setMaskRaxRoles403(masked)
+      settings.setEnableApiCoverage(coverage)
+      filter.configurationUpdated(settings)
+      filter.isInitialized shouldBe true
+      filter
+    })
+
+  override protected def afterAll(): Unit = {
+    try policies.values.foreach(_.destroy())
+    finally super.afterAll()
+  }
+
+  private def checkRequest(filter: SimpleRbacFilter, method: String, path: String, expected: Int, roles: String*): Unit = {
+    val request = new MockHttpServletRequest(method, path)
+    roles.foreach(request.addHeader(filter.configuration.getRolesHeaderName, _))
+    val response = new MockHttpServletResponse
+    val chain = new MockFilterChain
+    filter.doFilter(request, response, chain)
+    response.getStatus shouldBe expected
+    (chain.getRequest != null) shouldBe (expected == SC_OK)
+  }
+
+  private def checkLog(fragment: String, count: Int)(action: => Unit): Unit = {
+    val ctx = LogManager.getContext(false).asInstanceOf[LoggerContext]
+    val appender = ctx.getConfiguration.getAppender("List0").asInstanceOf[ListAppender].clear
+    action
+    appender.getEvents.asScala.count(_.getMessage.getFormattedMessage.contains(fragment)) shouldBe count
+  }
+
+  private def resultShould(status: Int): String = if (status == SC_OK) "should" else "should not"
 
   describe("reading an external RBAC policy") {
     it("closes the resource after reading the rules") {
       val input = Mockito.spy(new ByteArrayInputStream("/one GET role1\r\n/two PUT role2".getBytes))
-      filter.readResource(input) shouldBe Some("/one GET role1\n/two PUT role2")
+      newFilter().readResource(input) shouldBe Some("/one GET role1\n/two PUT role2")
       Mockito.verify(input).close()
     }
 
@@ -91,424 +127,207 @@ class SimpleRbacFilterTest extends FunSpec with BeforeAndAfterEach with GivenWhe
       val input = mock[InputStream]
       Mockito.when(input.read(MockitoMatchers.any[Array[Byte]](), MockitoMatchers.anyInt(), MockitoMatchers.anyInt()))
         .thenThrow(new IOException("unreadable policy"))
-      filter.readResource(input) shouldBe None
+      newFilter().readResource(input) shouldBe None
       Mockito.verify(input).close()
     }
   }
 
   describe("when the configuration is updated") {
     it("should have a default Delegation Type") {
-      Given("an un-initialized filter and the default configuration")
-      filter.configuration shouldBe null
-      !filter.isInitialized
-
-      When("the configuration is updated")
-      filter.configurationUpdated(config)
-
-      Then("the Delegating Type should be default")
-      filter.configuration.getDelegating shouldBe null
+      checkUpdate(config())(_.configuration.getDelegating shouldBe null)
     }
+
     it("should have a default Delegation Quality") {
-      Given("an un-initialized filter and the default configuration")
-      filter.configuration shouldBe null
-      !filter.isInitialized
-
-      When("the Delegating Type is set with a default and the configuration is updated")
-      config.setDelegating(new DelegatingType)
-      filter.configurationUpdated(config)
-
-      Then("the Delegating Quality should be default")
-      filter.configuration.getDelegating.getQuality shouldBe .3
+      val settings = config()
+      settings.setDelegating(new DelegatingType)
+      checkUpdate(settings)(_.configuration.getDelegating.getQuality shouldBe 0.3)
     }
+
     it("should have a default Roles Header Name") {
-      Given("an un-initialized filter and the default configuration")
-      filter.configuration shouldBe null
-      !filter.isInitialized
-
-      When("the configuration is updated")
-      filter.configurationUpdated(config)
-
-      Then("the Roles Header Name should be default")
-      filter.configuration.getRolesHeaderName shouldBe "X-ROLES"
+      checkUpdate(config())(_.configuration.getRolesHeaderName shouldBe "X-ROLES")
     }
+
     it("should have a default Enable Masking 403's") {
-      Given("an un-initialized filter and the default configuration")
-      filter.configuration shouldBe null
-      !filter.isInitialized
-
-      When("the configuration is updated")
-      filter.configurationUpdated(config)
-
-      Then("the Enable Masking 403's should be default")
-      !filter.configuration.isMaskRaxRoles403
+      checkUpdate(config())(_.configuration.isMaskRaxRoles403 shouldBe false)
     }
+
     it("should set the current configuration on the filter with the defaults initially and flag that it is initialized") {
-      Given("an un-initialized filter and a modified configuration")
-      filter.configuration shouldBe null
-      !filter.isInitialized
-      val configuration = new SimpleRbacConfig
-      val delegatingType = new DelegatingType
-      delegatingType.setQuality(1.0d)
-      configuration.setDelegating(delegatingType)
-      configuration.setRolesHeaderName("NEW-HEADER-NAME")
-      configuration.setMaskRaxRoles403(true)
-      val resources = new ResourcesType
-      resources.setValue("/path/to/good  ALL       ANY")
-      configuration.setResources(resources)
+      val settings = config("/path/to/good ALL ANY")
+      val delegating = new DelegatingType
+      delegating.setQuality(1.0d)
+      settings.setDelegating(delegating)
+      settings.setRolesHeaderName("NEW-HEADER-NAME")
+      settings.setMaskRaxRoles403(true)
+      checkUpdate(settings) { filter =>
+        filter.configuration.getDelegating.getQuality shouldBe 1.0d
+        filter.configuration.getRolesHeaderName shouldBe "NEW-HEADER-NAME"
+        filter.configuration.isMaskRaxRoles403 shouldBe true
+      }
+    }
 
-      When("the configuration is updated")
-      filter.configurationUpdated(configuration)
-
-      Then("the filter's configuration should be modified")
-      filter.isInitialized
-      filter.configuration shouldBe configuration
-      filter.configuration.getDelegating.getQuality shouldBe 1.0d
-      filter.configuration.getRolesHeaderName shouldBe "NEW-HEADER-NAME"
-      filter.configuration.isMaskRaxRoles403
+    it("writes the configured WADL and validation graph") {
+      val dir = Files.createTempDirectory("simple-rbac")
+      val wadl = dir.resolve("policy.wadl")
+      val dot = dir.resolve("policy.dot")
+      try {
+        val settings = config()
+        settings.setWadlOutput(wadl.toString)
+        settings.setDotOutput(dot.toString)
+        checkUpdate(settings) { filter =>
+          checkRequest(filter, "GET", "/path/to/this", SC_OK, "role1")
+          Files.readString(wadl) should include ("path/to/this")
+          Files.readString(dot) should include ("digraph Checker")
+        }
+      } finally {
+        Files.deleteIfExists(wadl)
+        Files.deleteIfExists(dot)
+        Files.deleteIfExists(dir)
+      }
     }
   }
 
   describe("when initializing the filter") {
-    it("should initialize the configuration to the default configuration") {
-      Given("an un-initialized filter and a mock'd Filter Config")
-      filter.configuration shouldBe null
-      !filter.isInitialized
-      val resourceCaptor = ArgumentCaptor.forClass(classOf[URL])
-
-      When("the filter is initialized")
-      filter.init(mockFilterConfig)
-
-      Then("the filter should register with the ConfigurationService")
-      Mockito.verify(mockConfigService).subscribeTo(
-        MockitoMatchers.eq("SimpleRbacFilter"),
-        MockitoMatchers.eq("simple-rbac.cfg.xml"),
-        resourceCaptor.capture,
-        MockitoMatchers.eq(filter),
-        MockitoMatchers.eq(classOf[SimpleRbacConfig]))
-
-      resourceCaptor.getValue.toString.endsWith("/META-INF/schema/config/simple-rbac.xsd")
-    }
-    it("should initialize the configuration to the given configuration") {
-      Given("an un-initialized filter and a mock'd Filter Config")
-      filter.configuration shouldBe null
-      !filter.isInitialized
-      mockFilterConfig.addInitParameter("filter-config", "another-name.cfg.xml")
-
-      When("the filter is initialized")
-      filter.init(mockFilterConfig)
-
-      Then("the filter should register with the ConfigurationService")
-      Mockito.verify(mockConfigService).subscribeTo(
-        MockitoMatchers.anyString,
-        MockitoMatchers.eq("another-name.cfg.xml"),
-        MockitoMatchers.any(classOf[URL]),
-        MockitoMatchers.any(classOf[SimpleRbacFilter]),
-        MockitoMatchers.eq(classOf[SimpleRbacConfig]))
+    List("default" -> "simple-rbac.cfg.xml", "given" -> "another-name.cfg.xml").foreach { case (label, name) =>
+      it(s"should initialize the configuration to the $label configuration") {
+        val service = mock[ConfigurationService]
+        val filter = newFilter(service)
+        val init = new MockFilterConfig("SimpleRbacFilter")
+        if (label == "given") init.addInitParameter("filter-config", name)
+        val schema = ArgumentCaptor.forClass(classOf[URL])
+        filter.configuration shouldBe null
+        filter.isInitialized shouldBe false
+        try {
+          filter.init(init)
+          Mockito.verify(service).subscribeTo(MockitoMatchers.eq("SimpleRbacFilter"), MockitoMatchers.eq(name),
+            schema.capture(), MockitoMatchers.eq(filter), MockitoMatchers.eq(classOf[SimpleRbacConfig]))
+          schema.getValue.toString should endWith ("/META-INF/schema/config/simple-rbac.xsd")
+        } finally filter.destroy()
+      }
     }
   }
 
   describe("when destroying the filter") {
     it("should unregister the configuration from the configuration service") {
-      Given("an un-initialized filter and a mock'd Filter Config")
-      filter.configuration shouldBe null
-      !filter.isInitialized
-      mockFilterConfig.addInitParameter("filter-config", "another-name.cfg.xml")
-
-      When("the filter is initialized and destroyed")
-      filter.init(mockFilterConfig)
+      val service = mock[ConfigurationService]
+      val filter = newFilter(service)
+      val init = new MockFilterConfig("SimpleRbacFilter")
+      init.addInitParameter("filter-config", "another-name.cfg.xml")
+      filter.init(init)
       filter.destroy()
+      Mockito.verify(service).unsubscribeFrom("another-name.cfg.xml", filter)
+    }
 
-      Then("the filter should unregister with the ConfigurationService")
-      Mockito.verify(mockConfigService).unsubscribeFrom("another-name.cfg.xml", filter)
+    it("retires the active validator and rejects requests until a policy is available") {
+      val filter = newFilter()
+      try {
+        filter.configurationUpdated(config("/one GET role1"))
+        checkRequest(filter, "GET", "/one", SC_OK, "role1")
+        filter.configurationUpdated(config("/two GET role2"))
+        checkRequest(filter, "GET", "/one", SC_NOT_FOUND, "role1")
+        checkRequest(filter, "GET", "/two", SC_OK, "role2")
+      } finally filter.destroy()
+      filter.isInitialized shouldBe false
+      filter.validator shouldBe null
+      checkRequest(filter, "GET", "/two", SC_SERVICE_UNAVAILABLE)
     }
   }
 
   describe("when the configured resources list has a bad line") {
     it("should log the bad line") {
-      Given("an un-initialized filter and a configuration with a malformed resource in the list")
-      val ctx = LogManager.getContext(false).asInstanceOf[LoggerContext]
-      val listAppender = ctx.getConfiguration.getAppender("List0").asInstanceOf[ListAppender].clear
-      filter.configuration shouldBe null
-      !filter.isInitialized
-      val resources = new ResourcesType
-      resources.setValue(
-        """
-          |/path/to/good  ALL       ANY
-          |/path/to/bad   ALL
-          | """.stripMargin.trim()
-      )
-      config.setResources(resources)
-
-      When("the configuration is updated")
-      filter.configurationUpdated(config)
-
-      Then("the filter's configuration should be modified")
-      filter.isInitialized
-      val events = listAppender.getEvents.asScala.toList.map(_.getMessage.getFormattedMessage)
-      events.count(_.contains("Malformed RBAC Resource: ")) shouldBe 1
+      checkLog("Malformed RBAC Resource: ", 1) {
+        checkUpdate(config("/path/to/good ALL ANY\n/path/to/bad ALL")) { filter =>
+          checkRequest(filter, "GET", "/path/to/good", SC_OK)
+        }
+      }
     }
   }
 
   describe("when the configured resources are in a file") {
     it("should load the file") {
-      Given("an un-initialized filter and a configuration with the resources in a file")
-      val ctx = LogManager.getContext(false).asInstanceOf[LoggerContext]
-      val listAppender = ctx.getConfiguration.getAppender("List0").asInstanceOf[ListAppender].clear
-      filter.configuration shouldBe null
-      !filter.isInitialized
-      val configuration = new SimpleRbacConfig
-      val rbacFileName = "/rbac/test.rbac"
-      val resources = new ResourcesType
-      resources.setHref(rbacFileName)
-      configuration.setResources(resources)
-      val resourceResolver: ConfigurationResourceResolver = mock[ConfigurationResourceResolver]
-      val configurationResource: ConfigurationResource = mock[ConfigurationResource]
-      org.mockito.Mockito.when(configurationResource.newInputStream).thenReturn(this.getClass.getResourceAsStream(rbacFileName))
-      org.mockito.Mockito.when(resourceResolver.resolve(rbacFileName)).thenReturn(configurationResource)
-      org.mockito.Mockito.when(mockConfigService.getResourceResolver).thenReturn(resourceResolver)
-
-      When("the configuration is updated")
-      filter.configurationUpdated(configuration)
-
-      Then("the filter's configuration should be modified")
-      filter.isInitialized
-      val events = listAppender.getEvents.asScala.toList.map(_.getMessage.getFormattedMessage)
-      events.count(_.contains("Malformed RBAC Resource: /path/to/file")) shouldBe 1
-    }
-  }
-
-  List((false, 0), (true, 1)).foreach { case (isEnabled, total) =>
-    val enableDis: Boolean => String = { boolean => if (boolean) "enables" else "disables" }
-    val enableShould: Boolean => String = { boolean => if (boolean) "should" else "should not" }
-    describe(s"when the configuration ${enableDis(isEnabled)} API Coverage") {
-      List("GET", "PUT", "POST", "DELETE").foreach { case (method) =>
-        it(s"${enableShould(isEnabled)} log the API Checker when enabled path when using HTTP method $method.") {
-          Given(s"a request using HTTP method $method")
-          val ctx = LogManager.getContext(false).asInstanceOf[LoggerContext]
-          val listAppender = ctx.getConfiguration.getAppender("List0").asInstanceOf[ListAppender].clear
-          servletRequest.setRequestURI("/path/to/bad")
-          servletRequest.setMethod(method)
-          servletRequest.addHeader(config.getRolesHeaderName, "role1")
-          config.setEnableApiCoverage(isEnabled)
-          filter.configurationUpdated(config)
-
-          When("the resource is requested")
-          filter.doFilter(servletRequest, servletResponse, filterChain)
-
-          Then(s"the API Checker path ${enableShould(isEnabled)} be logged.")
-          val events = listAppender.getEvents.asScala.toList.map(_.getMessage.getFormattedMessage)
-          events.count(_.contains("""{"steps":["S0","""")) shouldBe total
+      val name = "/rbac/test.rbac"
+      val service = mock[ConfigurationService]
+      val resolver = mock[ConfigurationResourceResolver]
+      val resource = mock[ConfigurationResource]
+      Mockito.when(resource.newInputStream).thenReturn(getClass.getResourceAsStream(name))
+      Mockito.when(resolver.resolve(name)).thenReturn(resource)
+      Mockito.when(service.getResourceResolver).thenReturn(resolver)
+      val settings = config(null)
+      settings.getResources.setHref(name)
+      checkLog("Malformed RBAC Resource: /path/to/file", 1) {
+        checkUpdate(settings, service) { filter =>
+          checkRequest(filter, "GET", "/path/to/this", SC_OK, "role1")
         }
       }
     }
   }
 
-  describe(s"when attempting to access a resource that is not in the list") {
-    List("GET", "PUT", "POST", "DELETE").foreach { case (method) =>
+  List(false, true).foreach { enabled =>
+    val verb = if (enabled) "enables" else "disables"
+    val expected = if (enabled) "should" else "should not"
+    describe(s"when the configuration $verb API Coverage") {
+      methods.foreach { method =>
+        it(s"$expected log the API Checker when enabled path when using HTTP method $method.") {
+          val filter = configured(coverage = enabled)
+          checkLog("""{"steps":["S0","""", if (enabled) 1 else 0) {
+            checkRequest(filter, method, "/path/to/bad", SC_NOT_FOUND, "role1")
+          }
+        }
+      }
+    }
+  }
+
+  describe("when attempting to access a resource that is not in the list") {
+    methods.foreach { method =>
       it(s"should not allow the request to the resource when using HTTP method $method.") {
-        Given(s"a request using HTTP method $method")
-        servletRequest.setRequestURI("/path/to/bad")
-        servletRequest.setMethod(method)
-        servletRequest.addHeader(config.getRolesHeaderName, "role1")
-        filter.configurationUpdated(config)
-
-        When("the protected resource is requested")
-        filter.doFilter(servletRequest, servletResponse, filterChain)
-
-        Then(s"the request should not be allowed access")
-          servletResponse.getStatus shouldBe SC_NOT_FOUND
+        checkRequest(configured(), method, "/path/to/bad", SC_NOT_FOUND, "role1")
       }
     }
   }
 
-  List(false, true).foreach { case (isMasked) =>
-    describe(s"Simple RBAC ${maskWith(isMasked)} masked roles") {
-      List(
-        //Method    Role      Result        Masked
-        ("GET",     "role1",  SC_OK,        SC_OK),
-        ("PUT",     "role1",  SC_OK,        SC_OK),
-        ("POST",    "role1",  SC_OK,        SC_OK),
-        ("DELETE",  "role1",  SC_OK,        SC_OK),
-        ("GET",     "role2",  SC_OK,        SC_OK),
-        ("PUT",     "role2",  SC_OK,        SC_OK),
-        ("POST",    "role2",  SC_OK,        SC_OK),
-        ("DELETE",  "role2",  SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED),
-        ("GET",     "role3",  SC_OK,        SC_OK),
-        ("PUT",     "role3",  SC_OK,        SC_OK),
-        ("POST",    "role3",  SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED),
-        ("DELETE",  "role3",  SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED),
-        ("GET",     "role4",  SC_OK,        SC_OK),
-        ("PUT",     "role4",  SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED),
-        ("POST",    "role4",  SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED),
-        ("DELETE",  "role4",  SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED),
-        ("GET",     "role5",  SC_FORBIDDEN, SC_NOT_FOUND),
-        ("PUT",     "role5",  SC_FORBIDDEN, SC_NOT_FOUND),
-        ("POST",    "role5",  SC_FORBIDDEN, SC_NOT_FOUND),
-        ("DELETE",  "role5",  SC_FORBIDDEN, SC_NOT_FOUND)
-      ).foreach { case (method, role, result, masked) =>
-        it(s"${resultShould(result)} allow the request to THIS resource when using HTTP method $method and having role $role.") {
-          Given(s"a request using HTTP method $method and having role $role")
-          servletRequest.setRequestURI("/path/to/this")
-          servletRequest.setMethod(method)
-          servletRequest.addHeader(config.getRolesHeaderName, role)
-          config.setMaskRaxRoles403(isMasked)
-          filter.configurationUpdated(config)
-
-          When("the protected resource is requested")
-          filter.doFilter(servletRequest, servletResponse, filterChain)
-
-          Then(s"the request ${resultShould(result)} be allowed access")
-          if (isMasked) {
-            servletResponse.getStatus shouldBe masked
-          } else {
-            servletResponse.getStatus shouldBe result
+  List(false, true).foreach { masked =>
+    val mode = if (masked) "with" else "without"
+    describe(s"Simple RBAC $mode masked roles") {
+      def access(resource: String, roles: List[String], allowed: Set[String], denied: Int = SC_METHOD_NOT_ALLOWED): Unit = {
+        val description = roles match {
+          case Nil => "no roles"
+          case role :: Nil => s"role $role"
+          case _ => "the roles " + roles.mkString(" and ")
+        }
+        methods.foreach { method =>
+          val status = if (allowed(method)) SC_OK else if (masked) denied else SC_FORBIDDEN
+          it(s"${resultShould(status)} allow the request to $resource resource when using HTTP method $method and having $description.") {
+            checkRequest(configured(masked = masked), method, s"/path/to/${resource.toLowerCase(java.util.Locale.ROOT)}", status, roles*)
           }
         }
       }
 
-      List(
-        //Method    Role      Result        Masked
-        ("GET",     "role1",  SC_OK,        SC_OK),
-        ("PUT",     "role1",  SC_OK,        SC_OK),
-        ("POST",    "role1",  SC_OK,        SC_OK),
-        ("DELETE",  "role1",  SC_OK,        SC_OK),
-        ("GET",     "role2",  SC_OK,        SC_OK),
-        ("PUT",     "role2",  SC_OK,        SC_OK),
-        ("POST",    "role2",  SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED),
-        ("DELETE",  "role2",  SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED)
-      ).foreach { case (method, role, result, masked) =>
-        it(s"${resultShould(result)} allow the request to THAT resource when using HTTP method $method and having role $role.") {
-          Given("a request with roles")
-          servletRequest.setRequestURI("/path/to/that")
-          servletRequest.setMethod(method)
-          servletRequest.addHeader(config.getRolesHeaderName, role)
-          config.setMaskRaxRoles403(isMasked)
-          filter.configurationUpdated(config)
-
-          When("the request is to access a protected resource")
-          filter.doFilter(servletRequest, servletResponse, filterChain)
-
-          Then(s"the request ${resultShould(result)} be allowed access")
-          if (isMasked) {
-            servletResponse.getStatus shouldBe masked
-          } else {
-            servletResponse.getStatus shouldBe result
-          }
-        }
-      }
-
-      List(
-        //Method    Result        Masked
-        ("GET",     SC_OK,        SC_OK),
-        ("PUT",     SC_OK,        SC_OK),
-        ("POST",    SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED),
-        ("DELETE",  SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED)
-      ).foreach { case (method, result, masked) =>
-        it(s"${resultShould(result)} allow the request to THAT resource when using HTTP method $method and having no roles.") {
-          Given("a request without roles")
-          servletRequest.setRequestURI("/path/to/that")
-          servletRequest.setMethod(method)
-          config.setMaskRaxRoles403(isMasked)
-          filter.configurationUpdated(config)
-
-          When("the request is to access a protected resource")
-          filter.doFilter(servletRequest, servletResponse, filterChain)
-
-          Then(s"the request ${resultShould(result)} be allowed access")
-          if (isMasked) {
-            servletResponse.getStatus shouldBe masked
-          } else {
-            servletResponse.getStatus shouldBe result
-          }
-        }
-      }
-
-      List(
-        //Method    RolesA          RolesB          Result        Masked
-        ("GET",     "role1, roleA", "role5, roleB", SC_OK,        SC_OK),
-        ("PUT",     "role1, roleA", "role5, roleB", SC_OK,        SC_OK),
-        ("POST",    "role1, roleA", "role5, roleB", SC_OK,        SC_OK),
-        ("DELETE",  "role1, roleA", "role5, roleB", SC_OK,        SC_OK),
-        ("GET",     "role4, roleA", "role5, roleB", SC_OK,        SC_OK),
-        ("PUT",     "role4, roleA", "role5, roleB", SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED),
-        ("POST",    "role4, roleA", "role5, roleB", SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED),
-        ("DELETE",  "role4, roleA", "role5, roleB", SC_FORBIDDEN, SC_METHOD_NOT_ALLOWED)
-      ).foreach { case (method, rolesa, rolesb, result, masked) =>
-        it(s"${resultShould(result)} allow the request to THIS resource when using HTTP method $method and having the roles $rolesa and $rolesb.") {
-          Given("a request multiple roles")
-          servletRequest.setRequestURI("/path/to/this")
-          servletRequest.setMethod(method)
-          servletRequest.addHeader(config.getRolesHeaderName, rolesa)
-          servletRequest.addHeader(config.getRolesHeaderName, rolesb)
-          config.setMaskRaxRoles403(isMasked)
-          filter.configurationUpdated(config)
-
-          When("the request is to access a protected resource")
-          filter.doFilter(servletRequest, servletResponse, filterChain)
-
-          Then(s"the request ${resultShould(result)} be allowed access")
-          if (isMasked) {
-            servletResponse.getStatus shouldBe masked
-          } else {
-            servletResponse.getStatus shouldBe result
-          }
-        }
-      }
+      val all = methods.toSet
+      val readAndPut = Set("GET", "PUT")
+      access("THIS", List("role1"), all)
+      access("THIS", List("role2"), all - "DELETE")
+      access("THIS", List("role3"), readAndPut)
+      access("THIS", List("role4"), Set("GET"))
+      access("THIS", List("role5"), Set.empty, SC_NOT_FOUND)
+      access("THAT", List("role1"), all)
+      access("THAT", List("role2"), readAndPut)
+      access("THAT", Nil, readAndPut)
+      access("THIS", List("role1, roleA", "role5, roleB"), all)
+      access("THIS", List("role4, roleA", "role5, roleB"), Set("GET"))
     }
   }
 
-  List(
-    //Path                Result
-    ("/path/to/some/sub", SC_OK),
-    ("/path/to-some/sub", SC_METHOD_NOT_ALLOWED)
-  ).foreach { case (path, result) =>
+  List("/path/to/some/sub" -> SC_OK, "/path/to-some/sub" -> SC_METHOD_NOT_ALLOWED).foreach { case (path, result) =>
     it(s"${resultShould(result)} allow the request to PARAM resource $path.") {
-      Given("a request")
-      val resources = new ResourcesType
-      resources.setValue(
-        """
-          |/path/to/good               ALL       ANY
-          |/path/{param1}/{param2}/sub GET       ANY
-          |""".stripMargin.trim()
-      )
-      config.setResources(resources)
-      servletRequest.setRequestURI(path)
-      servletRequest.setMethod("GET")
-      filter.configurationUpdated(config)
-
-      When("the request is to access a parameterized resource")
-      filter.doFilter(servletRequest, servletResponse, filterChain)
-
-      Then("the request should be allowed access")
-      servletResponse.getStatus shouldBe result
+      val rules = "/path/to/good ALL ANY\n/path/{param1}/{param2}/sub GET ANY"
+      checkRequest(configured(rules), "GET", path, result)
     }
   }
 
-  List(
-    //Role        Result
-    ("role1 wsp", SC_OK       ),
-    ("role2 wsp", SC_OK       ),
-    ("role3 wsp", SC_OK       ),
-    ("role1",     SC_FORBIDDEN),
-    ("role2",     SC_FORBIDDEN),
-    ("role3",     SC_FORBIDDEN),
-    ("wsp",       SC_FORBIDDEN)
-  ).foreach { case (role, result) =>
-    it(s"${resultShould(result)} allow the request to resource /path/to/space with role $role.") {
-      Given(s"a request with role $role")
-      val resources = new ResourcesType
-      resources.setValue("/path/to/space   GET   role1 wsp , role2 wsp,role3 wsp")
-      config.setResources(resources)
-      servletRequest.setRequestURI("/path/to/space")
-      servletRequest.setMethod("GET")
-      servletRequest.addHeader(config.getRolesHeaderName, role)
-      filter.configurationUpdated(config)
-
-      When("the request is to access the resource")
-      filter.doFilter(servletRequest, servletResponse, filterChain)
-
-      Then(s"the request ${resultShould(result)} be allowed access")
-      servletResponse.getStatus shouldBe result
+  List("role1 wsp", "role2 wsp", "role3 wsp", "role1", "role2", "role3", "wsp").foreach { role =>
+    val status = if (role.endsWith(" wsp")) SC_OK else SC_FORBIDDEN
+    it(s"${resultShould(status)} allow the request to resource /path/to/space with role $role.") {
+      val filter = configured("/path/to/space GET role1 wsp , role2 wsp,role3 wsp")
+      checkRequest(filter, "GET", "/path/to/space", status, role)
     }
   }
 }

@@ -21,6 +21,7 @@ package org.openrepose.filters.simplerbac
 
 import java.io.{ByteArrayInputStream, File, IOException, InputStream}
 import java.net.URL
+import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Paths}
 import java.util.UUID
 import jakarta.inject.{Inject, Named}
@@ -56,8 +57,8 @@ class SimpleRbacFilter @Inject()(configurationService: ConfigurationService,
 
   var configurationFile: String = DEFAULT_CONFIG
   var configuration: SimpleRbacConfig = _
-  var initialized = false
-  var validator: Validator = _
+  @volatile var initialized = false
+  @volatile var validator: Validator = _
   val config = new Config
 
   override def init(filterConfig: FilterConfig): Unit = {
@@ -74,17 +75,18 @@ class SimpleRbacFilter @Inject()(configurationService: ConfigurationService,
   }
 
   override def destroy(): Unit = {
-    configurationService.unsubscribeFrom(configurationFile, this)
-    clearValidator()
+    try configurationService.unsubscribeFrom(configurationFile, this)
+    finally replaceValidator(null)
   }
 
   override def doFilter(servletRequest: ServletRequest, servletResponse: ServletResponse, filterChain: FilterChain): Unit = {
-    if (!initialized) {
+    val current = validator
+    if (current == null) {
       logger.error("Filter has not yet initialized... Please check your configuration files and your artifacts directory.")
       servletResponse.asInstanceOf[HttpServletResponse].sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE)
     } else {
       logger.trace("Simple RBAC filter processing request...")
-      validator.validate(
+      current.validate(
         servletRequest.asInstanceOf[HttpServletRequest],
         servletResponse.asInstanceOf[HttpServletResponse],
         filterChain)
@@ -119,11 +121,15 @@ class SimpleRbacFilter @Inject()(configurationService: ConfigurationService,
         }
         logger.debug(s"Generated WADL:\n\n$wadl\n")
       }
-      initialized = reinitValidator(
-        "SimpleRbacValidator",
-        new StreamSource(new ByteArrayInputStream(wadl.getBytes), "file://simple-rbac.wadl"),
-        config
-      )
+      val source = new StreamSource(new ByteArrayInputStream(wadl.getBytes(UTF_8)), "file://simple-rbac.wadl")
+      val next = try {
+        Validator("SimpleRbacValidator" + System.currentTimeMillis, source, config)
+      } catch {
+        case e@(_: ValidatorException | _: WADLException) =>
+          logger.warn("Error loading validator for WADL", e)
+          null
+      }
+      replaceValidator(next)
     }
     if (rbacWadl.isEmpty) {
       logger.error("Unable to generate the WADL; check the provided resources.")
@@ -279,34 +285,10 @@ class SimpleRbacFilter @Inject()(configurationService: ConfigurationService,
     }
   }
 
-  private def initValidator(name : String, source : javax.xml.transform.Source, config : com.rackspace.com.papi.components.checker.Config): Boolean = {
-    Option(validator) match {
-      case Some(_) => true
-      case _ =>
-        try {
-          logger.debug(s"Calling the validator creation method for $name. From thread {}", Thread.currentThread.getName)
-          validator = Validator.apply(name + System.currentTimeMillis, source, config)
-          true
-        } catch {
-          case e@(_: ValidatorException | _: WADLException) =>
-            logger.warn("Error loading validator for WADL!!! ", e)
-            false
-        }
-    }
-  }
-
-  private def clearValidator(): Unit = {
-    Option(validator) match {
-      case Some(_) =>
-        logger.debug (s"Destroying: $validator. From thread {}", Thread.currentThread.getName)
-        validator.destroy()
-        validator = null
-      case _ =>
-    }
-  }
-
-  private def reinitValidator(name : String, source : javax.xml.transform.Source, config : com.rackspace.com.papi.components.checker.Config): Boolean = {
-    clearValidator()
-    initValidator(name, source, config)
+  private def replaceValidator(next: Validator): Unit = {
+    val previous = validator
+    validator = next
+    initialized = next != null
+    if (previous != null) previous.destroy()
   }
 }
