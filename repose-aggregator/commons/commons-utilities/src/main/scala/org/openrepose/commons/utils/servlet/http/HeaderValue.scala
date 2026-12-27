@@ -19,18 +19,38 @@
  */
 package org.openrepose.commons.utils.servlet.http
 
-/**
-  * Created by adrian on 12/7/16.
-  */
 case class HeaderValue(headerValue: String) {
-  val value = headerValue.split(";").head
-  val quality = {
-    try {
-      val headerParameters: Array[String] = headerValue.split(";").tail
-      val qualityParameters: Option[String] = headerParameters.find(param => "q".equalsIgnoreCase(param.split("=").head.trim))
-      qualityParameters.map(_.split("=", 2)(1).toDouble).getOrElse(1.0)
-    } catch {
-      case e: NumberFormatException => throw new QualityFormatException("Quality was an unparseable value", e)
+  val value: String = headerValue.takeWhile(_ != ';')
+  val quality: Double = {
+    if (value.length == headerValue.length) 1.0
+    else {
+      val parameters = headerValue.split(";").iterator.drop(1)
+      val qualityParameter = parameters.find(_.takeWhile(_ != '=').trim.equalsIgnoreCase("q"))
+      try qualityParameter.fold(1.0)(_.split("=", 2).last.toDouble)
+      catch {
+        case e: NumberFormatException => throw new QualityFormatException("Quality was an unparseable value", e)
+      }
     }
+  }
+}
+
+object HeaderValue {
+  private[http] def split(values: Seq[String]): List[String] =
+    values.iterator.flatMap(_.split(",")).map(_.trim).toList
+
+  // Keep ties in wire order without retaining a group for every lower quality.
+  private[http] def preferred(values: Seq[String]): List[HeaderValue] = {
+    val result = List.newBuilder[HeaderValue]
+    var best = Double.NegativeInfinity
+    values.foreach { raw =>
+      val header = HeaderValue(raw)
+      val rank = java.lang.Double.compare(header.quality, best)
+      if (rank > 0) {
+        result.clear()
+        best = header.quality
+      }
+      if (rank >= 0) result += header
+    }
+    result.result()
   }
 }

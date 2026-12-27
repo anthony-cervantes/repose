@@ -67,7 +67,7 @@ class HttpServletRequestWrapper(originalRequest: HttpServletRequest,
     new BufferedReader(new InputStreamReader(inputStream))
   }
 
-  override def getHeaderNames: util.Enumeration[String] = getHeaderNamesScala.toIterator.asJavaEnumeration
+  override def getHeaderNames: util.Enumeration[String] = getHeaderNamesScala.iterator.asJavaEnumeration
 
   def getHeaderNamesScala: Set[String] = {
     val originalNames = new TreeSet[String]()(caseInsensitiveOrdering) ++ Option(super.getHeaderNames)
@@ -82,7 +82,7 @@ class HttpServletRequestWrapper(originalRequest: HttpServletRequest,
 
   override def getHeader(headerName: String): String = getHeadersScala(headerName).headOption.orNull
 
-  override def getHeaders(headerName: String): util.Enumeration[String] = getHeadersScala(headerName).toIterator.asJavaEnumeration
+  override def getHeaders(headerName: String): util.Enumeration[String] = getHeadersScala(headerName).iterator.asJavaEnumeration
 
   override def getDateHeader(headerName: String): Long = Option(getHeader(headerName)).map(DateUtils.parseDate(_).getTime).getOrElse(-1)
 
@@ -116,31 +116,19 @@ class HttpServletRequestWrapper(originalRequest: HttpServletRequest,
   }
 
   override def getPreferredHeaders(headerName: String): util.List[String] =
-    getPreferredHeader(headerName, getHeadersScala).map(_.value).asJava
+    HeaderValue.preferred(getHeadersScala(headerName)).map(_.value).asJava
 
   override def getPreferredHeadersWithParameters(headerName: String): util.List[String] =
-    getPreferredHeader(headerName, getHeadersScala).map(_.headerValue).asJava
+    HeaderValue.preferred(getHeadersScala(headerName)).map(_.headerValue).asJava
 
   override def getPreferredSplittableHeaders(headerName: String): util.List[String] =
-    getPreferredHeader(headerName, getSplittableHeaderScala).map(_.value).asJava
+    HeaderValue.preferred(getSplittableHeaderScala(headerName)).map(_.value).asJava
 
   override def getPreferredSplittableHeadersWithParameters(headerName: String): util.List[String] =
-    getPreferredHeader(headerName, getSplittableHeaderScala).map(_.headerValue).asJava
-
-  private def getPreferredHeader(headerName: String, getFun: String => List[String]): List[HeaderValue] = {
-    getFun(headerName) match {
-      case Nil => Nil
-      case nonEmptyList =>
-        nonEmptyList.map(HeaderValue) // parse the header value string
-          .groupBy(_.quality) // group by quality
-          .maxBy(_._1) // find the highest quality group
-          ._2 // get the list of highest quality values
-    }
-  }
+    HeaderValue.preferred(getSplittableHeaderScala(headerName)).map(_.headerValue).asJava
 
   def getSplittableHeaderScala(headerName: String): List[String] =
-    getHeadersScala(headerName).foldLeft(List.empty[String])((list, s) => list ++ s.split(","))
-      .map(_.trim)
+    HeaderValue.split(getHeadersScala(headerName))
 
   def getHeadersScala(headerName: String): List[String] = {
     if (removedHeaders.contains(headerName)) {

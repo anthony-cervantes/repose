@@ -650,6 +650,20 @@ class HttpServletRequestWrapperTest extends FunSpec with BeforeAndAfterEach with
   }
 
   describe("the getPreferredHeaders method") {
+    it("rejects a quality parameter without a value") {
+      wrappedRequest.addHeader("missing-quality", "a;q")
+      a[QualityFormatException] should be thrownBy wrappedRequest.getPreferredHeaders("missing-quality")
+    }
+
+    it("keeps all highest-quality values in order across lines and comma-separated fields") {
+      wrappedRequest.addHeader("ranked", "first;q=0.2, second;type=x;Q=0.8")
+      wrappedRequest.addHeader("ranked", "third;q=0.8, fourth;q=0.1, third;q=0.8")
+      wrappedRequest.getPreferredSplittableHeaders("ranked") should contain theSameElementsInOrderAs
+        List("second", "third", "third")
+      wrappedRequest.getPreferredSplittableHeadersWithParameters("ranked") should contain theSameElementsInOrderAs
+        List("second;type=x;Q=0.8", "third;q=0.8", "third;q=0.8")
+    }
+
     it("Should return value with largest quality value for ornament") {
       wrappedRequest.getPreferredHeaders("ornament") should contain theSameElementsInOrderAs List("santa")
     }

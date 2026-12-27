@@ -236,31 +236,19 @@ class HttpServletResponseWrapper(originalResponse: HttpServletResponse,
   override def getHeaders(name: String): util.Collection[String] = getHeaderValues(name).asJava
 
   override def getPreferredHeaders(name: String): util.List[String] =
-    getPreferredHeaderValues(getHeaderValues(name)).map(_.value).asJava
+    HeaderValue.preferred(getHeaderValues(name)).map(_.value).asJava
 
   override def getPreferredHeadersWithParameters(name: String): util.List[String] =
-    getPreferredHeaderValues(getHeaderValues(name)).map(_.headerValue).asJava
+    HeaderValue.preferred(getHeaderValues(name)).map(_.headerValue).asJava
 
   override def getPreferredSplittableHeaders(name: String): util.List[String] =
-    getPreferredHeaderValues(getSplittableHeaders(name).asScala.toSeq).map(_.value).asJava
+    HeaderValue.preferred(HeaderValue.split(getHeaderValues(name))).map(_.value).asJava
 
   override def getPreferredSplittableHeadersWithParameters(name: String): util.List[String] =
-    getPreferredHeaderValues(getSplittableHeaders(name).asScala.toSeq).map(_.headerValue).asJava
-
-  private def getPreferredHeaderValues(values: Seq[String]): Seq[HeaderValue] = {
-    values match {
-      case Nil => Nil
-      case nonEmptyList =>
-        nonEmptyList.map(HeaderValue) // parse the header value string
-          .groupBy(_.quality) // group by quality
-          .maxBy(_._1) // find the highest quality group
-          ._2 // get the list of highest quality values
-    }
-  }
+    HeaderValue.preferred(HeaderValue.split(getHeaderValues(name))).map(_.headerValue).asJava
 
   override def getSplittableHeaders(name: String): util.List[String] =
-    getHeaderValues(name).foldLeft(List.empty[String])((list, value) => list ++ value.split(","))
-      .map(_.trim).asJava
+    HeaderValue.split(getHeaderValues(name)).asJava
 
   private def getHeaderValues(name: String): Seq[String] = headerMap.getOrElse(name, Seq.empty[String])
 
@@ -654,21 +642,6 @@ class HttpServletResponseWrapper(originalResponse: HttpServletResponse,
     }
 
     committed = true
-  }
-
-  private case class HeaderValue(headerValue: String) {
-    val value = headerValue.split(";").head
-    val quality = {
-      try {
-        val headerParameters: Array[String] = headerValue.split(";").tail
-        val qualityParameter: Option[String] = headerParameters.find(param => "q".equalsIgnoreCase(param.split("=").head.trim))
-        qualityParameter.map(_.split("=", 2)(1).toDouble).getOrElse(1.0)
-      } catch {
-        case e: NumberFormatException =>
-          logger.error("Quality was unparsable from: {}", headerValue)
-          throw new QualityFormatException("Quality was an unparsable value", e)
-      }
-    }
   }
 
   object ResponseBodyType extends Enumeration {

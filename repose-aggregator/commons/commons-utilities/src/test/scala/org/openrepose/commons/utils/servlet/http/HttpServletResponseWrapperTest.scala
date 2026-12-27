@@ -499,12 +499,26 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
   }
 
   describe("getPreferredSplittableHeaders") {
+    it("reports an empty quality parameter even after a higher ranked value") {
+      val response = new HttpServletResponseWrapper(originalResponse, ResponseMode.MUTABLE, ResponseMode.PASSTHROUGH)
+      response.addHeader("ranked", "a, b;q")
+      a[QualityFormatException] should be thrownBy response.getPreferredSplittableHeaders("ranked")
+    }
+
+    it("preserves parameters on equally ranked fields in their original order") {
+      val response = new HttpServletResponseWrapper(originalResponse, ResponseMode.MUTABLE, ResponseMode.PASSTHROUGH)
+      response.addHeader("ranked", "a;q=0.1, b;type=one;q=0.9")
+      response.addHeader("ranked", "c;q=0.9, d;q=0.5")
+      response.getPreferredSplittableHeadersWithParameters("ranked") should contain theSameElementsInOrderAs
+        List("b;type=one;q=0.9", "c;q=0.9")
+    }
+
     it("should throw a QualityFormatException if the quality is not parseable") {
       val wrappedResponse = new HttpServletResponseWrapper(originalResponse, ResponseMode.MUTABLE, ResponseMode.PASSTHROUGH)
 
       wrappedResponse.addHeader("a", "a;q=fish")
 
-      a[QualityFormatException] should be thrownBy wrappedResponse.getPreferredHeaders("a")
+      a[QualityFormatException] should be thrownBy wrappedResponse.getPreferredSplittableHeaders("a")
     }
 
     it("should not return any headers added by preceding interactions") {
