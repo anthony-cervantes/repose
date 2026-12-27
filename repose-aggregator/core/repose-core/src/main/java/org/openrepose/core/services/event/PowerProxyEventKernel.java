@@ -67,7 +67,7 @@ public class PowerProxyEventKernel implements Runnable, Destroyable {
                 try {
                     dispatcher.dispatch();
                 } catch (Exception ex) {
-                    LOG.error("Exception caught while dispatching event {}.{}", type.getDeclaringClass().getSimpleName(), type.name(), ex);
+                    LOG.error("Failed to dispatch event {}.{}", type.getDeclaringClass().getSimpleName(), type.name(), ex);
                 }
             }
         } catch (InterruptedException ie) {
