@@ -19,24 +19,25 @@
  */
 package features.filters.apivalidator
 
-import spock.lang.Tag
+import groovy.json.JsonOutput
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
+import spock.lang.Tag
 import spock.lang.Unroll
-
-/**
- * Created by jennyvo on 6/11/14.
- *  This test verify api stage machine coverage
- */
 
 @Tag("scaffold.category.XmlParsing")
 class ApiValidatorEnableCoverageTest extends ReposeValveTest {
-    String intrumentedHandler = 'com.rackspace.com.papi.components.checker:type=handler*,*'
-    def static s0_count = 0
-    def S0 = 0
-    def SA = 0
-    def S0_a_admin = 0
+    private static final String HANDLERS = 'com.rackspace.com.papi.components.checker:type=handler.InstrumentedHandler,scope=raxRolesEnabled*,*'
+    private static final Set<String> METERS = ['S0', 'SA', 'S0_a_admin'] as Set
+
+    // The paths are defined by statemachine.checker. A failed method can visit multiple branches.
+    private static final List OBSERVER_GET = ['S0', 'S0_a_observer', 'd58e4_a_observer', 'd58e5_a_observer', 'SA']
+    private static final List ADMIN_GET = ['S0', 'S0_a_admin', 'd58e4_a_admin', 'd58e5_a_admin', 'SA']
+    private static final List ADMIN_POST = ['S0', 'S0_a_admin', 'd58e4_a_admin', 'd58e9_a_admin', 'SA']
+    private static final List ADMIN_DELETE = ['S0', 'S0_a_admin', 'd58e4_a_admin', 'd58e12_a_admin', 'SA']
+    private static final List OBSERVER_DENIED = ['S0', 'S0_a_observer', 'd58e4_a_observer', 'd58e4MF_a_observer']
+    private static final List ADMIN_DENIED = ['S0', 'S0_a_admin', 'd58e4_a_admin', 'd58e4MF_a_admin']
+    private static final List MASKED = ['S0', 'S0UF_']
 
     def setupSpec() {
         deproxy = new Deproxy()
@@ -52,82 +53,71 @@ class ApiValidatorEnableCoverageTest extends ReposeValveTest {
         repose.waitForNon500FromUrl(reposeEndpoint)
     }
 
-    def static params
-
     def setup() {
         reposeLogSearch.cleanLog()
     }
 
-    /*
-        When enable-api-coverage is set to true, enable-rax-role is set to true,
-        certain user roles will allow to access certain methods according to config in the wadl.
-        i.e. 'GET' method only be available to access by a:observer and a:admin role
-        Also with enable-api-coverage set to true there should be paths logged to the api-coverage-logger.
-    */
-    @Unroll("enableapicoverage:headers=#headers,expected S0_a_admin:#S0_a_admin_count, SA:#SA_count")
-    def "when enable-api-coverage is true, validate count at state level"() {
+    private Map counts() {
+        def meters = repose.jmx.getMBeanNames(HANDLERS).findAll { it.getKeyProperty('name') in METERS }
+        assert meters.size() == METERS.size()
+        assert meters.collect { it.getKeyProperty('scope') }.toSet().size() == 1
+        def values = meters.collectEntries {
+            [(it.getKeyProperty('name')): repose.jmx.getMBeanAttribute(it.toString(), 'Count')]
+        }
+        assert values.keySet() == METERS
+        values
+    }
+
+    @Unroll("API coverage records #method for #roles")
+    def "each request reports its path and updates only the visited meters"() {
         given:
-        File outputfile = new File("output.dot")
-        if (outputfile.exists())
-            outputfile.delete()
-        MessageChain messageChain
+        def before = counts()
+        def headers = roles == null ? null : ['x-roles': roles]
 
         when:
-        messageChain = deproxy.makeRequest(url: reposeEndpoint + "/a", method: method, headers: headers)
-        if (headers != null)
-            s0_count = s0_count + 1
-
-        def getBeanObj = repose.jmx.getMBeanNames(intrumentedHandler)
-        getBeanObj.each {
-            def name = it.getKeyProperty('name')
-            if (name == "S0") {
-                S0 = repose.jmx.getMBeanAttribute(it.toString(), "Count")
-            } else if (name == "SA") {
-                SA = repose.jmx.getMBeanAttribute(it.toString(), "Count")
-            } else if (name == "S0_a_admin") {
-                S0_a_admin = repose.jmx.getMBeanAttribute(it.toString(), "Count")
-            }
+        def chain = deproxy.makeRequest(url: reposeEndpoint + '/a', method: method, headers: headers)
+        def after = counts()
+        def paths = reposeLogSearch.searchByString('api-coverage-logger - ').collect {
+            it.substring(it.indexOf('{'))
         }
 
         then:
-        messageChain.getReceivedResponse().getCode().equals(responseCode)
-        S0 == s0_count
-        SA == SA_count
-        S0_a_admin == S0_a_admin_count
-        if (steps != null) {
-            reposeLogSearch.searchByString(steps).size() == 1
-        }
+        chain.receivedResponse.code == status
+        paths == (steps ? [JsonOutput.toJson([steps: steps])] : [])
+        after.S0 == before.S0 + (steps ? 1 : 0)
+        after.SA == before.SA + (status == '200' ? 1 : 0)
+        after.S0_a_admin == before.S0_a_admin + adminVisits
+        new File(repose.configurationProvider.reposeConfigDir, 'output.dot').length() > 0
 
         where:
-        method   | headers                                             | responseCode | steps                                                                                             | SA_count | S0_a_admin_count
-        "GET"    | ["x-roles": "raxRolesEnabled, a:observer"]          | "200"        | "\\{\"steps\":\\[\"S0\",\"S0_a_observer\",\"d58e3_a_observer\",\"d58e4_a_observer\",\"SA\"\\]\\}" | 1        | 0
-        "GET"    | ["x-roles": "raxRolesEnabled, a:observer, a:bar"]   | "200"        | "\\{\"steps\":\\[\"S0\",\"S0_a_observer\",\"d58e3_a_observer\",\"d58e4_a_observer\",\"SA\"\\]\\}" | 2        | 0
-        "GET"    | ["x-roles": "raxRolesEnabled, a:bar, a:admin"]      | "200"        | "\\{\"steps\":\\[\"S0\",\"S0_a_admin\",\"d58e3_a_admin\",\"d58e4_a_observer\",\"SA\"\\]\\}"       | 3        | 1
-        "GET"    | ["x-roles": "raxRolesEnabled, a:admin"]             | "200"        | "\\{\"steps\":\\[\"S0\",\"S0_a_admin\",\"d58e3_a_admin\",\"d58e4_a_observer\",\"SA\"\\]\\}"       | 4        | 2
-        "GET"    | ["x-roles": "raxRolesEnabled"]                      | "404"        | "\\{\"steps\":\\[\"S0\",\"d58e3UF_a_observer\"\\]\\}"                                             | 4        | 2
-        "GET"    | ["x-roles": "raxRolesEnabled, a:creator"]           | "404"        | "\\{\"steps\":\\[\"S0\",\"d58e3UF_a_observer\"\\]\\}"                                             | 4        | 2
-        "GET"    | null                                                | "403"        | null                                                                                              | 4        | 2
-        "POST"   | ["x-roles": "raxRolesEnabled, a:admin"]             | "200"        | "\\{\"steps\":\\[\"S0\",\"S0_a_admin\",\"d58e3_a_admin\",\"d58e8_a_admin\",\"SA\"\\]\\}"          | 5        | 3
-        "POST"   | ["x-roles": "raxRolesEnabled, a:bar, a:admin"]      | "200"        | "\\{\"steps\":\\[\"S0\",\"S0_a_admin\",\"d58e3_a_admin\",\"d58e8_a_admin\",\"SA\"\\]\\}"          | 6        | 4
-        "POST"   | ["x-roles": "raxRolesEnabled"]                      | "404"        | "\\{\"steps\":\\[\"S0\",\"d58e3UF_a_observer\"\\]\\}"                                             | 6        | 4
-        "POST"   | ["x-roles": "raxRolesEnabled, a:observer"]          | "405"        | "\\{\"steps\":\\[\"S0\",\"S0_a_observer\",\"d58e3_a_observer\",\"d58e3MF_a_observer\"\\]\\}"      | 6        | 4
-        "POST"   | ["x-roles": "raxRolesEnabled, a:bar"]               | "404"        | "\\{\"steps\":\\[\"S0\",\"d58e3UF_a_observer\"\\]\\}"                                             | 6        | 4
-        "POST"   | ["x-roles": "raxRolesEnabled, a:bar, a:observer"]   | "405"        | "\\{\"steps\":\\[\"S0\",\"S0_a_observer\",\"d58e3_a_observer\",\"d58e3MF_a_observer\"\\]\\}"      | 6        | 4
-        "POST"   | ["x-roles": "raxRolesEnabled, a:creator"]           | "404"        | "\\{\"steps\":\\[\"S0\",\"d58e3UF_a_observer\"\\]\\}"                                             | 6        | 4
-        "POST"   | null                                                | "403"        | null                                                                                              | 6        | 4//this will not effect config change
-        "DELETE" | ["x-roles": "raxRolesEnabled, a:admin"]             | "200"        | "\\{\"steps\":\\[\"S0\",\"S0_a_admin\",\"d58e3_a_admin\",\"d58e11_a_admin\",\"SA\"\\]\\}"         | 7        | 5
-        "DELETE" | ["x-roles": "raxRolesEnabled, a:admin, a:bar"]      | "200"        | "\\{\"steps\":\\[\"S0\",\"S0_a_admin\",\"d58e3_a_admin\",\"d58e11_a_admin\",\"SA\"\\]\\}"         | 8        | 6
-        "DELETE" | ["x-roles": "raxRolesEnabled, a:bar, a:admin"]      | "200"        | "\\{\"steps\":\\[\"S0\",\"S0_a_admin\",\"d58e3_a_admin\",\"d58e11_a_admin\",\"SA\"\\]\\}"         | 9        | 7
-        "DELETE" | ["x-roles": "raxRolesEnabled, a:observer, a:admin"] | "200"        | "\\{\"steps\":\\[\"S0\",\"S0_a_admin\",\"d58e3_a_admin\",\"d58e11_a_admin\",\"SA\"\\]\\}"         | 10       | 8
-        "DELETE" | ["x-roles": "raxRolesEnabled, a:bar"]               | "404"        | "\\{\"steps\":\\[\"S0\",\"d58e3UF_a_observer\"\\]\\}"                                             | 10       | 8
-        "DELETE" | ["x-roles": "raxRolesEnabled, a:bar, a:jawsome"]    | "404"        | "\\{\"steps\":\\[\"S0\",\"d58e3UF_a_observer\"\\]\\}"                                             | 10       | 8
-        "DELETE" | ["x-roles": "raxRolesEnabled, observer, creator"]   | "404"        | "\\{\"steps\":\\[\"S0\",\"d58e3UF_a_observer\"\\]\\}"                                             | 10       | 8
-        "DELETE" | null                                                | "403"        | null                                                                                              | 10       | 8//this will not effect config change
-        // PUT method is not available in wadl should expect to get 405 to whoever rax-role
-        "PUT"    | ["x-roles": "raxRolesEnabled"]                      | "404"        | "\\{\"steps\":\\[\"S0\",\"d58e3UF_a_observer\"\\]\\}"                                             | 10       | 8
-        "PUT"    | ["x-roles": "raxRolesEnabled, a:bar"]               | "404"        | "\\{\"steps\":\\[\"S0\",\"d58e3UF_a_observer\"\\]\\}"                                             | 10       | 8
-        "PUT"    | ["x-roles": "raxRolesEnabled, a:observer, a:bar"]   | "405"        | "\\{\"steps\":\\[\"S0\",\"S0_a_observer\",\"d58e3_a_observer\",\"d58e3MF_a_observer\"\\]\\}"      | 10       | 8
-        "PUT"    | ["x-roles": "raxRolesEnabled, a:bar, a:jawsome"]    | "404"        | "\\{\"steps\":\\[\"S0\",\"d58e3UF_a_observer\"\\]\\}"                                             | 10       | 8
-        "PUT"    | ["x-roles": "raxRolesEnabled, a:admin"]             | "405"        | "\\{\"steps\":\\[\"S0\",\"S0_a_admin\",\"d58e3_a_admin\",\"d58e3MF_a_admin\"\\]\\}"               | 10       | 10
+        method   | roles                                  | status | steps           | adminVisits
+        'GET'    | 'raxRolesEnabled, a:observer'          | '200'  | OBSERVER_GET    | 0
+        'GET'    | 'raxRolesEnabled, a:observer, a:bar'   | '200'  | OBSERVER_GET    | 0
+        'GET'    | 'raxRolesEnabled, a:bar, a:admin'      | '200'  | ADMIN_GET       | 1
+        'GET'    | 'raxRolesEnabled, a:admin'             | '200'  | ADMIN_GET       | 1
+        'GET'    | 'raxRolesEnabled'                      | '404'  | MASKED          | 0
+        'GET'    | 'raxRolesEnabled, a:creator'           | '404'  | MASKED          | 0
+        'GET'    | null                                   | '403'  | []              | 0
+        'POST'   | 'raxRolesEnabled, a:admin'             | '200'  | ADMIN_POST      | 1
+        'POST'   | 'raxRolesEnabled, a:bar, a:admin'      | '200'  | ADMIN_POST      | 1
+        'POST'   | 'raxRolesEnabled'                      | '404'  | MASKED          | 0
+        'POST'   | 'raxRolesEnabled, a:observer'          | '405'  | OBSERVER_DENIED | 0
+        'POST'   | 'raxRolesEnabled, a:bar'               | '404'  | MASKED          | 0
+        'POST'   | 'raxRolesEnabled, a:bar, a:observer'   | '405'  | OBSERVER_DENIED | 0
+        'POST'   | 'raxRolesEnabled, a:creator'           | '404'  | MASKED          | 0
+        'POST'   | null                                   | '403'  | []              | 0
+        'DELETE' | 'raxRolesEnabled, a:admin'             | '200'  | ADMIN_DELETE    | 1
+        'DELETE' | 'raxRolesEnabled, a:admin, a:bar'      | '200'  | ADMIN_DELETE    | 1
+        'DELETE' | 'raxRolesEnabled, a:bar, a:admin'      | '200'  | ADMIN_DELETE    | 1
+        'DELETE' | 'raxRolesEnabled, a:observer, a:admin' | '200'  | ADMIN_DELETE    | 1
+        'DELETE' | 'raxRolesEnabled, a:bar'               | '404'  | MASKED          | 0
+        'DELETE' | 'raxRolesEnabled, a:bar, a:jawsome'    | '404'  | MASKED          | 0
+        'DELETE' | 'raxRolesEnabled, observer, creator'   | '404'  | MASKED          | 0
+        'DELETE' | null                                   | '403'  | []              | 0
+        'PUT'    | 'raxRolesEnabled'                      | '404'  | MASKED          | 0
+        'PUT'    | 'raxRolesEnabled, a:bar'               | '404'  | MASKED          | 0
+        'PUT'    | 'raxRolesEnabled, a:observer, a:bar'   | '405'  | OBSERVER_DENIED | 0
+        'PUT'    | 'raxRolesEnabled, a:bar, a:jawsome'    | '404'  | MASKED          | 0
+        'PUT'    | 'raxRolesEnabled, a:admin'             | '405'  | ADMIN_DENIED    | 2
     }
 }

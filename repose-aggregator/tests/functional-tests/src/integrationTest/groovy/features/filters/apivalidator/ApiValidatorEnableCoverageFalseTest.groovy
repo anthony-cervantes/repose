@@ -19,19 +19,13 @@
  */
 package features.filters.apivalidator
 
-import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
+import spock.lang.Tag
 import spock.lang.Unroll
 
-/**
- * Created by jennyvo on 6/12/14.
- */
 @Tag("scaffold.category.XmlParsing")
 class ApiValidatorEnableCoverageFalseTest extends ReposeValveTest {
-    String intrumentedHandler = 'com.rackspace.com.papi.components.checker:*'
-
     def setupSpec() {
         deproxy = new Deproxy()
         deproxy.addEndpoint(properties.targetPort)
@@ -50,55 +44,30 @@ class ApiValidatorEnableCoverageFalseTest extends ReposeValveTest {
         reposeLogSearch.cleanLog()
     }
 
-    /*
-        When enable-api-coverage is set to false, enable-rax-role is set to true,
-        certain user roles will allow to access certain methods according to config in the wadl.
-        i.e. 'GET' method only be available to access by a:observer and a:admin role
-        Also with enable-api-coverage set to false there should be NO paths logged to the api-coverage-logger.
-    */
-    @Unroll("enableapicoverage false:headers=#headers")
-    def "when enable-api-coverage is false, validate count at state level"() {
+    @Unroll("API coverage disabled for #roles")
+    def "roles still control access without coverage meters or path logs"() {
         given:
-        File outputfile = new File("output.dot")
-        if (outputfile.exists())
-            outputfile.delete()
-        MessageChain messageChain
+        def headers = roles == null ? null : ['x-roles': roles]
 
         when:
-        messageChain = deproxy.makeRequest(url: reposeEndpoint + "/a", method: method, headers: headers)
-
-        def getBeanObj = repose.jmx.getMBeanNames(intrumentedHandler)
-        def check = false
-        def handler = 0
-
-        getBeanObj.each {
-            println it.toString()
-            def scope = it.getKeyProperty('scope')
-            def name = it.getKeyProperty('name')
-            def type = it.getKeyProperty('type')
-            if (scope?.contains("raxRolesEnabled") && name == "checker") {
-                check = true
-            }
-
-            if (type?.contains("Handler")) {
-                handler = handler + 1
-            }
-        }
+        def chain = deproxy.makeRequest(url: reposeEndpoint + '/a', method: 'GET', headers: headers)
+        def beans = repose.jmx.getMBeanNames('com.rackspace.com.papi.components.checker:*')
 
         then:
-        messageChain.getReceivedResponse().getCode().equals(responseCode)
-        handler == 0      // not using handler
-        check == true
-        reposeLogSearch.searchByString("\\{\"steps\":\\[").size() == 0
+        chain.receivedResponse.code == status
+        beans.count { it.getKeyProperty('scope')?.startsWith('raxRolesEnabled') && it.getKeyProperty('name') == 'checker' } == 1
+        !beans.any { it.getKeyProperty('type')?.contains('Handler') }
+        reposeLogSearch.searchByString('api-coverage-logger - ').empty
+        new File(repose.configurationProvider.reposeConfigDir, 'output.dot').length() > 0
 
         where:
-        method | headers                                           | responseCode
-        "GET"  | ["x-roles": "raxRolesEnabled, a:observer"]        | "200"
-        "GET"  | ["x-roles": "raxRolesEnabled, a:observer, a:bar"] | "200"
-        "GET"  | ["x-roles": "raxRolesEnabled, a:bar, a:admin"]    | "200"
-        "GET"  | ["x-roles": "raxRolesEnabled, a:admin"]           | "200"
-        "GET"  | ["x-roles": "raxRolesEnabled"]                    | "404"
-        "GET"  | ["x-roles": "raxRolesEnabled, a:creator"]         | "404"
-        "GET"  | null                                              | "403"
+        roles                                | status
+        'raxRolesEnabled, a:observer'        | '200'
+        'raxRolesEnabled, a:observer, a:bar' | '200'
+        'raxRolesEnabled, a:bar, a:admin'    | '200'
+        'raxRolesEnabled, a:admin'           | '200'
+        'raxRolesEnabled'                    | '404'
+        'raxRolesEnabled, a:creator'         | '404'
+        null                                 | '403'
     }
 }
