@@ -24,8 +24,6 @@ import jakarta.servlet.ServletInputStream
 import org.scalatest.funspec.{AnyFunSpec => FunSpec}
 import org.scalatest.matchers.should.Matchers
 import org.junit.runner.RunWith
-import org.mockito.ArgumentMatchers.any
-import org.mockito.Mockito.when
 import org.openrepose.commons.utils.servlet.http.HttpServletRequestWrapper
 import org.scalatest._
 import org.scalatestplus.junit.JUnitRunner

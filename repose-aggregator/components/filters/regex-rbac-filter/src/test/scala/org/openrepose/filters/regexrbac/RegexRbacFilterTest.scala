@@ -272,8 +272,6 @@ class RegexRbacFilterTest
 
     def maskedNot: (Boolean, Int, Int) => Int = { (boolean, result, masked) => if (!boolean) result else masked }
 
-    def statusRole: (Int, String) => String = { (status, role) => if (status == SC_OK) role else null }
-
     Seq("GET", "DELETE", "POST", "PUT", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE", "ANY", "ALL").foreach { method =>
       it(s"should support HTTP method $method") {
         Given(s"a request using HTTP method $method")

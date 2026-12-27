@@ -36,7 +36,7 @@ import org.apache.logging.log4j.core.LoggerContext
 import org.apache.logging.log4j.core.test.appender.ListAppender
 import org.junit.Assert.assertTrue
 import org.junit.runner.RunWith
-import org.mockito.ArgumentMatchers.{any, anyBoolean, anyString, contains}
+import org.mockito.ArgumentMatchers.{any, anyString, contains}
 import org.mockito.Mockito._
 import org.openrepose.commons.test.MockitoAnswers
 import org.openrepose.commons.utils.http.CommonHttpHeader.TRACE_GUID

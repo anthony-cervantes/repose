@@ -19,11 +19,10 @@
  */
 package org.openrepose.commons.utils.classloader
 
-import java.io.{File, FileOutputStream, FileWriter, IOException}
+import java.io.{File, FileOutputStream, FileWriter}
 import org.scalatest.funspec.{AnyFunSpec => FunSpec}
 import org.scalatest.matchers.should.Matchers
-import java.nio.file.attribute.BasicFileAttributes
-import java.nio.file.{FileVisitResult, Files, Path, SimpleFileVisitor}
+import java.nio.file.Files
 
 import com.typesafe.config.ConfigFactory
 import jakarta.servlet.Filter
@@ -58,52 +57,11 @@ class EarClassProviderTest extends FunSpec with Matchers {
     }
   }
 
-  def withTempDir(f: (File) => Unit) = {
-    def tempDir(): File = {
-      val f = Files.createTempDirectory("earUnpackRoot").toFile
-      f.deleteOnExit()
-      f
-    }
-    val t = tempDir()
-    try {
-      f(t)
-    } finally {
-      deleteRecursive(t.toPath)
-    }
+  def withTempDir(f: File => Unit): Unit = {
+    val root = Files.createTempDirectory("earUnpackRoot").toFile
+    try f(root)
+    finally FileUtils.deleteDirectory(root)
   }
-
-  /**
-   * A scalaish adaptation of http://stackoverflow.com/questions/779519/delete-files-recursively-in-java/8685959#8685959
-   * This is Java7 Dependent
-   * As specified in the notes, it's a fail fast, rather than a try hardest.
-   * That's okay, we shouldn't be using this outside of test directories
-   * @param path
-   * @return
-   */
-  def deleteRecursive(path: Path) = {
-    Files.walkFileTree(path, new SimpleFileVisitor[Path]() {
-      override def visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult = {
-        Files.delete(file)
-        FileVisitResult.CONTINUE
-      }
-
-      override def visitFileFailed(file: Path, exc: IOException): FileVisitResult = {
-        Files.delete(file)
-        FileVisitResult.CONTINUE
-      }
-
-      override def postVisitDirectory(dir: Path, exc: IOException): FileVisitResult = {
-        Option(exc) match {
-          case None =>
-            Files.delete(dir)
-            FileVisitResult.CONTINUE
-          case Some(x) =>
-            throw x
-        }
-      }
-    })
-  }
-
 
   it("unpacks an ear to a directory successfully") {
 
@@ -113,8 +71,6 @@ class EarClassProviderTest extends FunSpec with Matchers {
       p.getClassLoader()
 
       root.listFiles.toList shouldNot be(empty)
-
-      val files = p.outputDir.listFiles.toList
 
       val libDir = new File(p.outputDir, "lib")
       libDir.listFiles.toList should contain(new File(libDir, s"core-test-filter-${version}.jar"))

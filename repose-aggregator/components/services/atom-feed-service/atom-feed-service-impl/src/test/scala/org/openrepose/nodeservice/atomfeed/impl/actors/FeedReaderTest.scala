@@ -35,7 +35,7 @@ import org.apache.http.client.methods.{CloseableHttpResponse, HttpUriRequest}
 import org.apache.http.impl.client.{CloseableHttpClient, HttpClients}
 import org.junit.runner.RunWith
 import org.mockito.AdditionalAnswers
-import org.mockito.ArgumentMatchers.{any, anyBoolean, anyString}
+import org.mockito.ArgumentMatchers.{any, anyString}
 import org.mockito.Mockito.{reset, verify, when}
 import org.openrepose.commons.utils.logging.TracingKey
 import org.openrepose.core.services.httpclient.{HttpClientService, HttpClientServiceClient}

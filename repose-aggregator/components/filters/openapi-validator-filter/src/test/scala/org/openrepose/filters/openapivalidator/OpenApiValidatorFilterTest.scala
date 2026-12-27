@@ -31,7 +31,7 @@ import com.atlassian.oai.validator.report.{ValidationReport, ValidationReportSca
 import jakarta.servlet.http.HttpServletResponse
 import org.junit.runner.RunWith
 import org.mockito.ArgumentMatchers.any
-import org.mockito.Mockito.{spy, verify, when}
+import org.mockito.Mockito.{verify, when}
 import org.mockito.invocation.InvocationOnMock
 import org.mockito.stubbing.Answer
 import org.openrepose.commons.utils.io.stream.ServletInputStreamWrapper

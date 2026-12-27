@@ -263,6 +263,8 @@ class ReposeFilterLoaderTest extends FunSpec with Matchers with MockitoSugar wit
           val filterContextList = filterContextRegistrar.bind()
           filterContextRegistrar.close()
           verify(fooFilter, never).destroy()
+          filterContextRegistrar.release(filterContextList)
+          verify(fooFilter).destroy()
         }
 
         it("should destroy the filters if all Filter Context Lists are released") {

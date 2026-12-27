@@ -41,7 +41,7 @@ import org.apache.http.ssl.{SSLContextBuilder, SSLContexts}
 import org.junit.runner.RunWith
 import org.mockito.ArgumentCaptor
 import org.mockito.ArgumentMatchers.{any, eq => isEq}
-import org.mockito.Mockito.{spy, verify, when}
+import org.mockito.Mockito.{verify, when}
 import org.openrepose.commons.utils.opentracing.httpclient.{ReposeTracingRequestInterceptor, ReposeTracingResponseInterceptor}
 import org.openrepose.core.services.httpclient.config.{Header, HeaderList, PoolConfig}
 import org.openrepose.core.services.reporting.metrics.MetricsService

@@ -41,7 +41,7 @@ import org.joda.time.DateTime
 import org.junit.runner.RunWith
 import org.mockito.ArgumentCaptor
 import org.mockito.ArgumentMatchers.{any, anyString, eq => mockitoEq, isA, nullable}
-import org.mockito.Mockito.{doAnswer, never, only, reset, times, verify, when}
+import org.mockito.Mockito.{doAnswer, never, reset, times, verify, when}
 import org.mockito.hamcrest.MockitoHamcrest.{argThat, intThat}
 import org.mockito.invocation.InvocationOnMock
 import org.mockito.stubbing.Answer

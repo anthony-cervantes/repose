@@ -24,7 +24,6 @@ import java.net.URL
 import org.junit.runner.RunWith
 import org.openrepose.commons.test.ConfigurationTest
 import org.scalatestplus.junit.JUnitRunner
-import org.xml.sax.SAXParseException
 
 @RunWith(classOf[JUnitRunner])
 class KeystoneV2AuthorizationSchemaTest extends ConfigurationTest {

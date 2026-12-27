@@ -30,7 +30,6 @@ import org.hamcrest.Matchers.{endsWith, hasProperty}
 import org.junit.runner.RunWith
 import org.mockito.ArgumentMatchers.{any, anyString, same, eq => eql}
 import org.mockito.Mockito.{verify, when}
-import org.mockito.hamcrest.MockitoHamcrest.argThat
 import org.openrepose.commons.config.manager.UpdateListener
 import org.openrepose.core.services.config.ConfigurationService
 import org.scalatestplus.junit.JUnitRunner

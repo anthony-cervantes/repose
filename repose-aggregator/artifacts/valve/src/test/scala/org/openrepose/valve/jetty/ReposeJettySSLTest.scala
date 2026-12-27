@@ -164,7 +164,8 @@ class ReposeJettySSLTest extends FunSpec with Matchers with BeforeAndAfterAll {
     val client = HttpClients.custom().setSSLSocketFactory(sf).build()
 
     val get = new HttpGet(s"https://localhost:${httpsPort.get}")
-    val response = client.execute(get)
+    try client.execute(get).close()
+    finally client.close()
   }
 
   it("creates a jetty server excluding a list of protocols") {

@@ -33,7 +33,7 @@ import org.apache.logging.log4j.core.LoggerContext
 import org.apache.logging.log4j.core.test.appender.ListAppender
 import org.junit.runner.RunWith
 import org.mockito.ArgumentMatchers.{any, anyInt, anyString, eq => mEq}
-import org.mockito.Mockito.{never, only, verify, verifyNoMoreInteractions, when}
+import org.mockito.Mockito.{never, verify, verifyNoMoreInteractions, when}
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
 import org.scalatest.{BeforeAndAfterEach}

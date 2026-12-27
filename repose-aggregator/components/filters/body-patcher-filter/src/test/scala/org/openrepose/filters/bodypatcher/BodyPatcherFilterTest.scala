@@ -26,7 +26,7 @@ import jakarta.servlet.{FilterChain, FilterConfig}
 
 import org.hamcrest.Matchers.{endsWith, hasProperty}
 import org.junit.runner.RunWith
-import org.mockito.ArgumentMatchers.{any, anyString, eq => eql}
+import org.mockito.ArgumentMatchers.{any, eq => eql}
 import org.mockito.Mockito._
 import org.mockito.invocation.InvocationOnMock
 import org.mockito.stubbing.Answer

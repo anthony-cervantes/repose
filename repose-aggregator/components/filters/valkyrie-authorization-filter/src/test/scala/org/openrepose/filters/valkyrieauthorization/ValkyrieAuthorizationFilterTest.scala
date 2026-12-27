@@ -33,9 +33,9 @@ import jakarta.servlet.{FilterChain, ServletRequest, ServletResponse}
 import jakarta.ws.rs.core.HttpHeaders.{CONTENT_TYPE, RETRY_AFTER}
 import org.apache.http.client.entity.EntityBuilder
 import org.apache.http.client.methods.{CloseableHttpResponse, HttpGet, HttpUriRequest}
-import org.apache.http.message.{BasicHeader, BasicHttpResponse}
+import org.apache.http.message.BasicHttpResponse
 import org.apache.http.protocol.HttpContext
-import org.apache.http.{Header, HttpEntity, HttpVersion}
+import org.apache.http.{HttpEntity, HttpVersion}
 import org.hamcrest.{Matchers => HC}
 import org.junit.runner.RunWith
 import org.mockito.ArgumentMatchers._
@@ -64,8 +64,6 @@ import org.scalatest.BeforeAndAfterEach
 import org.scalatest.matchers.should.{Matchers => ScalaTestMatchers}
 import org.springframework.mock.web.{MockFilterChain, MockHttpServletRequest, MockHttpServletResponse}
 
-import scala.Function.tupled
-import scala.jdk.CollectionConverters._
 import scala.jdk.CollectionConverters._
 
 @RunWith(classOf[JUnitRunner])
@@ -2386,10 +2384,6 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
                                     filterHeaders: Map[String, String] = Map.empty)
 
     val retryTime = new Date().getTime
-
-    implicit def mapToArray(headerMap: Map[String, String]): Array[Header] = {
-      headerMap.iterator.map { case (name, value) => new BasicHeader(name, value): Header }.toArray
-    }
 
     List(ValkyrieExpectations(SC_BAD_REQUEST, SC_INTERNAL_SERVER_ERROR),
          ValkyrieExpectations(SC_UNAUTHORIZED, SC_INTERNAL_SERVER_ERROR),

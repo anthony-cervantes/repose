@@ -27,7 +27,6 @@ import jakarta.servlet.ServletInputStream
 import org.junit.runner.RunWith
 import org.openrepose.commons.utils.io.BufferedServletInputStream
 import org.openrepose.commons.utils.servlet.http.HttpServletRequestWrapper
-import org.openrepose.core.systemmodel.config.Filter
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
 import org.scalatest.{BeforeAndAfterEach}

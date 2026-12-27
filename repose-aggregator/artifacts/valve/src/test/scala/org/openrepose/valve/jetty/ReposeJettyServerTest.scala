@@ -23,10 +23,10 @@ import jakarta.servlet.http.{HttpServlet, HttpServletRequest, HttpServletRespons
 import org.scalatest.funspec.{AnyFunSpec => FunSpec}
 import org.scalatest.matchers.should.Matchers
 import org.eclipse.jetty.http.HttpHeader
-import org.eclipse.jetty.server.{HttpChannel, Request, RequestLog}
+import org.eclipse.jetty.server.{Request, RequestLog}
 import org.junit.runner.RunWith
 import org.mockito.ArgumentMatchers.{any, anyBoolean}
-import org.mockito.Mockito.{never, verify, verifyNoMoreInteractions, when}
+import org.mockito.Mockito.{never, verify, when}
 import org.openrepose.core.container.config.SslConfiguration
 import org.openrepose.core.spring.{CoreSpringProvider, ReposeSpringProperties}
 import org.openrepose.valve.SpringContextResetter
