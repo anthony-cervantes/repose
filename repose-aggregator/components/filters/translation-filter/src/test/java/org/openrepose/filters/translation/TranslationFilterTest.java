@@ -36,11 +36,18 @@ import org.xml.sax.SAXException;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.util.List;
+import java.util.regex.PatternSyntaxException;
 
 import static org.hamcrest.Matchers.isEmptyString;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThat;
+import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.springframework.http.HttpHeaders.ACCEPT;
 import static org.springframework.http.HttpHeaders.CONTENT_TYPE;
 import static org.springframework.http.MediaType.APPLICATION_JSON_VALUE;
@@ -51,6 +58,7 @@ public class TranslationFilterTest {
     private static byte[] contentEmpty;
     private static byte[] contentRemoveMe;
 
+    private ConfigurationService configurationService;
     private TranslationFilter filter;
     private MockHttpServletRequest mockRequest;
     private MockHttpServletResponse mockResponse;
@@ -65,7 +73,7 @@ public class TranslationFilterTest {
 
     @Before
     public void setup() throws Exception {
-        ConfigurationService configurationService = mock(ConfigurationService.class);
+        configurationService = mock(ConfigurationService.class);
         String configurationRoot = "";
         filter = new TranslationFilter(configurationService, configurationRoot);
 
@@ -117,6 +125,47 @@ public class TranslationFilterTest {
         mockResponse = new MockHttpServletResponse();
         mockResponse.setContentType(APPLICATION_XML_VALUE);
         mockResponse.setStatus(200);
+    }
+
+    @Test
+    public void invalidReloadKeepsThePreviousTranslations() throws Exception {
+        TranslationConfig invalid = new TranslationConfig();
+        ResponseTranslation translation = new ResponseTranslation();
+        translation.setCodeRegex("[");
+        ResponseTranslations responses = new ResponseTranslations();
+        responses.getResponseTranslation().add(translation);
+        invalid.setResponseTranslations(responses);
+
+        assertThrows(PatternSyntaxException.class, () -> filter.configurationUpdated(invalid));
+        filter.buildProcessorPools();
+
+        assertTranslatedRequest();
+    }
+
+    @Test
+    public void reloadBetweenRequestAndResponseUsesTheOriginalTranslations() throws Exception {
+        mockRequest.addHeader(ACCEPT, APPLICATION_XML_VALUE);
+        mockRequest.setContent(contentEmpty);
+
+        filter.doFilter(mockRequest, mockResponse, (request, response) -> {
+            filter.configurationUpdated(new TranslationConfig());
+            response.setContentType(APPLICATION_XML_VALUE);
+            response.getOutputStream().write(contentEmpty);
+        });
+
+        assertThat(mockResponse.getContentAsString(), isSimilarTo("<add-me xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><root/></add-me>"));
+    }
+
+    @Test
+    public void destroyUnsubscribesEachSharedStyleSheetOnce() {
+        filter.destroy();
+        filter.buildProcessorPools();
+
+        assertFalse(filter.isInitialized());
+        verify(configurationService).unsubscribeFrom("translation.cfg.xml", filter);
+        for (String sheet : List.of("identity", "add-element", "remove-element")) {
+            verify(configurationService).unsubscribeFrom(eq("classpath:///" + sheet + ".xsl"), isA(XslUpdateListener.class));
+        }
     }
 
     @Test
@@ -211,6 +260,10 @@ public class TranslationFilterTest {
 
     @Test
     public void shouldTranslateNonEmptyRequestBody() throws IOException, SAXException {
+        assertTranslatedRequest();
+    }
+
+    private void assertTranslatedRequest() throws IOException, SAXException {
         mockRequest.addHeader(ACCEPT, APPLICATION_XML_VALUE);
         mockRequest.setContent(contentRemoveMe);
         httpServletRequestWrapper = new HttpServletRequestWrapper(mockRequest);

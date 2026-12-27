@@ -20,7 +20,6 @@
 package org.openrepose.filters.translation;
 
 import net.sf.saxon.TransformerFactoryImpl;
-import org.apache.commons.pool.ObjectPool;
 import org.apache.commons.pool.impl.SoftReferenceObjectPool;
 import org.openrepose.commons.config.manager.UpdateListener;
 import org.apache.commons.lang3.StringUtils;
@@ -80,15 +79,14 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
     private final ConfigurationService configurationService;
     private final String configurationRoot;
     private final Object lock = new Object();
-    private String config;
-    private boolean isInitialized = false;
-
-    private List<XmlChainPool> requestProcessorPools;
-    private List<XmlChainPool> responseProcessorPools;
+    private String configFile;
     private XslUpdateListener xslListener;
     private TransformerFactoryImpl transformerFactory;
     private TranslationConfig configuration;
-    private XmlFilterChainBuilder xsltChainBuilder;
+    private volatile ProcessorPools processorPools;
+
+    private record ProcessorPools(List<XmlChainPool> requests, List<XmlChainPool> responses, boolean multiMatch) {
+    }
 
     @Inject
     public TranslationFilter(ConfigurationService configurationService,
@@ -99,15 +97,12 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
 
     @Override
     public void init(FilterConfig filterConfig) throws ServletException {
-        config = new FilterConfigHelper(filterConfig).getFilterConfig(DEFAULT_CONFIG);
-        LOG.info("Initializing filter using config " + config);
-        requestProcessorPools = new ArrayList<>();
-        responseProcessorPools = new ArrayList<>();
-        xslListener = new XslUpdateListener(this, configurationService, configurationRoot);
+        configFile = new FilterConfigHelper(filterConfig).getFilterConfig(DEFAULT_CONFIG);
+        LOG.info("Initializing filter using config " + configFile);
         URL xsdURL = getClass().getResource("/META-INF/schema/config/translation-configuration.xsd");
         configurationService.subscribeTo(
                 filterConfig.getFilterName(),
-                config,
+                configFile,
                 xsdURL,
                 this,
                 TranslationConfig.class
@@ -117,36 +112,31 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
     @Override
     public void configurationUpdated(TranslationConfig newConfig) {
         synchronized (lock) {
-            String factoryName = newConfig.getXslEngine() == XSLEngine.SAXON_EE
-                    ? SAXON_EE_FACTORY_NAME : SAXON_HE_FACTORY_NAME;
-            if (transformerFactory == null || !factoryName.equals(transformerFactory.getClass().getName())) {
-                // Both editions load extensions through the filter bundle's class loader.
-                ClassLoader loader = getClass().getClassLoader();
-                TransformerFactoryImpl factory = (TransformerFactoryImpl) TransformerFactory.newInstance(factoryName, loader);
-                factory.getConfiguration().getDynamicLoader().setClassLoader(loader);
-                transformerFactory = factory;
+            if (configFile == null) {
+                return;
             }
-
+            XslUpdateListener listener = new XslUpdateListener(this, configurationService, configurationRoot);
+            ProcessorPools replacement = createProcessorPools(newConfig, listener);
+            if (xslListener != null) {
+                xslListener.unsubscribe();
+            }
+            xslListener = listener;
             configuration = newConfig;
-            xslListener.unsubscribe();
-            try {
-                xsltChainBuilder = new XmlFilterChainBuilder(transformerFactory, false, configuration.isAllowDoctypeDecl());
-                buildProcessorPools();
-            } finally {
-                xslListener.listen();
-            }
+            processorPools = replacement;
+            xslListener.listen();
         }
-        isInitialized = true;
     }
 
     @Override
     public boolean isInitialized() {
-        return isInitialized;
+        return processorPools != null;
     }
 
     @Override
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain) throws IOException, ServletException {
-        if (!isInitialized) {
+        // Use the same translations for both halves of an in-flight request.
+        ProcessorPools current = processorPools;
+        if (current == null) {
             LOG.error("Filter has not yet initialized... Please check your configuration files and your artifacts directory.");
             ((HttpServletResponse) response).sendError(SC_SERVICE_UNAVAILABLE);
         } else {
@@ -158,7 +148,7 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
                     response.getOutputStream()
             );
 
-            final HandleRequestResult handleRequestResult = handleRequest(requestWrapper, responseWrapper);
+            final HandleRequestResult handleRequestResult = handleRequest(requestWrapper, responseWrapper, current);
             HttpServletRequestWrapper handleRequestWrapper = handleRequestResult.getRequest();
             HttpServletResponseWrapper handleResponseWrapper = handleRequestResult.getResponse();
 
@@ -171,7 +161,7 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
                     break;
                 case PROCESS_RESPONSE:
                     chain.doFilter(handleRequestWrapper, handleResponseWrapper);
-                    handleResponse(handleRequestWrapper, handleResponseWrapper);
+                    handleResponse(handleRequestWrapper, handleResponseWrapper, current);
                     break;
                 case RETURN:
                     break;
@@ -181,14 +171,14 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
         }
     }
 
-    private List<XmlChainPool> getHandlerChainPool(String method, MediaType contentType, List<MediaType> accept, String status, List<XmlChainPool> pools) {
+    private List<XmlChainPool> getHandlerChainPool(String method, MediaType contentType, List<MediaType> accept, String status, List<XmlChainPool> pools, boolean multiMatch) {
         List<XmlChainPool> chains = new ArrayList<>();
 
         for (MediaType value : accept) {
             for (XmlChainPool pool : pools) {
                 if (pool.accepts(method, contentType, value, status)) {
                     chains.add(pool);
-                    if (!configuration.isMultiMatch()) {
+                    if (!multiMatch) {
                         break;
                     }
                 }
@@ -228,6 +218,10 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
     }
 
     public HandleRequestResult handleRequest(HttpServletRequestWrapper request, HttpServletResponseWrapper response) {
+        return handleRequest(request, response, processorPools);
+    }
+
+    private HandleRequestResult handleRequest(HttpServletRequestWrapper request, HttpServletResponseWrapper response, ProcessorPools current) {
         FilterAction filterAction = RETURN;
         HttpServletRequestWrapper rtnRequest = request;
         MediaType contentType = HttpServletWrappersHelper.getContentType(rtnRequest);
@@ -237,7 +231,7 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
                 contentType,
                 acceptValues,
                 "",
-                new ArrayList<>(requestProcessorPools)
+                current.requests(), current.multiMatch()
         );
 
         if (pools.isEmpty()) {
@@ -278,6 +272,10 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
     }
 
     public void handleResponse(HttpServletRequestWrapper request, HttpServletResponseWrapper response) {
+        handleResponse(request, response, processorPools);
+    }
+
+    private void handleResponse(HttpServletRequestWrapper request, HttpServletResponseWrapper response, ProcessorPools current) {
         MediaType contentType = HttpServletWrappersHelper.getContentType(response);
         List<MediaType> acceptValues = HttpServletWrappersHelper.getAcceptValues(request);
         List<XmlChainPool> pools = getHandlerChainPool(
@@ -285,7 +283,7 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
                 contentType,
                 acceptValues,
                 String.valueOf(response.getStatus()),
-                new ArrayList<>(responseProcessorPools)
+                current.responses(), current.multiMatch()
         );
 
         if (!pools.isEmpty()) {
@@ -323,86 +321,72 @@ public class TranslationFilter implements Filter, UpdateListener<TranslationConf
 
     @Override
     public void destroy() {
-        configurationService.unsubscribeFrom(config, this);
-    }
-
-    private List<XsltParameter> buildXslParamList(TranslationBase translation) {
-        final List<XsltParameter> params = new ArrayList<>();
-        if (translation.getStyleSheets() != null) {
-            for (StyleSheet sheet : translation.getStyleSheets().getStyle()) {
-                for (StyleParam param : sheet.getParam()) {
-                    params.add(new XsltParameter<>(sheet.getId(), param.getName(), param.getValue()));
-                }
+        synchronized (lock) {
+            if (configFile == null) {
+                return;
             }
-        }
-        return params;
-    }
-
-    private ObjectPool<XmlFilterChain> buildChainPool(final TranslationBase translation) {
-        return new SoftReferenceObjectPool<>(new XmlFilterChainFactory(xsltChainBuilder, translation, configurationRoot, config));
-    }
-
-    private void addStyleSheetsToWatchList(final TranslationBase translation) {
-        if (translation.getStyleSheets() != null) {
-            for (StyleSheet sheet : translation.getStyleSheets().getStyle()) {
-                if (sheet.getHref() != null) {
-                    xslListener.addToWatchList(sheet.getHref());
-                }
+            configurationService.unsubscribeFrom(configFile, this);
+            if (xslListener != null) {
+                xslListener.unsubscribe();
+                xslListener = null;
             }
+            configFile = null;
+            configuration = null;
+            processorPools = null;
+            transformerFactory = null;
         }
     }
 
     public void buildProcessorPools() {
         synchronized (lock) {
-            requestProcessorPools.clear();
-            responseProcessorPools.clear();
-
-            if (configuration.getResponseTranslations() != null) {
-                for (final ResponseTranslation translation : configuration.getResponseTranslations().getResponseTranslation()) {
-                    addStyleSheetsToWatchList(translation);
-                }
+            if (configuration != null) {
+                processorPools = createProcessorPools(configuration, xslListener);
             }
+        }
+    }
 
-            if (configuration.getRequestTranslations() != null) {
-                for (final RequestTranslation translation : configuration.getRequestTranslations().getRequestTranslation()) {
-                    addStyleSheetsToWatchList(translation);
+    private ProcessorPools createProcessorPools(TranslationConfig config, XslUpdateListener listener) {
+        String factoryName = config.getXslEngine() == XSLEngine.SAXON_EE
+                ? SAXON_EE_FACTORY_NAME : SAXON_HE_FACTORY_NAME;
+        if (transformerFactory == null || !factoryName.equals(transformerFactory.getClass().getName())) {
+            // Both editions load extensions through the filter bundle's class loader.
+            ClassLoader loader = getClass().getClassLoader();
+            TransformerFactoryImpl factory = (TransformerFactoryImpl) TransformerFactory.newInstance(factoryName, loader);
+            factory.getConfiguration().getDynamicLoader().setClassLoader(loader);
+            transformerFactory = factory;
+        }
+
+        XmlFilterChainBuilder builder = new XmlFilterChainBuilder(transformerFactory, false, config.isAllowDoctypeDecl());
+        List<XmlChainPool> requests = config.getRequestTranslations() == null ? List.of()
+                : config.getRequestTranslations().getRequestTranslation().stream()
+                .map(translation -> buildChainPool(translation, builder, listener)).toList();
+        List<XmlChainPool> responses = config.getResponseTranslations() == null ? List.of()
+                : config.getResponseTranslations().getResponseTranslation().stream()
+                .map(translation -> buildChainPool(translation, builder, listener)).toList();
+        return new ProcessorPools(requests, responses, config.isMultiMatch());
+    }
+
+    private XmlChainPool buildChainPool(TranslationBase translation, XmlFilterChainBuilder builder, XslUpdateListener listener) {
+        List<XsltParameter> params = new ArrayList<>();
+        if (translation.getStyleSheets() != null) {
+            for (StyleSheet sheet : translation.getStyleSheets().getStyle()) {
+                if (sheet.getHref() != null) {
+                    listener.addToWatchList(sheet.getHref());
                 }
-            }
-
-            if (configuration.getResponseTranslations() != null) {
-                for (final ResponseTranslation translation : configuration.getResponseTranslations().getResponseTranslation()) {
-                    List<XsltParameter> params = buildXslParamList(translation);
-                    ObjectPool<XmlFilterChain> pool = buildChainPool(translation);
-
-                    responseProcessorPools.add(new XmlChainPool(
-                            translation.getContentType(),
-                            translation.getAccept(),
-                            null,
-                            translation.getCodeRegex(),
-                            translation.getTranslatedContentType(),
-                            params,
-                            pool
-                    ));
-                }
-            }
-
-            if (configuration.getRequestTranslations() != null) {
-                for (final RequestTranslation translation : configuration.getRequestTranslations().getRequestTranslation()) {
-
-                    List<XsltParameter> params = buildXslParamList(translation);
-                    ObjectPool<XmlFilterChain> pool = buildChainPool(translation);
-
-                    requestProcessorPools.add(new XmlChainPool(
-                            translation.getContentType(),
-                            translation.getAccept(),
-                            translation.getHttpMethods(),
-                            null,
-                            translation.getTranslatedContentType(),
-                            params,
-                            pool
-                    ));
+                for (StyleParam param : sheet.getParam()) {
+                    params.add(new XsltParameter<>(sheet.getId(), param.getName(), param.getValue()));
                 }
             }
         }
+
+        return new XmlChainPool(
+                translation.getContentType(),
+                translation.getAccept(),
+                translation instanceof RequestTranslation request ? request.getHttpMethods() : null,
+                translation instanceof ResponseTranslation response ? response.getCodeRegex() : null,
+                translation.getTranslatedContentType(),
+                params,
+                new SoftReferenceObjectPool<>(new XmlFilterChainFactory(builder, translation, configurationRoot, configFile))
+        );
     }
 }
