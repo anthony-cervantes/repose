@@ -20,186 +20,71 @@
 package features.filters.ratelimiting
 
 import org.joda.time.DateTime
-import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.openrepose.framework.test.mocks.MockIdentityV3Service
 import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
-import spock.lang.Ignore
+import spock.lang.Shared
+import spock.lang.Tag
 
-/**
- * Created by jennyvo on 7/2/15.
- * Test to prove that rate limit on role after using header translation to x-pp-groups
- */
 @Tag("scaffold.category.Filters")
 class RateLimitingByRolesTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static MockIdentityV3Service fakeIdentityV3Service
+    @Shared MockIdentityV3Service identity
 
     def setupSpec() {
+        identity = new MockIdentityV3Service(properties.identityPort, properties.targetPort)
         deproxy = new Deproxy()
+        deproxy.addEndpoint(properties.targetPort, 'origin service')
+        deproxy.addEndpoint(properties.identityPort, 'identity service', null, identity.handler)
         def params = properties.defaultTemplateParams
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/ratelimiting/ratelimitbyroletest", params)
+        repose.configurationProvider.applyConfigs('common', params)
+        repose.configurationProvider.applyConfigs('features/filters/ratelimiting/ratelimitbyroletest', params)
         repose.start()
         waitUntilReadyToServiceRequests('401')
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityV3Service = new MockIdentityV3Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort,
-                'identity service', null, fakeIdentityV3Service.handler)
     }
 
-    def "Test ratelimit on x-roles with translate header to x-pp-groups"() {
-        given:
-        def reqDomain = fakeIdentityV3Service.client_domainid
-        def reqUserId = fakeIdentityV3Service.client_userid
-
-        fakeIdentityV3Service.with {
-            client_token = UUID.randomUUID().toString()
-            tokenExpiresAt = DateTime.now().plusDays(1)
-            client_domainid = reqDomain
-            client_userid = reqUserId
-            service_admin_role = "test-admin"
-        }
-
-        when: "User passes a request through repose and the rate-limit has not been reached"
-        MessageChain mc = deproxy.makeRequest(
-                url: "$reposeEndpoint/servers/$reqDomain/",
-                method: 'GET',
-                headers: [
-                        'content-type'   : 'application/json',
-                        'X-Subject-Token': fakeIdentityV3Service.client_token,
-                ]
-        )
-
-        then: "Request body sent from repose to the origin service should contain"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-        mc.handlings[0].request.headers.contains("x-roles")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("Developers")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("Secure Developers")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("test-admin")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("member")
-
-        when: "the user hit the rate-limit"
-        mc = deproxy.makeRequest(
-                url: "$reposeEndpoint/servers/$reqDomain/",
-                method: 'GET',
-                headers: [
-                        'content-type'   : 'application/json',
-                        'X-Subject-Token': fakeIdentityV3Service.client_token,
-                ]
-        )
-
-        then: "Request should be ratelimit"
-        mc.receivedResponse.code == "413"
+    private static List<String> values(headers, String name) {
+        return headers.findAll(name).collectMany { it.split(',')*.trim() }
     }
 
-    def "Test will not ratelimit when set different roles"() {
+    def "apply the one-request limit only to test-admin after translating all roles into groups"() {
         given:
-        fakeIdentityV3Service.resetParameters()
-        def reqDomain = fakeIdentityV3Service.client_domainid
-        def reqUserId = fakeIdentityV3Service.client_userid
+        identity.resetParameters()
+        identity.client_token = UUID.randomUUID().toString()
+        identity.client_username = UUID.randomUUID().toString()
+        identity.tokenExpiresAt = DateTime.now().plusDays(1)
+        identity.service_admin_role = role
+        def encodings = ['gzip', 'deflate', 'br', 'identity', '*;q=0']
+        def headers = [
+            'Content-Type': 'application/json',
+            'X-Subject-Token': identity.client_token,
+            'Accept-Encoding': encodings.join(', ')
+        ] + extraHeaders
+        def request = [url: "$reposeEndpoint/servers/$identity.client_domainid/", headers: headers]
 
-        fakeIdentityV3Service.with {
-            client_token = UUID.randomUUID().toString()
-            tokenExpiresAt = DateTime.now().plusSeconds(2)
-            client_domainid = reqDomain
-            client_userid = reqUserId
-        }
+        when:
+        def first = deproxy.makeRequest(request)
 
-        when: "User passes a request through repose"
-        MessageChain mc = deproxy.makeRequest(
-                url: "$reposeEndpoint/servers/$reqDomain/",
-                method: 'GET',
-                headers: [
-                        'content-type'   : 'application/json',
-                        'X-Subject-Token': fakeIdentityV3Service.client_token,
-                ]
-        )
+        then:
+        first.receivedResponse.code == '200'
+        first.handlings.size() == 1
+        def forwarded = first.handlings.first().request.headers
+        def roles = [role, 'member'] + extraHeaders.values()
+        values(forwarded, 'X-Roles').sort() == roles.sort()
+        def groups = values(forwarded, 'X-PP-Groups').collect { it.replaceFirst(/;q=1(?:\.0+)?$/, '') }
+        groups.sort() == (roles + ['Developers', 'Repose Developers', 'Secure Developers']).sort()
+        values(forwarded, 'something') == encodings
 
-        then: "Request body sent from repose to the origin service should contain"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-        mc.handlings[0].request.headers.contains("x-roles")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("service:admin-role1")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("member")
-    }
+        when:
+        def second = deproxy.makeRequest(request)
 
-    def "Verify header translation copy all header values not just the first" () {
-        given:
-        fakeIdentityV3Service.resetParameters()
-        def reqDomain = fakeIdentityV3Service.client_domainid
-        def reqUserId = fakeIdentityV3Service.client_userid
+        then:
+        second.receivedResponse.code == secondStatus
+        second.handlings.size() == forwardedCount
 
-        fakeIdentityV3Service.with {
-            client_token = UUID.randomUUID().toString()
-            tokenExpiresAt = DateTime.now().plusSeconds(2)
-            client_domainid = reqDomain
-            client_userid = reqUserId
-        }
-
-        when: "User passes a request through repose"
-        MessageChain mc = deproxy.makeRequest(
-                url: "$reposeEndpoint/servers/$reqDomain/",
-                method: 'GET',
-                headers: [
-                        'content-type'   : 'application/json',
-                        'X-Subject-Token': fakeIdentityV3Service.client_token,
-                ]
-        )
-
-        then: "Request body sent from repose to the origin service should contain"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-        mc.handlings[0].request.headers.contains("x-roles")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("Developers")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("Secure Developers")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("service:admin-role1")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("member")
-        (mc.handlings[0].request.headers.findAll("something").toString()).split(",").size() == 5
-
-    }
-
-    @Ignore("This could be a bug but need to discuss to see if we keep current auth behavior")
-    def "Verify header translation copy all header values from request" () {
-        given:
-        fakeIdentityV3Service.resetParameters()
-        def reqDomain = fakeIdentityV3Service.client_domainid
-        def reqUserId = fakeIdentityV3Service.client_userid
-
-        fakeIdentityV3Service.with {
-            client_token = UUID.randomUUID().toString()
-            tokenExpiresAt = DateTime.now().plusSeconds(2)
-            client_domainid = reqDomain
-            client_userid = reqUserId
-        }
-
-        when: "User passes a request through repose"
-        MessageChain mc = deproxy.makeRequest(
-                url: "$reposeEndpoint/servers/$reqDomain/",
-                method: 'GET',
-                headers: [
-                        'content-type'   : 'application/json',
-                        'X-Subject-Token': fakeIdentityV3Service.client_token,
-                        'x-roles':'test',
-                        'X-Roles':'user'
-                ]
-        )
-
-        then: "Request body sent from repose to the origin service should contain"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-        mc.handlings[0].request.headers.contains("x-roles")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("Developers")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("Secure Developers")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("service:admin-role1")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("member")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("test")
-        (mc.handlings[0].request.headers.findAll("x-pp-groups").toString()).contains("user")
-        (mc.handlings[0].request.headers.findAll("x-roles").toString()).contains("test")
-        (mc.handlings[0].request.headers.findAll("x-roles").toString()).contains("user")
+        where:
+        role                  | extraHeaders                           || secondStatus | forwardedCount
+        'test-admin'          | [:]                                    || '413'        | 0
+        'service:admin-role1' | [:]                                    || '200'        | 1
+        'service:admin-role1' | ['x-roles': 'test', 'X-Roles': 'user'] || '200'        | 1
     }
 }
