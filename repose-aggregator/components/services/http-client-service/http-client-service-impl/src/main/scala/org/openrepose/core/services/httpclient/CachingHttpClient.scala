@@ -19,10 +19,9 @@
  */
 package org.openrepose.core.services.httpclient
 
-import java.util.concurrent.ExecutionException
+import java.util.concurrent.{ExecutionException, Future, FutureTask}
 
 import com.google.common.cache.{Cache, CacheBuilder}
-import com.google.common.util.concurrent.{ExecutionError, UncheckedExecutionException}
 import com.typesafe.scalalogging.StrictLogging
 import org.apache.http._
 import org.apache.http.client.methods.CloseableHttpResponse
@@ -33,17 +32,19 @@ import org.apache.http.params.HttpParams
 import org.apache.http.protocol.HttpContext
 import org.apache.http.util.EntityUtils
 
+import scala.collection.mutable
 import scala.concurrent.duration.Duration
 import scala.util.Try
 import scala.util.control.NonFatal
 
 /**
   * Shares in-flight requests by key and caches completed responses for the configured duration.
-  * A duration of zero disables caching.
+  * A forced refresh takes precedence over an older load. A duration of zero disables caching.
   */
 class CachingHttpClient(httpClient: CloseableHttpClient, cacheDuration: Duration)
   extends CloseableHttpClient with StrictLogging {
 
+  private val pending = mutable.Map.empty[String, FutureTask[CloseableHttpResponse]]
   private val responses: Cache[String, CloseableHttpResponse] = CacheBuilder.newBuilder()
     .expireAfterWrite(java.time.Duration.ofNanos(cacheDuration.toNanos))
     .build()
@@ -57,13 +58,7 @@ class CachingHttpClient(httpClient: CloseableHttpClient, cacheDuration: Duration
 
     Option(settings.getCacheKey) match {
       case Some(key) if (useCache || forceRefresh) && cacheDuration != Duration.Zero =>
-        if (forceRefresh) responses.invalidate(key)
-        // Cache.get shares a single load with concurrent callers. Failed loads never enter the cache,
-        // and the lifetime of a successful response starts only once its body is ready to read.
-        try responses.get(key, () => fetch())
-        catch {
-          case e@(_: ExecutionException | _: UncheckedExecutionException | _: ExecutionError) => throw e.getCause
-        }
+        cached(key, forceRefresh)(fetch())
       case _ =>
         if (settings.getCacheKey == null && (useCache || forceRefresh)) {
           logger.error("Cache key not provided, cache cannot be used for request to {}", target)
@@ -72,8 +67,44 @@ class CachingHttpClient(httpClient: CloseableHttpClient, cacheDuration: Duration
     }
   }
 
+  private def cached(key: String, refresh: Boolean)(fetch: => CloseableHttpResponse): CloseableHttpResponse = {
+    // Only the handoff between pending and completed responses needs the lock. Never hold it during I/O.
+    val (task, owner) = pending.synchronized {
+      if (refresh) {
+        pending.remove(key)
+        responses.invalidate(key)
+      }
+      val cachedResponse = responses.getIfPresent(key)
+      if (cachedResponse != null) return cachedResponse
+
+      pending.get(key) match {
+        case Some(active) => (active, false)
+        case None =>
+          val next = new FutureTask[CloseableHttpResponse](() => fetch)
+          pending.update(key, next)
+          (next, true)
+      }
+    }
+
+    if (owner) {
+      task.run()
+      pending.synchronized {
+        // A forced refresh can supersede this request while it is still running.
+        if (pending.get(key).contains(task)) {
+          pending.remove(key)
+          if (task.state() == Future.State.SUCCESS) responses.put(key, task.resultNow())
+        }
+      }
+    }
+    try task.get()
+    catch { case e: ExecutionException => throw e.getCause }
+  }
+
   override def close(): Unit = {
-    responses.invalidateAll()
+    pending.synchronized {
+      pending.clear()
+      responses.invalidateAll()
+    }
     httpClient.close()
   }
 

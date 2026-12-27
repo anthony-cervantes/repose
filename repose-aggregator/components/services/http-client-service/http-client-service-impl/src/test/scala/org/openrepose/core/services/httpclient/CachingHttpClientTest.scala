@@ -20,7 +20,7 @@
 package org.openrepose.core.services.httpclient
 
 import java.io.{ByteArrayInputStream, IOException}
-import java.util.concurrent.{Callable, CountDownLatch, Executors, TimeUnit, TimeoutException}
+import java.util.concurrent.{Callable, CountDownLatch, Executors, Future, TimeUnit, TimeoutException}
 import java.util.concurrent.atomic.AtomicInteger
 import org.scalatest.funspec.{AnyFunSpec => FunSpec}
 import org.scalatest.matchers.should.Matchers
@@ -49,7 +49,7 @@ import org.scalatestplus.mockito.MockitoSugar
 import org.slf4j.MDC
 
 import scala.concurrent.duration._
-import scala.util.Random
+import scala.util.{Random, Using}
 
 @RunWith(classOf[JUnitRunner])
 class CachingHttpClientTest extends FunSpec with BeforeAndAfterEach with MockitoSugar with Matchers {
@@ -78,6 +78,45 @@ class CachingHttpClientTest extends FunSpec with BeforeAndAfterEach with Mockito
     super.afterEach()
 
     cachingHttpClient.close()
+  }
+
+  private final class PendingRequests extends AutoCloseable {
+    private val workers = Executors.newFixedThreadPool(2)
+    private val started = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    val attempts = new AtomicInteger
+    val oldResponse = getBasicResponse
+    val freshResponse = getBasicResponse
+
+    when(httpClient.execute(any[HttpHost], any[HttpRequest], any[HttpContext]))
+      .thenAnswer((_: InvocationOnMock) => {
+        if (attempts.incrementAndGet() == 1) {
+          started.countDown()
+          release.await(15, TimeUnit.SECONDS) shouldBe true
+          oldResponse
+        } else freshResponse
+      })
+
+    def blockFirst(): Future[CloseableHttpResponse] = {
+      val first = submit()
+      started.await(10, TimeUnit.SECONDS) shouldBe true
+      first
+    }
+
+    def submit(key: String = "pending", refresh: Boolean = false): Future[CloseableHttpResponse] =
+      workers.submit(new Callable[CloseableHttpResponse] {
+        override def call(): CloseableHttpResponse = {
+          val context = CachingHttpClientContext.create().setCacheKey(key)
+          context.setUseCache(!refresh)
+          context.setForceRefreshCache(refresh)
+          cachingHttpClient.execute(RequestBuilder.get("localhost").build(), context)
+        }
+      })
+
+    override def close(): Unit = {
+      release.countDown()
+      workers.shutdownNow()
+    }
   }
 
   describe("close") {
@@ -331,38 +370,38 @@ class CachingHttpClientTest extends FunSpec with BeforeAndAfterEach with Mockito
     }
 
     it("shares a pending request even when the server takes longer than the cache lifetime") {
-      val started = new CountDownLatch(1)
-      val release = new CountDownLatch(1)
-      val attempts = new AtomicInteger
-      val workers = Executors.newFixedThreadPool(2)
       cachingHttpClient = new CachingHttpClient(httpClient, 100.millis)
-      when(httpClient.execute(any[HttpHost], any[HttpRequest], any[HttpContext]))
-        .thenAnswer((_: InvocationOnMock) => {
-          if (attempts.incrementAndGet() == 1) {
-            started.countDown()
-            release.await(10, TimeUnit.SECONDS) shouldBe true
-          }
-          getBasicResponse
-        })
-
-      def call() = workers.submit(new Callable[CloseableHttpResponse] {
-        override def call(): CloseableHttpResponse =
-          cachingHttpClient.execute(RequestBuilder.get("localhost").build(), CachingHttpClientContext.create().setCacheKey("slow"))
-      })
-
-      try {
-        val first = call()
-        started.await(10, TimeUnit.SECONDS) shouldBe true
+      Using.resource(new PendingRequests) { calls =>
+        val first = calls.blockFirst()
         intercept[TimeoutException](first.get(250, TimeUnit.MILLISECONDS))
-        val second = call()
+        val second = calls.submit()
         intercept[TimeoutException](second.get(250, TimeUnit.MILLISECONDS))
-        release.countDown()
+        calls.release.countDown()
         val response = first.get(10, TimeUnit.SECONDS)
         second.get(10, TimeUnit.SECONDS) should be theSameInstanceAs response
-        attempts.get() shouldBe 1
-      } finally {
-        release.countDown()
-        workers.shutdownNow()
+        calls.attempts.get() shouldBe 1
+      }
+    }
+
+    it("forces a new load while an older one is pending and keeps the fresh result") {
+      Using.resource(new PendingRequests) { calls =>
+        val first = calls.blockFirst()
+        calls.submit(refresh = true).get(5, TimeUnit.SECONDS) should be theSameInstanceAs calls.freshResponse
+        calls.release.countDown()
+        first.get(5, TimeUnit.SECONDS) should be theSameInstanceAs calls.oldResponse
+        calls.submit().get(5, TimeUnit.SECONDS) should be theSameInstanceAs calls.freshResponse
+        calls.attempts.get() shouldBe 2
+      }
+    }
+
+    it("lets a different cache key load while the first response is pending") {
+      Using.resource(new PendingRequests) { calls =>
+        val first = calls.blockFirst()
+        calls.submit(key = "other").get(5, TimeUnit.SECONDS) should be theSameInstanceAs calls.freshResponse
+        calls.release.countDown()
+        first.get(5, TimeUnit.SECONDS) should be theSameInstanceAs calls.oldResponse
+        calls.submit().get(5, TimeUnit.SECONDS) should be theSameInstanceAs calls.oldResponse
+        calls.attempts.get() shouldBe 2
       }
     }
 
