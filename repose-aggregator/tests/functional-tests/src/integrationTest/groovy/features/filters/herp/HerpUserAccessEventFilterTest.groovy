@@ -107,7 +107,7 @@ class HerpUserAccessEventFilterTest extends ReposeValveTest {
         "405"        | "testUser"    | "/resource1/id"              | "POST"  | ""          | "METHOD_NOT_ALLOWED"
         "400"        | "reposeUser"  | "/resource1/id/cccccccccccc" | "PUT"   | "some data" | "BAD_REQUEST"
         "415"        | "reposeUser1" | "/resource1/id/dddddddddddd" | "PATCH" | "some data" | "UNSUPPORTED_MEDIA_TYPE"
-        "413"        | "reposeTest"  | "/resource1/id/eeeeeeeeeeee" | "PUT"   | "some data" | "PAYLOAD_TOO_LARGE"
+        "413"        | "reposeTest"  | "/resource1/id/eeeeeeeeeeee" | "PUT"   | "some data" | "CONTENT_TOO_LARGE"
         "500"        | "reposeTest1" | "/resource1/id/ffffffffffff" | "PUT"   | "some data" | "INTERNAL_SERVER_ERROR"
     }
 
@@ -298,7 +298,7 @@ class HerpUserAccessEventFilterTest extends ReposeValveTest {
         "200"        | "123456" | "username=test"         | "POST"  | "OK"
         "200"        | "test12" | "tenantId=12345"        | "PUT"   | "OK"
         "415"        | "000123" | "id=12345&tenandId=123" | "PATCH" | "UNSUPPORTED_MEDIA_TYPE"
-        "413"        | "repose" | "resourceId=test123"    | "PUT"   | "PAYLOAD_TOO_LARGE"
+        "413"        | "repose" | "resourceId=test123"    | "PUT"   | "CONTENT_TOO_LARGE"
         "500"        | "123456" | "id=test123&id=123"     | "PUT"   | "INTERNAL_SERVER_ERROR"
         "500"        | "123456" | "name=test%20repose"    | "PUT"   | "INTERNAL_SERVER_ERROR"
     }
@@ -361,7 +361,7 @@ class HerpUserAccessEventFilterTest extends ReposeValveTest {
         "200"        | "User"     | "123456"  | "username=test"         | "POST"  | "OK"
         "200"        | "admin"    | "-123456" | "tenantId=12345"        | "PUT"   | "OK"
         "415"        | "repose"   | "-123456" | "id=12345&tenandId=123" | "PATCH" | "UNSUPPORTED_MEDIA_TYPE"
-        "413"        | "testUser" | "123456"  | "resourceId=test123"    | "PUT"   | "PAYLOAD_TOO_LARGE"
+        "413"        | "testUser" | "123456"  | "resourceId=test123"    | "PUT"   | "CONTENT_TOO_LARGE"
         "500"        | "Test"     | "000456"  | "id=test123&id=123"     | "PUT"   | "INTERNAL_SERVER_ERROR"
         "500"        | "test"     | "-123456" | "name=test%20repose"    | "PUT"   | "INTERNAL_SERVER_ERROR"
         "200"        | "admin"    | "123456"  | "tenantId=-123456"      | "POST"  | "OK"

@@ -134,7 +134,7 @@ class HerpCloudfeedCADFdefaultTemplateTest extends ReposeValveTest {
         "405"        | "testUser"    | "/resource1/id"              | "TRACE"   | ""          | "METHOD_NOT_ALLOWED"
         "400"        | "reposeUser"  | "/resource1/id/cccccccccccc" | "PUT"     | "some data" | "BAD_REQUEST"
         "415"        | "reposeUser1" | "/resource1/id/dddddddddddd" | "PATCH"   | "some data" | "UNSUPPORTED_MEDIA_TYPE"
-        "413"        | "reposeTest"  | "/resource1/id/eeeeeeeeeeee" | "PUT"     | "some data" | "PAYLOAD_TOO_LARGE"
+        "413"        | "reposeTest"  | "/resource1/id/eeeeeeeeeeee" | "PUT"     | "some data" | "CONTENT_TOO_LARGE"
         "500"        | "reposeTest1" | "/resource1/id/ffffffffffff" | "PUT"     | "some data" | "INTERNAL_SERVER_ERROR"
     }
 

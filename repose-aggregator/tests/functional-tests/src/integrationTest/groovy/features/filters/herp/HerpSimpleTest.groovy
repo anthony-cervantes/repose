@@ -19,9 +19,7 @@
  */
 package features.filters.herp
 
-import groovy.json.JsonSlurper
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
@@ -29,11 +27,8 @@ import spock.lang.Unroll
 
 import java.nio.charset.StandardCharsets
 
-/**
- * Created by jennyvo on 12/16/14.
- */
 @Tag("scaffold.category.Filters")
-class HerpSimpleTest extends ReposeValveTest {
+class HerpSimpleTest extends HerpLogSpec {
 
     def setupSpec() {
         deproxy = new Deproxy()
@@ -45,23 +40,17 @@ class HerpSimpleTest extends ReposeValveTest {
         repose.start()
     }
 
-    def "simple simple test"() {
+    def "record the response and request metadata for a GET"() {
         setup:
-        List listattr = ["GUI", "ServiceCode", "Region", "DataCenter", "Timestamp", "Request", "Method", "URL", "Parameters",
-                         "UserName", "ImpersonatorName", "ProjectID", "Role", "UserAgent", "Response", "Code", "Message"]
         reposeLogSearch.cleanLog()
         MessageChain messageChain
 
         when:
         messageChain = deproxy.makeRequest(url: reposeEndpoint, method: "GET", headers: ['Accept': 'application/xml'])
-        String logLine = reposeLogSearch.searchByString("INFO  highly-efficient-record-processor")
-        String jsonpart = logLine.substring(logLine.indexOf("{"))
-        def slurper = new JsonSlurper()
-        def result = slurper.parseText(jsonpart)
+        def result = readRecord()
 
         then:
         messageChain.receivedResponse.code == "200"
-        checkAttribute(jsonpart, listattr)
         result.ServiceCode == "repose"
         result.Region == "USA"
         result.DataCenter == "DFW"
@@ -82,10 +71,7 @@ class HerpSimpleTest extends ReposeValveTest {
         )
 
         and:
-        String logLine = reposeLogSearch.searchByString("INFO  highly-efficient-record-processor")
-        String jsonpart = logLine.substring(logLine.indexOf("{"))
-        JsonSlurper slurper = new JsonSlurper()
-        def result = slurper.parseText(jsonpart)
+        def result = readRecord()
 
         then:
         messageChain.receivedResponse.code == "200"
@@ -98,8 +84,6 @@ class HerpSimpleTest extends ReposeValveTest {
     @Unroll
     def "Happy path using HERP filter with method #method, origin service respCode #responseCode"() {
         setup: "declare messageChain to be of type MessageChain"
-        List listattr = ["GUID", "ServiceCode", "Region", "DataCenter", "Timestamp", "Request", "Method", "URL", "Parameters",
-                         "UserName", "ImpersonatorName", "ProjectID", "Role", "UserAgent", "Response", "Code", "Message"]
 
         reposeLogSearch.cleanLog()
         MessageChain mc
@@ -123,15 +107,11 @@ class HerpSimpleTest extends ReposeValveTest {
                 requestBody: reqBody, defaultHandler: customHandler,
                 addDefaultHeaders: false
         )
-        String logLine = reposeLogSearch.searchByString("INFO  highly-efficient-record-processor")
-        String jsonpart = logLine.substring(logLine.indexOf("{"))
-        def slurper = new JsonSlurper()
-        def result = slurper.parseText(jsonpart)
+        def result = readRecord()
 
         then:
         "result should be " + responseCode
         mc.receivedResponse.code.equals(responseCode)
-        checkAttribute(jsonpart, listattr)
         result.ServiceCode == "repose"
         result.Region == "USA"
         result.DataCenter == "DFW"
@@ -147,15 +127,13 @@ class HerpSimpleTest extends ReposeValveTest {
         "405"        | "/resource1/id"                                      | "POST"  | ""          | "METHOD_NOT_ALLOWED"
         "400"        | "/resource1/id/aaaaaaaa-aaaa-aaaa-aaaa-cccccccccccc" | "PUT"   | "some data" | "BAD_REQUEST"
         "415"        | "/resource1/id/aaaaaaaa-aaaa-aaaa-aaaa-dddddddddddd" | "PATCH" | "some data" | "UNSUPPORTED_MEDIA_TYPE"
-        "413"        | "/resource1/id/aaaaaaaa-aaaa-aaaa-aaaa-eeeeeeeeeeee" | "PUT"   | "some data" | "PAYLOAD_TOO_LARGE"
+        "413"        | "/resource1/id/aaaaaaaa-aaaa-aaaa-aaaa-eeeeeeeeeeee" | "PUT"   | "some data" | "CONTENT_TOO_LARGE"
         "500"        | "/resource1/id/aaaaaaaa-aaaa-aaaa-aaaa-ffffffffffff" | "PUT"   | "some data" | "INTERNAL_SERVER_ERROR"
     }
 
     @Unroll
     def "With API body with HERP filter with method #method, parameters #parameters, origin service respCode #responseCode"() {
         setup: "declare messageChain to be of type MessageChain"
-        List listattr = ["GUID", "ServiceCode", "Region", "DataCenter", "Timestamp", "Request", "Method", "URL", "Parameters",
-                         "UserName", "ImpersonatorName", "ProjectID", "Role", "UserAgent", "Response", "Code", "Message"]
         def customHandler = ""
 
         reposeLogSearch.cleanLog()
@@ -182,16 +160,11 @@ class HerpSimpleTest extends ReposeValveTest {
                 requestBody: "some data", defaultHandler: customHandler,
                 addDefaultHeaders: false
         )
-        String logLine = reposeLogSearch.searchByString("INFO  highly-efficient-record-processor")
-        String jsonpart = logLine.substring(logLine.indexOf("{"))
-        def slurper = new JsonSlurper()
-        def result = slurper.parseText(jsonpart)
-        def map = buildParamList(parameters)
+        def result = readRecord()
 
         then:
         "result should be " + responseCode
         mc.receivedResponse.code.equals(responseCode)
-        checkAttribute(jsonpart, listattr)
         result.ServiceCode == "repose"
         result.Region == "USA"
         result.DataCenter == "DFW"
@@ -202,15 +175,14 @@ class HerpSimpleTest extends ReposeValveTest {
         (result.Request.URL).contains("/resource")
         result.Response.Code == responseCode.toInteger()
         result.Response.Message == respMsg
-        checkParams(jsonpart, map)
-
+        result.Request.Parameters == decodedParameters(parameters)
 
         where:
         responseCode | parameters              | method  | respMsg
         "200"        | "username=test"         | "POST"  | "OK"
         "200"        | "tenantId=12345"        | "PUT"   | "OK"
         "415"        | "id=12345&tenandId=123" | "PATCH" | "UNSUPPORTED_MEDIA_TYPE"
-        "413"        | "resourceId=test123"    | "PUT"   | "PAYLOAD_TOO_LARGE"
+        "413"        | "resourceId=test123"    | "PUT"   | "CONTENT_TOO_LARGE"
         "500"        | "id=test123&id=123"     | "PUT"   | "INTERNAL_SERVER_ERROR"
         "500"        | "name=test%20repose"    | "PUT"   | "INTERNAL_SERVER_ERROR"
     }
@@ -218,8 +190,6 @@ class HerpSimpleTest extends ReposeValveTest {
     @Unroll
     def "Test ProjectID support with HERP filter with method #method, parameters #parameters, origin service respCode #responseCode"() {
         setup: "declare messageChain to be of type MessageChain"
-        List listattr = ["GUID", "ServiceCode", "Region", "DataCenter", "Timestamp", "Request", "Method", "URL", "Parameters",
-                         "UserName", "ImpersonatorName", "ProjectID", "Role", "UserAgent", "Response", "Code", "Message"]
         def customHandler = ""
 
         reposeLogSearch.cleanLog()
@@ -246,17 +216,11 @@ class HerpSimpleTest extends ReposeValveTest {
                 requestBody: "some data", defaultHandler: customHandler,
                 addDefaultHeaders: false
         )
-        String logLine = reposeLogSearch.searchByString("INFO  highly-efficient-record-processor")
-        String jsonpart = logLine.substring(logLine.indexOf("{"))
-        println(jsonpart)
-        def slurper = new JsonSlurper()
-        def result = slurper.parseText(jsonpart)
-        def map = buildParamList(parameters)
+        def result = readRecord()
 
         then:
         "result should be " + responseCode
         mc.receivedResponse.code.equals(responseCode)
-        checkAttribute(jsonpart, listattr)
         result.ServiceCode == "repose"
         result.Region == "USA"
         result.DataCenter == "DFW"
@@ -268,19 +232,17 @@ class HerpSimpleTest extends ReposeValveTest {
         (result.Request.URL).contains("/resource")
         result.Response.Code == responseCode.toInteger()
         result.Response.Message == respMsg
-        checkParams(jsonpart, map)
-
+        result.Request.Parameters == decodedParameters(parameters)
 
         where:
         responseCode | parameters               | method  | respMsg
         "200"        | "username=test"          | "POST"  | "OK"
         "200"        | "projectId=12345"        | "PUT"   | "OK"
         "415"        | "id=12345&projectId=123" | "PATCH" | "UNSUPPORTED_MEDIA_TYPE"
-        "413"        | "resourceId=test123"     | "PUT"   | "PAYLOAD_TOO_LARGE"
+        "413"        | "resourceId=test123"     | "PUT"   | "CONTENT_TOO_LARGE"
         "500"        | "id=test123&id=123"      | "PUT"   | "INTERNAL_SERVER_ERROR"
         "500"        | "name=test%20repose"     | "PUT"   | "INTERNAL_SERVER_ERROR"
     }
-
 
     def "Should not split response headers according to rfc"() {
         given: "Origin service returns headers "
@@ -314,7 +276,6 @@ class HerpSimpleTest extends ReposeValveTest {
         mc.handlings[0].request.headers.contains(headerName)
         mc.handlings[0].request.headers.getFirstValue(headerName) == headerValue
 
-
         where:
         headerName         | headerValue
         "Accept"           | "text/plain"
@@ -343,7 +304,6 @@ class HerpSimpleTest extends ReposeValveTest {
         mc.receivedResponse.headers.contains(headerName)
         mc.receivedResponse.headers.getFirstValue(headerName) == headerValue
 
-
         where:
         headerName     | headerValue
         "x-auth-token" | "123445"
@@ -356,55 +316,12 @@ class HerpSimpleTest extends ReposeValveTest {
         //"Content-Type" | "APPLICATION/xml"
     }
 
-    // Check all required attributes in the log
-    private boolean checkAttribute(String jsonpart, List listattr) {
-        def slurper = new JsonSlurper()
-        def result = slurper.parseText(jsonpart)
-        boolean check = true
-        for (attr in listattr) {
-            if (!jsonpart.contains(attr)) {
-                check = false
-                break
-            }
+    private static Map decodedParameters(String query) {
+        def params = [:].withDefault { [] }
+        query.split('&').each { pair ->
+            def (key, value) = pair.split('=', 2)
+            params[key] << URLDecoder.decode(value, 'UTF-8')
         }
-        return check
-    }
-
-    // Build map for query parameters from request
-    private Map<String, List> buildParamList(String parameters) {
-        Map<String, List> params = [:]
-        List<String> list = parameters.split("&")
-        List<String> av = []
-        for (e in list) {
-            def (k, v) = e.split("=")
-            av.add(v)
-            if (params[k] == null) {
-                params[k] = av
-                av = []
-            } else {
-                List ov = params[k]
-                ov.add(v)
-                params[k] = ov
-            }
-        }
-        return params
-    }
-
-    // Check if all parameters include in Parameters tag
-    private boolean checkParams(String jsonpart, Map<String, List> map) {
-        def slurper = new JsonSlurper()
-        def result = slurper.parseText(jsonpart)
-        boolean check = true
-
-        for (e in map) {
-            List iv = e.value
-            for (v in iv) {
-                if (!(result.Request.Parameters.(e.key).contains(URLDecoder.decode(v, "UTF-8")))) {
-                    check = false
-                    break
-                }
-            }
-        }
-        return check
+        params
     }
 }
