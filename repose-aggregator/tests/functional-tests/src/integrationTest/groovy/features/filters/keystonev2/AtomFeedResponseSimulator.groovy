@@ -123,17 +123,9 @@ class AtomFeedResponseSimulator {
         }
     }
 
-    /**
-     * The page size will be determined for each page based on the number of entries.
-     * Currently only supports pages of the same size.
-     * It is recommended to collate entry parameters to be passed to this method.
-     *
-     * @param values    parameters to be used when constructing the feed
-     * @param pages     the content of the feed
-     * @return          a collection of string representations of pages of an Atom feed
-     */
-    List<String> pagedTokenInvalidationAtomFeed(Map values = [:], List<List<Map>> pages) {
-        Map params = getDefaultParams() + DEFAULT_FEED_PARAMS + values
+    /** Render a linked feed with the most recent page first. */
+    List<String> pagedTokenInvalidationAtomFeed(List<List<Map>> pages) {
+        Map params = getDefaultParams() + DEFAULT_FEED_PARAMS
 
         return pages.withIndex().collect { indexedPage ->
             def page = indexedPage.first
