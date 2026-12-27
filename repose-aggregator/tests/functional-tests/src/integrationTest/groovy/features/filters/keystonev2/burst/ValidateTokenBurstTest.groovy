@@ -20,92 +20,19 @@
 package features.filters.keystonev2.burst
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
-import org.rackspace.deproxy.Request
-import org.rackspace.deproxy.Response
 
 @Tag("scaffold.category.Identity")
-class ValidateTokenBurstTest extends ReposeValveTest {
-
-    def static originEndpoint
-    def static identityEndpoint
-    static MockIdentityV2Service fakeIdentityV2Service
-
+class ValidateTokenBurstTest extends KeystoneBurstSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-
-        repose.configurationProvider.applyConfigs("common", properties.defaultTemplateParams)
-        repose.configurationProvider.applyConfigs("features/filters/keystonev2/common", properties.defaultTemplateParams)
-        repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityV2Service = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort,
-                'identity service', null, fakeIdentityV2Service.handler)
-
-        Map header1 = ['X-Auth-Token': fakeIdentityV2Service.client_token]
-
-        def missingResponseErrorHandler = { Request request ->
-            def headers = request.getHeaders()
-
-            if (!headers.contains("X-Auth-Token")) {
-                return new Response(500, "INTERNAL SERVER ERROR", null, "MISSING AUTH TOKEN")
-            }
-            return new Response(200, "OK", header1)
-        }
-
-        deproxy.defaultHandler = missingResponseErrorHandler
+        startKeystone()
     }
 
-    def "under heavy load should not drop validate token response"() {
-        given:
-        Map header1 = ['X-Auth-Token': fakeIdentityV2Service.client_token]
-        fakeIdentityV2Service.resetCounts()
-
-        List<Thread> clientThreads = new ArrayList<Thread>()
-        def missingAuthResponse = false
-        def missingAuthHeader = false
-
-        (1..numClients).each {
-            threadNum ->
-                def thread = Thread.start {
-                    (1..callsPerClient).each {
-                        def messageChain = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: header1)
-
-                        if (messageChain.receivedResponse.code.equalsIgnoreCase("500")) {
-                            missingAuthResponse = true
-                        }
-                        def sentToOrigin = ((MessageChain) messageChain).getHandlings()[0]
-
-                        if (sentToOrigin.request.headers.findAll("x-roles").empty) {
-                            missingAuthHeader = true
-                        }
-
-                    }
-                }
-                clientThreads.add(thread)
-        }
-
+    def "requests with a shared token validate it and fetch groups once"() {
         when:
-        clientThreads*.join()
+        sendBurst(10, 5, ['X-Roles']) { identity.client_token }
 
         then:
-        fakeIdentityV2Service.validateTokenCount == 1
-
-        and:
-        fakeIdentityV2Service.getGroupsCount == 1
-
-        and:
-        !missingAuthHeader
-
-        and:
-        !missingAuthResponse
-
-        where:
-        numClients | callsPerClient
-        10         | 5
+        identity.validateTokenCount == 1
+        identity.getGroupsCount == 1
     }
 }
