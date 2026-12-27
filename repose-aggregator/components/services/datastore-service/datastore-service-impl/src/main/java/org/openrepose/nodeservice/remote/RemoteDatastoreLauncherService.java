@@ -78,14 +78,15 @@ public class RemoteDatastoreLauncherService {
 
     @PostConstruct
     public void init() {
-        //Subscribe to the system model to know if we even want to turn on...
-        //If and only if we're going to be turned on, should we subscribe to the other one
         URL systemModelXSD = getClass().getResource(SYSTEM_CONFIG_SCHEMA);
         configurationService.subscribeTo(SYSTEM_CONFIG_NAME, systemModelXSD, systemModelListener, SystemModel.class);
     }
 
     private void initRemoteDatastore() {
-        healthCheckServiceProxy.reportIssue(REMOTE_DATASTORE_SERVICE_CONFIG_ISSUE, "Remote Datastore Service Configuration Error", Severity.BROKEN);
+        isRunning = true;
+        healthCheckServiceProxy.reportIssue(REMOTE_DATASTORE_SERVICE_CONFIG_ISSUE,
+                "Remote Datastore Configuration Issue: Remote Datastore Specified in system model, but not yet configured",
+                Severity.BROKEN);
         URL xsdURL = getClass().getResource(DEFAULT_CONFIG_SCHEMA);
         configurationService.subscribeTo(DEFAULT_CONFIG_NAME, xsdURL, configurationListener, RemoteDatastoreConfiguration.class);
     }
@@ -99,9 +100,14 @@ public class RemoteDatastoreLauncherService {
 
     @PreDestroy
     public void destroy() {
-        healthCheckServiceProxy.deregister();
-        configurationService.unsubscribeFrom(SYSTEM_CONFIG_NAME, systemModelListener);
-        destroyRemoteDatastore();
+        try {
+            configurationService.unsubscribeFrom(SYSTEM_CONFIG_NAME, systemModelListener);
+            if (isRunning) {
+                destroyRemoteDatastore();
+            }
+        } finally {
+            healthCheckServiceProxy.deregister();
+        }
     }
 
     private class SystemModelListener implements UpdateListener<SystemModel> {
@@ -112,14 +118,8 @@ public class RemoteDatastoreLauncherService {
             boolean listed = smi.getService(configurationObject, REMOTE_DATASTORE_NAME).isPresent();
 
             if (listed && !isRunning) {
-                //Note it as being broke, until it's properly configured.
-                healthCheckServiceProxy.reportIssue(
-                        REMOTE_DATASTORE_SERVICE_CONFIG_ISSUE,
-                        "Remote Datastore Configuration Issue: Remote Datastore Specified in system model, but not yet configured",
-                        Severity.BROKEN);
                 initRemoteDatastore();
             } else if (!listed && isRunning) {
-                //any health check problems are resolved when we stop it
                 destroyRemoteDatastore();
             }
         }

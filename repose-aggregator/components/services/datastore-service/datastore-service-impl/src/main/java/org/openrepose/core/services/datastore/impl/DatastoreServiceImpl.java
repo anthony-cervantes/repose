@@ -36,9 +36,9 @@ import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import java.net.InetSocketAddress;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Named
 public class DatastoreServiceImpl implements DatastoreService {
@@ -51,7 +51,7 @@ public class DatastoreServiceImpl implements DatastoreService {
     @Inject
     public DatastoreServiceImpl(Optional<MetricsService> metricsService) {
         localDatastoreManager = new EHCacheDatastoreManager(metricsService);
-        distributedManagers = new HashMap<>();
+        distributedManagers = new ConcurrentHashMap<>();
     }
 
     @PreDestroy
@@ -67,27 +67,22 @@ public class DatastoreServiceImpl implements DatastoreService {
 
     @Override
     public Datastore getDatastore(String datastoreName) {
-        if (distributedManagers.containsKey(datastoreName)) {
-            return distributedManagers.get(datastoreName).getDatastore();
-        }
-
-        return null;
+        DatastoreManager manager = distributedManagers.get(datastoreName);
+        return manager == null ? null : manager.getDatastore();
     }
 
     @Override
     public DistributedDatastore getDistributedDatastore() {
-        if (!distributedManagers.isEmpty()) {
-            return (DistributedDatastore) distributedManagers.values().iterator().next().getDatastore();
-        }
-        return null;
+        return distributedManagers.values().stream().findFirst()
+            .map(manager -> (DistributedDatastore) manager.getDatastore())
+            .orElse(null);
     }
 
     @Override
     public void destroyDatastore(String datastoreName) {
-        final DatastoreManager managerToUnregister = distributedManagers.get(datastoreName);
+        final DatastoreManager managerToUnregister = distributedManagers.remove(datastoreName);
 
         if (managerToUnregister != null) {
-            distributedManagers.remove(datastoreName);
             try {
                 managerToUnregister.destroy();
             } catch (Exception e) {
@@ -117,9 +112,7 @@ public class DatastoreServiceImpl implements DatastoreService {
 
     @Override
     public void shutdown() {
-        for (String datastoreName : distributedManagers.keySet()) {
-            destroyDatastore(datastoreName);
-        }
+        distributedManagers.keySet().forEach(this::destroyDatastore);
         localDatastoreManager.destroy();
     }
 }

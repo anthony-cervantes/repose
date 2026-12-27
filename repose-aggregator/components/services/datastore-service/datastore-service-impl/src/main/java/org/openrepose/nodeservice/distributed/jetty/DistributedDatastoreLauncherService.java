@@ -100,21 +100,13 @@ public class DistributedDatastoreLauncherService {
     }
 
     private void startDistributedDatastore() {
-
-        isRunning = true; //Note that we're alive now
-
-        //Start listening to the dd config, so we can update our service with more stuff
+        isRunning = true;
         ddConfigListener = new DistributedDatastoreConfigurationListener();
         URL xsdURL = getClass().getResource("/META-INF/schema/dist-datastore/dist-datastore.xsd");
         this.configurationService.subscribeTo("", "dist-datastore.cfg.xml",
             xsdURL,
             ddConfigListener,
             DistributedDatastoreConfiguration.class);
-
-        //We cannot start the server up completely until we've got a port, which comes from the config
-
-        //Nothing happens here, because we have to wait on a configuration Pulse to have the necessary data to start
-        //up a dist datastore.
     }
 
     private void stopDistributedDatastore() {
@@ -133,9 +125,10 @@ public class DistributedDatastoreLauncherService {
                     LOG.error("Unable to stop Distributed Datastore listener at port {}", server.getPort(), e);
                 }
                 ddServer = Optional.empty();
+                ddServlet = null;
             }
+            currentDDConfig.set(null);
         }
-        //Clear any healthcheck problems -- if it's off, it's not a problem any more!
         healthCheckServiceProxy.resolveIssue(DD_CONFIG_ISSUE);
     }
 
@@ -220,17 +213,18 @@ public class DistributedDatastoreLauncherService {
 
     @PreDestroy
     public void destroy() {
-        healthCheckServiceProxy.deregister();
-
-        configurationService.unsubscribeFrom("system-model.cfg.xml", systemModelListener);
-
-        stopDistributedDatastore();
+        try {
+            configurationService.unsubscribeFrom("system-model.cfg.xml", systemModelListener);
+            if (isRunning) {
+                stopDistributedDatastore();
+            }
+        } finally {
+            healthCheckServiceProxy.deregister();
+        }
     }
 
     @PostConstruct
     public void initialize() {
-        //Subscribe to the system model to know if we even want to turn on...
-        //If and only if we're going to be turned on, should we subscribe to the other one
         URL systemModelXSD = getClass().getResource("/META-INF/schema/system-model/system-model.xsd");
         configurationService.subscribeTo("system-model.cfg.xml", systemModelXSD, systemModelListener, SystemModel.class);
     }
@@ -260,11 +254,9 @@ public class DistributedDatastoreLauncherService {
             boolean listed = smi.getService(configurationObject, "dist-datastore").isPresent();
 
             if (listed && !isRunning) {
-                //Note it as being broke, until it's properly configured.
                 healthCheckServiceProxy.reportIssue(DD_CONFIG_ISSUE, "Dist-Datastore Configuration Issue: DD Specified in system model, but not configured yet", Severity.BROKEN);
                 startDistributedDatastore();
             } else if (!listed && isRunning) {
-                //any health check problems are resolved when we stop it
                 stopDistributedDatastore();
             }
 

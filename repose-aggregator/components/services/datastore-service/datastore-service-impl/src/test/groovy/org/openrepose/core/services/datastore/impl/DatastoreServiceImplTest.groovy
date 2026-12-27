@@ -21,31 +21,24 @@ package org.openrepose.core.services.datastore.impl
 
 import org.junit.Before
 import org.junit.Test
-import org.openrepose.core.services.datastore.Datastore
 import org.openrepose.core.services.datastore.DatastoreManager
 import org.openrepose.core.services.datastore.distributed.DistributedDatastore
 
 import static org.junit.Assert.assertNotNull
 import static org.junit.Assert.assertNull
 import static org.mockito.Mockito.mock
+import static org.mockito.Mockito.verify
 import static org.mockito.Mockito.when
 
 public class DatastoreServiceImplTest {
 
     private DatastoreServiceImpl datastoreService
-    private Datastore localDatastore
-    private DatastoreManager localManager
     private DistributedDatastore remoteDatastore
     private DatastoreManager remoteManager
 
     @Before
     public void setUp() {
         datastoreService = new DatastoreServiceImpl(Optional.empty())
-        localDatastore = mock(Datastore.class)
-        localManager = mock(DatastoreManager.class)
-        when(localManager.getDatastore()).thenReturn(localDatastore)
-        when(localManager.isDistributed()).thenReturn(false)
-
         remoteDatastore = mock(DistributedDatastore.class)
         remoteManager = mock(DatastoreManager.class)
         when(remoteManager.getDatastore()).thenReturn(remoteDatastore)
@@ -77,11 +70,21 @@ public class DatastoreServiceImplTest {
         when(remoteManager2.getDatastore()).thenReturn(remoteDatastore)
         when(remoteManager2.isDistributed()).thenReturn(true)
         datastoreService.distributedManagers.put("remote1", remoteManager)
-        datastoreService.distributedManagers.put("remote2", remoteManager)
+        datastoreService.distributedManagers.put("remote2", remoteManager2)
 
         DistributedDatastore availableDistributedDatastores = datastoreService.getDistributedDatastore()
 
         assertNotNull(availableDistributedDatastores)
     }
 
+    @Test
+    void shutdownDestroysEveryManagerOnce() {
+        def second = mock(DatastoreManager)
+        datastoreService.distributedManagers.put('first', remoteManager)
+        datastoreService.distributedManagers.put('second', second)
+        datastoreService.shutdown()
+        verify(remoteManager).destroy()
+        verify(second).destroy()
+        assertNull(datastoreService.distributedDatastore)
+    }
 }
