@@ -19,10 +19,11 @@
  */
 package org.openrepose.filters.keystonev2basicauth
 
+import java.nio.charset.StandardCharsets.UTF_8
+
 import org.apache.commons.codec.binary.Base64
 
 import scala.jdk.CollectionConverters._
-import scala.util.{Failure, Success, Try}
 
 trait BasicAuthUtils {
   /**
@@ -33,15 +34,10 @@ trait BasicAuthUtils {
     * @return a tuple of the (username, API Key)
     */
   def extractCredentials(authValue: String): (String, String) = {
-    def getUsername(decodedCredentials: String): Try[String] = {
-      Try(decodedCredentials.split(":").head)
-    }
-
-    val decodedString = new String(Base64.decodeBase64(authValue))
-    getUsername(decodedString) match {
-      case Success(username) => (username, decodedString.replace(s"$username:", ""))
-      case Failure(_) => ("", "")
-    }
+    val decoded = new String(Base64.decodeBase64(authValue), UTF_8)
+    val separator = decoded.indexOf(':')
+    if (separator < 0) ("", "")
+    else (decoded.substring(0, separator), decoded.substring(separator + 1))
   }
 
   /**
@@ -52,6 +48,9 @@ trait BasicAuthUtils {
     * @return an Iterator of the Authentication header values that match the desired auth method
     */
   def getBasicAuthHeaders(headers: java.util.Enumeration[String], method: String): Iterator[String] = {
-    headers.asScala.filter(_.toUpperCase.startsWith(method.toUpperCase))
+    headers.asScala.filter { header =>
+      header.regionMatches(true, 0, method, 0, method.length) &&
+        (header.length == method.length || header.charAt(method.length).isWhitespace)
+    }
   }
 }
