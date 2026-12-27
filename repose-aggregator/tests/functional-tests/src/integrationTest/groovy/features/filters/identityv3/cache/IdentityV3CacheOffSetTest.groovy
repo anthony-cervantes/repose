@@ -19,133 +19,27 @@
  */
 package features.filters.identityv3.cache
 
-import org.joda.time.DateTime
-import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
+import features.filters.IdentityCacheSpec
 import org.openrepose.framework.test.mocks.MockIdentityV3Service
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
+import spock.lang.Tag
 
 @Tag("scaffold.category.Filters")
-class IdentityV3CacheOffSetTest extends ReposeValveTest {
-    def identityEndpoint
+class IdentityV3CacheOffSetTest extends IdentityCacheSpec {
+    def "identity cache expires after #timeout seconds with #variance seconds of variance (#variant)"() {
+        given:
+        def identity = new MockIdentityV3Service(properties.identityPort, properties.targetPort)
+        startCache('identityv3', variant, identity)
 
-    def setupSpec() {
-        deproxy = new Deproxy()
-        def params = properties.defaultTemplateParams
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/identityv3/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/identityv3/cacheoffset", params)
-        repose.start()
-        waitUntilReadyToServiceRequests("401")
-    }
-
-    /**
-     * Cache offset test will test the following scenario:
-     * - a burst of requests will be sent for a specified number of users
-     * - cache timeout for these users will be set at a range of tokenTimeout +/- cacheOffset
-     * - all tokens will expire at tokenTimeout+cacheOffset
-     */
-    def "should cache tokens using cache offset"() {
-        given: "Identity Service returns cache tokens with 1 day expiration"
-        MockIdentityV3Service fakeIdentityV3Service
-        def (clientToken, tokenTimeout, cacheOffset) = [UUID.randomUUID().toString(), 5000, 3000]
-        fakeIdentityV3Service = new MockIdentityV3Service(properties.identityPort, properties.targetPort)
-        fakeIdentityV3Service.resetCounts()
-        fakeIdentityV3Service.with {
-            client_token = clientToken
-            tokenExpiresAt = (new DateTime()).plusDays(1)
-        }
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort,
-                'identity service', null, fakeIdentityV3Service.handler)
-
-        List<Thread> clientThreads = new ArrayList<Thread>()
-
-        and: "All users have unique X-Subject-Token"
-        def userTokens = (1..uniqueUsers).collect { "random-token-$it" }
-
-        when:
-        "A burst of $uniqueUsers users sends GET requests to REPOSE with an X-Subject-Token"
-        fakeIdentityV3Service.resetCounts()
-
-        DateTime initialTokenValidation = DateTime.now()
-        DateTime lastTokenValidation = DateTime.now()
-        userTokens.eachWithIndex { token, index ->
-
-            def thread = Thread.start {
-                (1..initialCallsPerUser).each {
-                    MessageChain mc = deproxy.makeRequest(
-                            url: reposeEndpoint, method: 'GET',
-                            headers: [
-                                    'content-type'   : 'application/json',
-                                    'X-Subject-Token': token,
-                                    'TEST_THREAD'    : "User-$index-Call-$it"
-                            ])
-                    mc.receivedResponse.code.equals("200")
-                    lastTokenValidation = DateTime.now()
-                }
-            }
-            clientThreads.add(thread)
-        }
-        clientThreads*.join()
-
-        then: "REPOSE should validate the token and then pass the request to the origin service"
-        fakeIdentityV3Service.validateTokenCount == uniqueUsers
-
-        when: "Same users send subsequent GET requests up to but not exceeding the token timeout - cache offset (since some requests may expire at that time)"
-        fakeIdentityV3Service.resetCounts()
-        DateTime minimumTokenExpiration = initialTokenValidation.plusMillis(tokenTimeout - cacheOffset)
-        clientThreads = new ArrayList<Thread>()
-
-        userTokens.eachWithIndex { token, index ->
-            def thread = Thread.start {
-                while (minimumTokenExpiration.isAfterNow()) {
-                    MessageChain mc = deproxy.makeRequest(
-                            url: reposeEndpoint, method: 'GET',
-                            headers: [
-                                    'content-type'   : 'application/json',
-                                    'X-Subject-Token': token
-                            ])
-                    mc.receivedResponse.code.equals("200")
-                }
-            }
-            clientThreads.add(thread)
-        }
-        clientThreads*.join()
-
-        then: "All calls should hit cache"
-        fakeIdentityV3Service.validateTokenCount == 0
-
-        when: "Cache has expired for all tokens (token timeout + cache offset), and new GETs are issued"
-        fakeIdentityV3Service.resetCounts()
-        DateTime maximumTokenExpiration = lastTokenValidation.plusMillis(tokenTimeout + cacheOffset)
-        //wait until max token expiration is reached
-        while (maximumTokenExpiration.isAfterNow()) {
-            sleep 100
-        }
-
-        clientThreads = new ArrayList<Thread>()
-
-        userTokens.eachWithIndex { token, index ->
-            def thread = Thread.start {
-                MessageChain mc = deproxy.makeRequest(
-                        url: reposeEndpoint, method: 'GET',
-                        headers: [
-                                'content-type'   : 'application/json',
-                                'X-Subject-Token': token
-                        ])
-                mc.receivedResponse.code.equals("200")
-            }
-            clientThreads.add(thread)
-        }
-        clientThreads*.join()
-
-        then: "All calls should hit identity"
-        //since we are talking about time based testing, we cannot always validate against a concrete number.  This is testing a range of requests.
-        fakeIdentityV3Service.validateTokenCount == uniqueUsers
+        expect:
+        verifyCache(identity, users, calls, timeout, variance,
+                { token -> ['X-Subject-Token': token, 'content-type': 'application/json'] },
+                { variant == 'groups' ? identity.getGroupsCount : identity.validateTokenCount })
 
         where:
-        uniqueUsers | initialCallsPerUser
-        50          | 1
+        variant       | users | calls | timeout | variance
+        'configured'  | 50    | 1     | 10      | 3
+        'groups'      | 50    | 1     | 5       | 1
+        'notset'      | 10    | 4     | 5       | 0
+        'defaultzero' | 15    | 4     | 5       | 0
     }
 }

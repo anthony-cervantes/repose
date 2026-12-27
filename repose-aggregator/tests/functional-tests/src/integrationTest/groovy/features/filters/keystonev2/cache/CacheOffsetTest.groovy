@@ -19,127 +19,26 @@
  */
 package features.filters.keystonev2.cache
 
-import org.joda.time.DateTime
-import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
+import features.filters.IdentityCacheSpec
 import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
+import spock.lang.Tag
 
 @Tag("scaffold.category.Identity")
-class CacheOffsetTest extends ReposeValveTest {
+class CacheOffsetTest extends IdentityCacheSpec {
+    def "token cache expires after #timeout seconds with #variance seconds of variance (#variant)"() {
+        given:
+        def identity = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
+        startCache('keystonev2', variant, identity)
 
-    def identityEndpoint
-
-    //Start repose once for this particular translation test
-    def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-        repose.configurationProvider.applyConfigs("common", properties.defaultTemplateParams)
-        repose.configurationProvider.applyConfigs("features/filters/keystonev2/common", properties.defaultTemplateParams)
-        repose.configurationProvider.applyConfigs("features/filters/keystonev2/cacheoffset", properties.defaultTemplateParams)
-        repose.start()
-        waitUntilReadyToServiceRequests('401')
-    }
-
-    /**
-     * Cache offset test will test the following scenario:
-     * - a burst of requests will be sent for a specified number of users
-     * - cache timeout for these users will be set at a range of tokenTimeout +/- cacheOffset
-     * - all tokens will expire at tokenTimeout+cacheOffset
-     * - Note: cache config now using seconds not milliseconds
-     */
-    def "should cache tokens using cache offset"() {
-
-        given: "Identity Service returns cache tokens with 1 day expirations"
-        MockIdentityV2Service fakeIdentityV2Service
-        def (clientToken, tokenTimeout, cacheOffset) = [UUID.randomUUID().toString(), 10, 6]
-        fakeIdentityV2Service = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        fakeIdentityV2Service.resetCounts()
-        fakeIdentityV2Service.with {
-            client_token = clientToken
-            tokenExpiresAt = (new DateTime()).plusDays(1)
-        }
-
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort,
-                'identity service', null, fakeIdentityV2Service.handler)
-
-        List<Thread> clientThreads = new ArrayList<Thread>()
-
-        and: "All users have unique X-Auth-Token"
-        def userTokens = (1..uniqueUsers).collect { "random-token-$it" }
-
-        when:
-        "A burst of $uniqueUsers users sends GET requests to REPOSE with an X-Auth-Token"
-        fakeIdentityV2Service.resetCounts()
-
-        DateTime initialTokenValidation = DateTime.now()
-        DateTime lastTokenValidation = DateTime.now()
-        userTokens.eachWithIndex { token, index ->
-
-            def thread = Thread.start {
-                (1..initialCallsPerUser).each {
-                    MessageChain mc = deproxy.makeRequest(
-                            url: reposeEndpoint, method: 'GET',
-                            headers: ['X-Auth-Token': token, 'TEST_THREAD': "User-$index-Call-$it"])
-                    mc.receivedResponse.code.equals("200")
-                    lastTokenValidation = DateTime.now()
-                }
-            }
-            clientThreads.add(thread)
-        }
-        clientThreads*.join()
-
-        then: "REPOSE should validate the token and then pass the request to the origin service"
-        fakeIdentityV2Service.validateTokenCount == uniqueUsers
-
-
-        when: "Same users send subsequent GET requests up to but not exceeding the token timeout - cache offset (since some requests may expire at that time)"
-        fakeIdentityV2Service.resetCounts()
-
-        DateTime minimumTokenExpiration = initialTokenValidation.plusSeconds(tokenTimeout - cacheOffset)
-        clientThreads = new ArrayList<Thread>()
-
-        userTokens.eachWithIndex { token, index ->
-            def thread = Thread.start {
-                while (minimumTokenExpiration.isAfterNow()) {
-                    MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: ['X-Auth-Token': token])
-                    mc.receivedResponse.code.equals("200")
-                }
-            }
-            clientThreads.add(thread)
-        }
-        clientThreads*.join()
-
-        then: "All calls should hit cache"
-        fakeIdentityV2Service.validateTokenCount == 0
-
-        when: "Cache has expired for all tokens (token timeout + cache offset), and new GETs are issued"
-        fakeIdentityV2Service.resetCounts()
-        DateTime maximumTokenExpiration = lastTokenValidation.plusSeconds(tokenTimeout + cacheOffset)
-        //wait until max token expiration is reached
-
-        while (maximumTokenExpiration.isAfterNow()) {
-            sleep 100
-        }
-
-        clientThreads = new ArrayList<Thread>()
-
-        userTokens.eachWithIndex { token, index ->
-            def thread = Thread.start {
-                MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: ['X-Auth-Token': token])
-                mc.receivedResponse.code.equals("200")
-            }
-            clientThreads.add(thread)
-        }
-        clientThreads*.join()
-
-        then: "All calls should hit identity"
-        //since we are talking about time based testing, we cannot always validate against a concrete number.  This is testing a range of requests.
-        fakeIdentityV2Service.validateTokenCount == uniqueUsers
+        expect:
+        verifyCache(identity, users, calls, timeout, variance,
+                { token -> ['X-Auth-Token': token] },
+                { identity.validateTokenCount })
 
         where:
-        uniqueUsers | initialCallsPerUser
-        50          | 1
+        variant       | users | calls | timeout | variance
+        'configured'  | 50    | 1     | 10      | 6
+        'notset'      | 10    | 4     | 5       | 0
+        'defaultzero' | 10    | 4     | 5       | 0
     }
 }
