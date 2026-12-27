@@ -25,6 +25,9 @@ import org.rackspace.deproxy.Deproxy
 import spock.lang.Shared
 import spock.lang.Specification
 
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
@@ -109,6 +112,23 @@ abstract class ReposeValveTest extends Specification {
             return false
         } finally {
             innerDeproxy.shutdown()
+        }
+    }
+
+    // Keep each client's result in order and surface worker exceptions on the test thread.
+    protected static <T> List<T> runClients(int count, long timeoutSeconds = 600, Closure<T> runClient) {
+        def pool = Executors.newFixedThreadPool(count)
+        try {
+            def clients = (0..<count).collect { index -> { runClient(index) } as Callable<T> }
+            def results = pool.invokeAll(clients, timeoutSeconds, TimeUnit.SECONDS)
+            results.collect { result ->
+                if (result.cancelled) throw new TimeoutException("Clients exceeded ${timeoutSeconds}s")
+                result.get()
+            }
+        } catch (ExecutionException failure) {
+            throw failure.cause
+        } finally {
+            pool.shutdownNow()
         }
     }
 
