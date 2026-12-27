@@ -30,18 +30,16 @@ import java.io.File;
 
 /**
  * This is a listener that the ArtifactManager uses to keep track of items from the ContainerConfiguration
- * TODO: It's possible there's thread safety in the interactions between this and the Artifact Manager
  */
 public class ContainerConfigurationListener implements UpdateListener<ContainerConfiguration> {
 
-    private ArtifactDirectoryWatcher dirWatcher;
+    private final ArtifactDirectoryWatcher dirWatcher;
     private File deploymentDirectory = null;
     private boolean autoClean = false;
     private boolean isInitialized = false;
 
     public ContainerConfigurationListener(EventService eventService) {
         dirWatcher = new ArtifactDirectoryWatcher(eventService);
-        dirWatcher.updateArtifactDirectoryLocation(deploymentDirectory);
     }
 
     @Override
@@ -50,7 +48,7 @@ public class ContainerConfigurationListener implements UpdateListener<ContainerC
             final ArtifactDirectory ad = configurationObject.getDeploymentConfig().getArtifactDirectory();
             final DeploymentDirectory dd = configurationObject.getDeploymentConfig().getDeploymentDirectory();
 
-            if (ad != null && !StringUtils.isBlank(ad.getValue()) && dd != null && !StringUtils.isBlank(dd.getValue())) {
+            if (ad != null && StringUtils.isNotBlank(ad.getValue()) && dd != null && StringUtils.isNotBlank(dd.getValue())) {
                 autoClean = dd.isAutoClean();
 
                 if (ad.getCheckInterval() > 0) {
@@ -63,9 +61,8 @@ public class ContainerConfigurationListener implements UpdateListener<ContainerC
         isInitialized = true;
     }
 
-
     @Override
-    public boolean isInitialized() {
+    public synchronized boolean isInitialized() {
         return isInitialized;
     }
 
@@ -89,7 +86,7 @@ public class ContainerConfigurationListener implements UpdateListener<ContainerC
         }
     }
 
-    public synchronized ArtifactDirectoryWatcher getDirWatcher() {
+    public ArtifactDirectoryWatcher getDirWatcher() {
         return dirWatcher;
     }
 
@@ -97,7 +94,7 @@ public class ContainerConfigurationListener implements UpdateListener<ContainerC
         return autoClean;
     }
 
-    public File getDeploymentDirectory() {
+    public synchronized File getDeploymentDirectory() {
         return deploymentDirectory;
     }
 }

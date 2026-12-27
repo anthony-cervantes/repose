@@ -21,27 +21,20 @@ package org.openrepose.core.services.deploy;
 
 import org.openrepose.commons.utils.Destroyable;
 import org.openrepose.core.services.event.EventService;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.util.*;
 
 public class ArtifactDirectoryWatcher implements Runnable, Destroyable {
-    private static final Logger LOG = LoggerFactory.getLogger(ArtifactDirectoryWatcher.class);
-
-    private static final int DEFAULT_DIRECTORY_CHECK_INTERVAL = 12000;
-    private final EventService eventManagerReference;
-    private final Map<String, Long> artifactModificationTimes;
-    private int checkIntervalInMilliseconds;
+    private final EventService eventService;
+    private final Map<File, Long> modificationTimes = new HashMap<>();
+    private int checkIntervalInMilliseconds = 12000;
     private File artifactDirectory;
-    private volatile boolean shouldContinue;
+    private int pendingBatches;
+    private boolean shouldContinue = true;
 
-    public ArtifactDirectoryWatcher(EventService eventManagerReference) {
-        this.eventManagerReference = eventManagerReference;
-        this.checkIntervalInMilliseconds = DEFAULT_DIRECTORY_CHECK_INTERVAL;
-
-        artifactModificationTimes = new HashMap<>();
+    public ArtifactDirectoryWatcher(EventService eventService) {
+        this.eventService = eventService;
     }
 
     public synchronized void updateCheckInterval(int checkInterval) {
@@ -54,72 +47,65 @@ public class ArtifactDirectoryWatcher implements Runnable, Destroyable {
 
     @Override
     public synchronized void run() {
-        shouldContinue = true;
-
         while (shouldContinue) {
             checkArtifacts();
-
             try {
                 wait(checkIntervalInMilliseconds);
             } catch (InterruptedException ie) {
-                LOG.info("Artifact directory watcher received an interrupt.", ie);
-
-                destroy();
                 Thread.currentThread().interrupt();
+                return;
             }
         }
     }
 
-    // TODO: decompose
+    // An unchanged directory may still have a batch waiting in the event queue.
+    synchronized boolean isCurrent() {
+        return !checkArtifacts() && pendingBatches == 0;
+    }
 
-    /**
-     * @return true if artifacts were modified, false otherwise
-     */
+    synchronized void batchProcessed() {
+        if (pendingBatches > 0) {
+            pendingBatches--;
+        }
+    }
+
     public synchronized boolean checkArtifacts() {
-        final Set<String> removedArtifacts = new HashSet<>(artifactModificationTimes.keySet());
-
         if (artifactDirectory == null) {
-            throw new DeploymentDirectoryNotFoundException("The Power API configured deployment directory is null.  Please check the Power API configuration file.");
+            throw new DeploymentDirectoryNotFoundException("No artifact directory configured in container.cfg.xml");
+        }
+        File[] files = artifactDirectory.getAbsoluteFile().listFiles(EarFilenameFilter.getInstance());
+        if (files == null) {
+            throw new DeploymentDirectoryNotFoundException("Cannot list artifact directory " + artifactDirectory);
         }
 
-        List<ArtifactDirectoryItem> items = new ArrayList<>();
-
-        for (String artifactPath : artifactDirectory.list(EarFilenameFilter.getInstance())) {
-            final File artifactFile = new File(artifactDirectory, artifactPath);
-            final long lastModifiedTime = artifactFile.lastModified();
-
-            if (artifactModificationTimes.containsKey(artifactPath)) {
-                final long lastRecordedModifiedTime = artifactModificationTimes.get(artifactPath);
-
-                removedArtifacts.remove(artifactPath);
-
-                if (lastRecordedModifiedTime != lastModifiedTime) {
-                    artifactModificationTimes.put(artifactPath, lastModifiedTime);
-                    items.add(new ArtifactDirectoryItem(ApplicationArtifactEvent.UPDATED, artifactFile.getAbsolutePath()));
-                }
-            } else {
-                items.add(new ArtifactDirectoryItem(ApplicationArtifactEvent.NEW, artifactFile.getAbsolutePath()));
+        Set<File> removed = new HashSet<>(modificationTimes.keySet());
+        List<ArtifactDirectoryItem> changes = new ArrayList<>();
+        for (File file : files) {
+            removed.remove(file);
+            long modified = file.lastModified();
+            Long previous = modificationTimes.put(file, modified);
+            if (previous == null || previous != modified) {
+                ApplicationArtifactEvent type = previous == null ? ApplicationArtifactEvent.NEW : ApplicationArtifactEvent.UPDATED;
+                changes.add(new ArtifactDirectoryItem(type, file.getPath()));
             }
-
-            artifactModificationTimes.put(artifactPath, lastModifiedTime);
         }
 
-        for (String artifactPath : removedArtifacts) {
-            final File artifactFile = new File(artifactDirectory, artifactPath);
-
-            artifactModificationTimes.remove(artifactPath);
-            items.add(new ArtifactDirectoryItem(ApplicationArtifactEvent.DELETED, artifactFile.getAbsolutePath()));
+        for (File file : removed) {
+            modificationTimes.remove(file);
+            changes.add(new ArtifactDirectoryItem(ApplicationArtifactEvent.DELETED, file.getPath()));
         }
 
-        if (!items.isEmpty()) {
-            eventManagerReference.newEvent(ApplicationArtifactEvent.ARTIFACTS_MODIFIED, items);
+        if (changes.isEmpty()) {
+            return false;
         }
-
-        return !items.isEmpty();
+        pendingBatches++;
+        eventService.newEvent(ApplicationArtifactEvent.ARTIFACTS_MODIFIED, changes);
+        return true;
     }
 
     @Override
-    public void destroy() {
+    public synchronized void destroy() {
         shouldContinue = false;
+        notifyAll();
     }
 }
