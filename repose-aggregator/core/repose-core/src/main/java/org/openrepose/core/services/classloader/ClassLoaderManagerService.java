@@ -26,8 +26,6 @@ import java.util.Collection;
 
 public interface ClassLoaderManagerService extends Destroyable {
 
-    boolean hasFilter(String contextName);
-
     boolean allArtifactsLoaded();
 
     Collection<EarClassLoaderContext> getLoadedApplications();

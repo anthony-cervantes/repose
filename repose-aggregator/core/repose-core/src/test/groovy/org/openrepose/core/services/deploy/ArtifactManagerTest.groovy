@@ -76,6 +76,10 @@ class ArtifactManagerTest extends Specification {
         manager.onEvent(new SimpleEvent(ARTIFACTS_MODIFIED, items, events))
     }
 
+    private Set<String> deployedFilters() {
+        manager.loadedApplications.first().earDescriptor.registeredFilters.keySet()
+    }
+
     def "refresh the available filters and clean every deployed version on shutdown"() {
         given:
         def marker = new File(deployments, 'keep')
@@ -83,14 +87,13 @@ class ArtifactManagerTest extends Specification {
         def original = install(APP)
         change([(original): NEW])
         def initial = manager.loadedApplications
-        assert manager.hasFilter('test-filter')
+        assert 'test-filter' in deployedFilters()
 
         when:
         change([(install('second-filter-bundle')): UPDATED])
 
         then:
-        manager.hasFilter('second-filter')
-        !manager.hasFilter('test-filter')
+        deployedFilters() == ['second-filter'] as Set
         initial.first().earDescriptor.registeredFilters.containsKey('test-filter')
 
         when:
@@ -113,8 +116,7 @@ class ArtifactManagerTest extends Specification {
 
         then:
         1 * events.newEvent(APPLICATION_COLLECTION_MODIFIED, [APP])
-        manager.hasFilter('second-filter')
-        !manager.hasFilter('test-filter')
+        deployedFilters() == ['second-filter'] as Set
 
         when:
         assert replacement.delete()
@@ -123,7 +125,6 @@ class ArtifactManagerTest extends Specification {
         then:
         1 * events.newEvent(APPLICATION_COLLECTION_MODIFIED, [APP])
         manager.loadedApplications.isEmpty()
-        !manager.hasFilter('second-filter')
 
         when:
         change([(replacement): DELETED])
@@ -143,7 +144,7 @@ class ArtifactManagerTest extends Specification {
         then:
         1 * events.newEvent(APPLICATION_COLLECTION_MODIFIED, [APP, APP])
         manager.loadedApplications.size() == 1
-        manager.hasFilter('second-filter')
+        deployedFilters() == ['second-filter'] as Set
 
         when:
         assert two.delete()
@@ -151,7 +152,7 @@ class ArtifactManagerTest extends Specification {
 
         then:
         1 * events.newEvent(APPLICATION_COLLECTION_MODIFIED, [APP])
-        manager.hasFilter('test-filter')
-        !manager.hasFilter('second-filter')
+        'test-filter' in deployedFilters()
+        !deployedFilters().contains('second-filter')
     }
 }

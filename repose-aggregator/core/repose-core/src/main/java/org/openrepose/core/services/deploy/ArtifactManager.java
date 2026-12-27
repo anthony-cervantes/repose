@@ -178,11 +178,6 @@ public class ArtifactManager implements EventListener<ApplicationArtifactEvent, 
     }
 
     @Override
-    public boolean hasFilter(String filterName) {
-        return loadedApplications.stream().anyMatch(ctx -> ctx.getEarDescriptor().getRegisteredFilters().containsKey(filterName));
-    }
-
-    @Override
     public synchronized boolean allArtifactsLoaded() {
         return containerConfigurationListener.getDirWatcher().isCurrent();
     }

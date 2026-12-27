@@ -26,7 +26,7 @@ import com.oracle.javaee6.FilterType
 import com.typesafe.scalalogging.StrictLogging
 import jakarta.annotation.{PostConstruct, PreDestroy}
 import jakarta.inject.{Inject, Named}
-import jakarta.servlet.{Filter, ServletContext, ServletException}
+import jakarta.servlet.{Filter, ServletContext}
 import org.openrepose.commons.config.manager.UpdateListener
 import org.openrepose.commons.utils.classloader.EarClassLoaderContext
 import org.openrepose.commons.utils.servlet.http.HttpServletRequestWrapper
@@ -48,6 +48,7 @@ import org.springframework.context.ApplicationContext
 import org.springframework.context.support.AbstractApplicationContext
 
 import scala.jdk.CollectionConverters._
+import scala.util.control.NonFatal
 
 @Named("reposeFilterLoader")
 class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) nodeId: String,
@@ -157,7 +158,7 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
   private def updateConfiguration(next: ChainConfiguration): Unit = {
     try {
       val filters = Option(next.model.getFilters)
-      val newFilterChain = filters.toList.flatMap(_.getFilter.asScala).map { filter =>
+      val newFilterChain = initializeFilters(filters.toList.flatMap(_.getFilter.asScala)) { filter =>
         loadFilterContext(next.applications, filter, next.servletContext)
       }
       val bypass = filters.flatMap(list => Option(list.getBypassUriRegex))
@@ -194,36 +195,39 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
   @throws[FilterInitializationException]
   private def getFilterContext(filterConfig: FilterConfig, servletContext: ServletContext, filterType: FilterType, filterClassLoader: ClassLoader): FilterContext = {
     val filterClassName = filterType.getFilterClass.getValue
+    val filterContext = try {
+      CoreSpringProvider.getContextForFilter(applicationContext, filterClassLoader, filterClassName, getUniqueContextName(filterConfig))
+    } catch {
+      case e: ClassNotFoundException =>
+        throw new FilterInitializationException(s"Requested filter, $filterClassName does not exist in any loaded artifacts", e)
+      case NonFatal(e) =>
+        throw new FilterInitializationException(s"Failed to create the application context for $filterClassName", e)
+    }
     try {
-      logger.info("Getting child application context for {} using classloader {}", filterClassName, filterClassLoader.toString)
-      val filterContext = CoreSpringProvider.getContextForFilter(applicationContext, filterClassLoader, filterClassName, getUniqueContextName(filterConfig))
-      //Get the specific class to load from the application context
       val filterClass: Class[_] = filterClassLoader.loadClass(filterClassName)
       val newFilterInstance: Filter = try {
         filterContext.getBean(filterClass).asInstanceOf[Filter]
       } catch {
         case e: NoSuchBeanDefinitionException =>
           logger.debug("Could not load the filter {} using Spring. Will try to manually load the class instead.", filterClassName, e)
-          //Spring didn't load the filter as a bean, try manually creating a new instance of the class
           val rtnFilterInstance = filterClass.getDeclaredConstructor().newInstance().asInstanceOf[Filter]
-          //Add the instance to the application context using its full class name
           filterContext.getBeanFactory.registerSingleton(rtnFilterInstance.getClass.getName, rtnFilterInstance)
           rtnFilterInstance
       }
+      val context = FilterContext(newFilterInstance, filterConfig, filterConfig.getFilterCriterion.evaluate, filterContext)
       newFilterInstance.init(new FilterConfigWrapper(servletContext, filterType, filterConfig.getConfiguration))
       logger.info("Filter Instance: {} successfully created", newFilterInstance)
-      FilterContext(newFilterInstance, filterConfig, filterConfig.getFilterCriterion.evaluate, filterContext)
+      context
     } catch {
-      case e: ClassNotFoundException =>
-        throw new FilterInitializationException(s"Requested filter, $filterClassName does not exist in any loaded artifacts", e)
-      case e: ServletException =>
-        val message = s"Failed to initialize filter $filterClassName"
-        logger.error(message)
+      case NonFatal(e) =>
+        try filterContext.close()
+        catch { case NonFatal(closeError) => e.addSuppressed(closeError) }
+        val message = e match {
+          case _: ClassCastException => s"Requested filter, $filterClassName is not of type jakarta.servlet.Filter"
+          case _: ReflectiveOperationException => s"Requested filter, $filterClassName is not an annotated Component nor does it have a public zero-argument constructor."
+          case _ => s"Failed to initialize filter $filterClassName"
+        }
         throw new FilterInitializationException(message, e)
-      case e: ClassCastException =>
-        throw new FilterInitializationException(s"Requested filter, $filterClassName is not of type jakarta.servlet.Filter", e)
-      case e: ReflectiveOperationException =>
-        throw new FilterInitializationException(s"Requested filter, $filterClassName is not an annotated Component nor does it have a public zero-argument constructor.", e)
     }
   }
 
@@ -245,6 +249,28 @@ object ReposeFilterLoader {
     override def close(): Unit = registrar.release(this)
   }
 
+  private[powerfilter] def initializeFilters(filters: List[FilterConfig])(load: FilterConfig => FilterContext): List[FilterContext] = {
+    val ready = List.newBuilder[FilterContext]
+    try {
+      filters.foreach(filter => ready += load(filter))
+      ready.result()
+    } catch {
+      case NonFatal(error) =>
+        destroyFilters(ready.result())
+        throw error
+    }
+  }
+
+  private def destroyFilters(filters: List[FilterContext]): Unit = filters.foreach { context =>
+    try {
+      try context.filter.destroy()
+      finally Option(context.appContext).foreach(_.close())
+    } catch {
+      case NonFatal(error) =>
+        org.slf4j.LoggerFactory.getLogger(classOf[ReposeFilterLoader]).error("Failed to destroy a filter context", error)
+    }
+  }
+
   class FilterContextRegistrar(val filterContexts: List[FilterContext], val bypassUriRegex: Option[String]) extends AutoCloseable {
     // FilterContextList is a case class. Two different requests can have equal lists.
     private val inUse = util.Collections.newSetFromMap(new util.IdentityHashMap[FilterContextList, java.lang.Boolean]())
@@ -258,7 +284,7 @@ object ReposeFilterLoader {
     }
 
     def release(request: FilterContextList): Unit = {
-      if (synchronized { inUse.remove(request) && closed && inUse.isEmpty }) destroyFilters()
+      if (synchronized { inUse.remove(request) && closed && inUse.isEmpty }) destroyFilters(filterContexts)
     }
 
     override def close(): Unit = {
@@ -267,14 +293,7 @@ object ReposeFilterLoader {
         closed = true
         destroy
       }
-      if (unused) destroyFilters()
-    }
-
-    private def destroyFilters(): Unit = {
-      filterContexts.foreach { context =>
-        try Option(context.filter).foreach(_.destroy())
-        finally Option(context.appContext).foreach(_.close())
-      }
+      if (unused) destroyFilters(filterContexts)
     }
   }
 
