@@ -25,7 +25,7 @@ import spock.lang.Tag
 @Tag("scaffold.category.Identity")
 class GetEndpointsBurstTest extends KeystoneBurstSpec {
     def setupSpec() {
-        startKeystone('authorizationonly/common')
+        startKeystone(['authorizationonly/common'])
     }
 
     def "authorize #clients clients with one endpoint lookup for their shared token"() {

@@ -19,104 +19,11 @@
  */
 package features.filters.keystonev2.timeout
 
-import org.joda.time.DateTime
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
 
-import jakarta.servlet.http.HttpServletResponse
-import java.util.concurrent.TimeUnit
-
-/**
- * Created by jennyvo on 11/9/15.
- *  Verify wrong pool id in the keystone config it will use default pool
- */
-@Tag("scaffold.category.Identity")
-class DiffPoolIdTimeoutUsingDefaultTest extends ReposeValveTest {
-
-    def static originEndpoint
-    def static identityEndpoint
-
-    def static MockIdentityV2Service fakeIdentityV2Service
-
+@Tag('scaffold.category.Identity')
+class DiffPoolIdTimeoutUsingDefaultTest extends KeystoneTimeoutSpec {
     def setupSpec() {
-
-        deproxy = new Deproxy()
-        def params = properties.defaultTemplateParams
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/keystonev2/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/keystonev2/timeout/diffpool", params)
-        repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityV2Service = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort,
-                'identity service', null, fakeIdentityV2Service.handler)
-
-
-    }
-
-    def setup() {
-        fakeIdentityV2Service.resetHandlers()
-    }
-
-    def "timeout test, auth response time out is less than socket connection time out, but greater than the system default of 20 seconds"() {
-        fakeIdentityV2Service.with {
-            client_token = UUID.randomUUID().toString()
-            tokenExpiresAt = DateTime.now().plusDays(1)
-            client_tenantid = 613
-            service_admin_role = "not-admin"
-            client_userid = 1234
-            sleeptime = 29000
-        }
-
-        when: "User passes a request through repose"
-        MessageChain mc = deproxy.makeRequest(
-                url: "$reposeEndpoint/servers/613/",
-                method: 'GET',
-                headers: [
-                        'content-type': 'application/json',
-                        'X-Auth-Token': fakeIdentityV2Service.client_token
-                ]
-        )
-
-        then: "Request should not be passed from repose"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-    }
-
-    def "timeout test, auth response time out greater than socket connection time out"() {
-        reposeLogSearch.cleanLog()
-        fakeIdentityV2Service.with {
-            client_token = UUID.randomUUID().toString()
-            tokenExpiresAt = DateTime.now().plusDays(1)
-            client_tenantid = 613
-            service_admin_role = "not-admin"
-            client_userid = 1234
-            sleeptime = 35000
-        }
-
-        when: "User passes a request through repose"
-        MessageChain mc = deproxy.makeRequest(
-                url: "$reposeEndpoint/servers/613/",
-                method: 'GET',
-                headers: [
-                        'content-type': 'application/json',
-                        'X-Auth-Token': fakeIdentityV2Service.client_token
-                ]
-        )
-
-        then: "Request should not be passed from repose"
-        mc.receivedResponse.code as Integer == HttpServletResponse.SC_GATEWAY_TIMEOUT
-        mc.handlings.size() == 0
-        reposeLogSearch.awaitByString(
-            "Failure communicating with Identity during validate token request",
-            1,
-            1,
-            TimeUnit.SECONDS
-        )
-        reposeLogSearch.searchByString("NullPointerException").size() == 0
+        startTimeout(30, 60, 'keystone-v2')
     }
 }

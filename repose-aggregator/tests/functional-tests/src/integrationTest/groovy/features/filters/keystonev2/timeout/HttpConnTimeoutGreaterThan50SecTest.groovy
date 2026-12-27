@@ -19,107 +19,12 @@
  */
 package features.filters.keystonev2.timeout
 
-import org.joda.time.DateTime
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
 
-import jakarta.servlet.http.HttpServletResponse
-import java.util.concurrent.TimeUnit
-
-/**
- * Created by jennyvo on 1/5/15.
- *  Previously akkatimeout was hard code to 50 second now set the same as http connection
- *  timeout. Test is checking If the HttpClient connection timeout is greater than 50 seconds,
- *  then it is not triggered prematurely at 50 seconds.
- */
-@Tag("scaffold.category.Identity")
-class HttpConnTimeoutGreaterThan50SecTest extends ReposeValveTest {
-
-    def static originEndpoint
-    def static identityEndpoint
-
-    def static MockIdentityV2Service fakeIdentityV2Service
-
+@Tag('scaffold.category.Identity')
+class HttpConnTimeoutGreaterThan50SecTest extends KeystoneTimeoutSpec {
     def setupSpec() {
-
-        deproxy = new Deproxy()
-        def params = properties.defaultTemplateParams
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/keystonev2/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/keystonev2/timeout", params)
-        repose.configurationProvider.applyConfigs("features/filters/keystonev2/timeout/httpConnTimeout60sec", params)
-        repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityV2Service = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort,
-                'identity service', null, fakeIdentityV2Service.handler)
-
-
-    }
-
-    def setup() {
-        fakeIdentityV2Service.resetHandlers()
-    }
-
-    def "timeout test, auth response time out is less than socket connection time out, but greater than the original default of 50 seconds"() {
-        fakeIdentityV2Service.with {
-            client_token = UUID.randomUUID().toString()
-            tokenExpiresAt = DateTime.now().plusDays(1)
-            client_tenantid = 613
-            service_admin_role = "not-admin"
-            admin_userid = "12345"
-            sleeptime = 55000
-        }
-
-        when: "User passes a request through repose"
-        MessageChain mc = deproxy.makeRequest(
-                url: "$reposeEndpoint/servers/613/",
-                method: 'GET',
-                headers: [
-                        'content-type': 'application/json',
-                        'X-Auth-Token': fakeIdentityV2Service.client_token
-                ]
-        )
-
-        then: "Request should not be passed from repose"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-    }
-
-    def "timeout test, auth response time out greater than socket connection time out"() {
-        reposeLogSearch.cleanLog()
-        fakeIdentityV2Service.with {
-            client_token = UUID.randomUUID().toString()
-            tokenExpiresAt = DateTime.now().plusDays(1)
-            client_tenantid = 613
-            service_admin_role = "not-admin"
-            client_userid = 1234
-            sleeptime = 62000
-        }
-
-        when: "User passes a request through repose"
-        MessageChain mc = deproxy.makeRequest(
-                url: "$reposeEndpoint/servers/613/",
-                method: 'GET',
-                headers: [
-                        'content-type': 'application/json',
-                        'X-Auth-Token': fakeIdentityV2Service.client_token
-                ]
-        )
-
-        then: "Request should not be passed from repose"
-        mc.receivedResponse.code as Integer == HttpServletResponse.SC_GATEWAY_TIMEOUT
-        mc.handlings.size() == 0
-        reposeLogSearch.awaitByString(
-            "Failure communicating with Identity during validate token request",
-            1,
-            1,
-            TimeUnit.SECONDS
-        )
-        reposeLogSearch.searchByString("NullPointerException").size() == 0
+        // The named pool must accept a 55-second response past the old 50-second limit.
+        startTimeout(30, 60, 'keystone-v2-pool')
     }
 }

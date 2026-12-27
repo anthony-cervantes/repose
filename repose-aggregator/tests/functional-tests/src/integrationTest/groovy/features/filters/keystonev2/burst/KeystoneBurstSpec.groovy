@@ -19,34 +19,9 @@
  */
 package features.filters.keystonev2.burst
 
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.rackspace.deproxy.Deproxy
-import spock.lang.Shared
+import features.filters.keystonev2.KeystoneV2Spec
 
-import static org.openrepose.framework.test.ReposeLauncher.MAX_STARTUP_TIME
-
-abstract class KeystoneBurstSpec extends ReposeValveTest {
-    @Shared
-    MockIdentityV2Service identity
-
-    protected void startKeystone(String variant = null) {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort, 'origin service')
-        identity = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        deproxy.addEndpoint(properties.identityPort, 'identity service', null, identity.handler)
-
-        def params = properties.defaultTemplateParams
-        reposeLogSearch.cleanLog()
-        repose.configurationProvider.applyConfigs('common', params)
-        repose.configurationProvider.applyConfigs('features/filters/keystonev2/common', params)
-        if (variant) {
-            repose.configurationProvider.applyConfigs("features/filters/keystonev2/$variant", params)
-        }
-        repose.start()
-        assert reposeLogSearch.awaitByString('Repose ready', 1, MAX_STARTUP_TIME)
-    }
-
+abstract class KeystoneBurstSpec extends KeystoneV2Spec {
     protected void sendBurst(int clients, int calls, List<String> requiredHeaders, Closure<String> tokenFor) {
         runClients(clients) { user ->
             String token = tokenFor(user)

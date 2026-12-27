@@ -24,7 +24,7 @@ import spock.lang.Tag
 @Tag("scaffold.category.Identity")
 class ValidateTokenAndEndpointsBurstTest extends KeystoneBurstSpec {
     def setupSpec() {
-        startKeystone('nogroupsendpointsheader')
+        startKeystone(['nogroupsendpointsheader'])
     }
 
     def "every request receives roles and the cached service catalog"() {
