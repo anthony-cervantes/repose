@@ -1,3 +1,5 @@
+= REPOSE - The REstful PrOxy Service Engine
+
 ....
  ______     ______     ______   ______     ______     ______
 /\  == \   /\  ___\   /\  == \ /\  __ \   /\  ___\   /\  ___\
@@ -16,32 +18,19 @@
 ~~~~~~~~~\. __________________/~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 ....
 
-= REPOSE - The REstful PrOxy Service Engine
+Repose is an open-source reverse proxy. It applies a configurable chain of filters
+to requests and responses between clients and origin services. Filters handle
+tasks such as authentication, rate limiting, validation, and compression.
 
-*Repose* is an open-source platform that you can use to build stacks of reusable software
-components. These components can be leveraged by service developers to perform
-common API processing tasks. By using *Repose*'s components rather than creating their
-own, service developers can focus on the unique features of their services.
-
-*Repose* runs as a reverse proxy between clients and origin services.
 The link:repose-aggregator/docs/src/asciibinder/recipes/quick-start.adoc[Docker Quick Start] walks you through running the published image.
 For configuration, see the link:repose-aggregator/docs/src/asciibinder/recipes/getting-started.adoc[Getting Started] guide.
+For high-traffic deployments, see link:repose-aggregator/docs/src/asciibinder/recipes/performance-best-practices.adoc[performance best practices].
 To render and check the guides locally, follow the link:repose-aggregator/docs/README.adoc[documentation instructions].
 
+== Components
 
-== Benefits
-
-* *Scalable*. *Repose* is incredibly scalable because it is designed to be stateless.
-* *Extensible*. New link:repose-aggregator/docs/src/asciibinder/filters/index.adoc[components]
-  are being added all of the time, and you can even build your own
-  link:repose-aggregator/docs/src/asciibinder/recipes/custom-filter-for-repose.adoc[custom component].
-* *High performance*. *Repose* can handle link:repose-aggregator/docs/src/asciibinder/recipes/performance-best-practices.adoc[high loads] with high accuracy.
-
-
-== *Repose* Components
-
-*Repose* includes several link:repose-aggregator/docs/src/asciibinder/filters/index.adoc[filters] and link:repose-aggregator/docs/src/asciibinder/services/index.adoc[services]
-out of the box.  These include:
+Browse the link:repose-aggregator/docs/src/asciibinder/filters/index.adoc[filter reference] and the link:repose-aggregator/docs/src/asciibinder/services/index.adoc[service reference],
+or go directly to a filter guide.
 
 * link:repose-aggregator/docs/src/asciibinder/filters/rate-limiting.adoc[Rate Limiting]
 * link:repose-aggregator/docs/src/asciibinder/filters/keystone-v2.adoc[Keystone v2 Auth]
@@ -53,8 +42,7 @@ out of the box.  These include:
 * link:repose-aggregator/docs/src/asciibinder/filters/versioning.adoc[Versioning]
 * link:repose-aggregator/docs/src/asciibinder/filters/slf4j-http-logging.adoc[HTTP Logging]
 
-*Repose* also makes it easy to create your own custom components.  Check out
-our link:repose-aggregator/docs/src/asciibinder/recipes/custom-filter-for-repose.adoc[custom filter guide] for more details.
+To extend Repose, see the link:repose-aggregator/docs/src/asciibinder/recipes/custom-filter-for-repose.adoc[custom filter guide].
 
 
 == Building from source
