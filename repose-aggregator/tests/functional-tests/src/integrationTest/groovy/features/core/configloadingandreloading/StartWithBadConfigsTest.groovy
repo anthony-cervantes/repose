@@ -20,46 +20,23 @@
 package features.core.configloadingandreloading
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
-import spock.lang.Shared
 import spock.lang.Unroll
 
 @Tag("scaffold.category.Core")
-class StartWithBadConfigsTest extends ReposeValveTest {
-
-    @Shared
-    Map params = [:]
-    boolean expectCleanShutdown = true
-
-    def setupSpec() {
-
-        params = properties.getDefaultTemplateParams()
-
-        // start a deproxy
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-    }
+class StartWithBadConfigsTest extends ConfigLoadingSpec {
 
     @Unroll("start with bad #componentLabel configs, should get 503")
     def "start with bad #componentLabel configs, should get 503"() {
 
         given:
-        // set the common and good configs
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("features/core/configloadingandreloading/${componentLabel}-common", params)
-        repose.configurationProvider.applyConfigs("features/core/configloadingandreloading/${componentLabel}-bad", params)
-        expectCleanShutdown = true
+        prepareConfigs(componentLabel, 'bad', false)
 
-        repose.enableDebug()
         repose.start(killOthersBeforeStarting: false,
                 waitOnJmxAfterStarting: false)
         repose.waitForDesiredResponseCodeFromUrl(reposeEndpoint, [503])
 
-
-        expect: "starting Repose with good configs should yield 503's"
+        expect: "invalid configuration returns 503"
         deproxy.makeRequest(url: reposeEndpoint).receivedResponse.code == "503"
-
 
         where:
         componentLabel            | _
@@ -76,21 +53,16 @@ class StartWithBadConfigsTest extends ReposeValveTest {
         "connectionPooling"       | _
     }
 
-
     @Unroll("start with bad #componentLabel configs, should fail to connect")
     def "start with bad #componentLabel configs, should fail to connect"() {
 
         given:
-        // set the common and good configs
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("features/core/configloadingandreloading/${componentLabel}-common", params)
-        repose.configurationProvider.applyConfigs("features/core/configloadingandreloading/${componentLabel}-bad", params)
+        prepareConfigs(componentLabel, 'bad', false)
         expectCleanShutdown = false
 
         repose.start(killOthersBeforeStarting: false,
                 waitOnJmxAfterStarting: false)
         sleep 35000
-
 
         when: "starting Repose with bad configs should lead to a connection exception"
         deproxy.makeRequest(url: reposeEndpoint)
@@ -102,9 +74,5 @@ class StartWithBadConfigsTest extends ReposeValveTest {
         componentLabel | _
         "system-model" | _
         "container"    | _
-    }
-
-    def cleanup() {
-        repose?.stop(throwExceptionOnKill: expectCleanShutdown)
     }
 }

@@ -20,57 +20,28 @@
 package features.core.configloadingandreloading
 
 import spock.lang.Tag
-import org.openrepose.framework.test.PortFinder
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
-import spock.lang.Shared
 import spock.lang.Unroll
 
 import java.util.concurrent.TimeUnit
 
 @Tag("scaffold.category.Core")
-class TransitionGoodToBadConfigsTest extends ReposeValveTest {
-
-    @Shared
-    Map params = [:]
-
-    def setupSpec() {
-
-        int dataStorePort = PortFinder.instance.getNextOpenPort()
-        params = properties.getDefaultTemplateParams()
-
-        params += [
-                'datastorePort': dataStorePort,
-        ]
-
-        // start a deproxy
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-    }
+class TransitionGoodToBadConfigsTest extends ConfigLoadingSpec {
 
     @Unroll("start with good #componentLabel configs, change to bad, should still get 200")
     def "start with good #componentLabel configs, change to bad, should still get 200"() {
 
         given:
-        // set the common and good configs
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/core/configloadingandreloading/${componentLabel}-common", params)
-        repose.configurationProvider.applyConfigs("features/core/configloadingandreloading/${componentLabel}-good", params)
+        prepareConfigs(componentLabel, 'good')
 
         repose.start(killOthersBeforeStarting: false,
                 waitOnJmxAfterStarting: false)
-        repose.waitForNon500FromUrl(reposeEndpoint)
+        repose.waitForDesiredResponseCodeFromUrl(reposeEndpoint, [200])
 
-
-        expect: "starting Repose with good configs should yield #expectedResponseCode"
+        expect: "starting Repose with good configs should return 200"
         deproxy.makeRequest(url: reposeEndpoint).receivedResponse.code == "200"
 
-
         when: "the configs are changed to bad ones and we wait for Repose to pick up the change"
-        repose.configurationProvider.applyConfigs(
-                "features/core/configloadingandreloading/${componentLabel}-bad",
-                params)
+        applyConfig(componentLabel, 'bad')
         reposeLogSearch.awaitByString(
             "Configuration update error. Reason: Parsed object from XML does not match the expected configuration class. " +
                 "Expected: ${errorMessageBit}",
@@ -79,7 +50,7 @@ class TransitionGoodToBadConfigsTest extends ReposeValveTest {
             TimeUnit.SECONDS,
         )
 
-        then: "Repose should still return #expectedResponseCode"
+        then: "Repose should still return 200"
         deproxy.makeRequest(url: reposeEndpoint).receivedResponse.code == "200"
 
         where:
@@ -97,10 +68,6 @@ class TransitionGoodToBadConfigsTest extends ReposeValveTest {
         "validator"         | "org.openrepose.filters.apivalidator.config.ValidatorConfiguration"
         "metrics"           | "org.openrepose.core.services.reporting.metrics.config.MetricsConfiguration"
         "connectionPooling" | "org.openrepose.core.services.httpclient.config.HttpConnectionPoolsConfig"
-    }
-
-    def cleanup() {
-        repose?.stop()
     }
 }
 

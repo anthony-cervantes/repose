@@ -20,50 +20,23 @@
 package features.core.configloadingandreloading
 
 import spock.lang.Tag
-import org.openrepose.framework.test.PortFinder
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
-import spock.lang.Shared
 import spock.lang.Unroll
 
 @Tag("scaffold.category.Core")
-class StartWithGoodConfigsTest extends ReposeValveTest {
-
-    @Shared
-    Map params = [:]
-
-    def setupSpec() {
-
-        int dataStorePort = PortFinder.instance.getNextOpenPort()
-        params = properties.getDefaultTemplateParams()
-
-        params += [
-                'datastorePort': dataStorePort,
-        ]
-
-        // start a deproxy
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-    }
+class StartWithGoodConfigsTest extends ConfigLoadingSpec {
 
     @Unroll("start with good #componentLabel configs, should get #expectedResponseCode")
     def "start with good #componentLabel configs, should get #expectedResponseCode"() {
 
         given:
-        // set the common and good configs
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/core/configloadingandreloading/${componentLabel}-common", params)
-        repose.configurationProvider.applyConfigs("features/core/configloadingandreloading/${componentLabel}-good", params)
+        prepareConfigs(componentLabel, 'good')
 
         repose.start(killOthersBeforeStarting: false,
                 waitOnJmxAfterStarting: false)
-        repose.waitForNon500FromUrl(reposeEndpoint)
-
+        repose.waitForDesiredResponseCodeFromUrl(reposeEndpoint, [expectedResponseCode])
 
         expect: "starting Repose with good configs should yield 200's"
         deproxy.makeRequest(url: reposeEndpoint).receivedResponse.code == "${expectedResponseCode}"
-
 
         where:
         componentLabel       | expectedResponseCode
