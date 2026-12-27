@@ -57,8 +57,7 @@ class PhoneHomeServiceTest extends ReposeValveTest {
         repose.configurationProvider.applyConfigs('common', params)
         repose.configurationProvider.applyConfigs('features/core/phonehomeservice/common', params)
         repose.configurationProvider.applyConfigs("features/core/phonehomeservice/$scenario", params)
-        // The listener registers before Repose applies its logging configuration.
-        repose.addToEnvironment('LOG4J_CONFIGURATION_FILE', new File(properties.configDirectory, 'log4j2-test.xml').toURI().toString())
+        captureStartupLogs()
         repose.start()
     }
 

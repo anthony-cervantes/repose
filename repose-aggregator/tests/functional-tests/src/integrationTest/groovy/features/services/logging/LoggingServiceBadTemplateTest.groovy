@@ -36,8 +36,7 @@ class LoggingServiceBadTemplateTest extends ReposeValveTest {
         deproxy = new Deproxy()
         deproxy.addEndpoint(properties.targetPort, 'origin service')
         params = properties.defaultTemplateParams
-        // Template validation runs before Repose configures its file logger.
-        repose.addToEnvironment('LOG4J_CONFIGURATION_FILE', new File(properties.configDirectory, 'log4j2-test.xml').toURI().toString())
+        captureStartupLogs()
     }
 
     def setup() {

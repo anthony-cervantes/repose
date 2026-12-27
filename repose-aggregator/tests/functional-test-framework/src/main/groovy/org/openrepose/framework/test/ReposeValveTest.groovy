@@ -73,6 +73,11 @@ abstract class ReposeValveTest extends Specification {
         repose?.stop()
     }
 
+    // Services can log startup and configuration errors before Repose configures the file appender.
+    protected void captureStartupLogs() {
+        repose.addToEnvironment('LOG4J_CONFIGURATION_FILE', new File(configDirectory, 'log4j2-test.xml').toURI().toString())
+    }
+
     def cleanLogDirectory() {
         FileUtils.deleteQuietly(new File(logFile))
     }

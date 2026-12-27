@@ -17,7 +17,7 @@
           http.tcp.nodelay="true"
           keepalive.timeout="0"/>
 
-    <pool id="pool2"
+    <pool id="${poolId}"
           default="false"
           http.conn-manager.max-total="50"
           http.conn-manager.max-per-route="2"

@@ -20,31 +20,23 @@
 package features.services.httpconnectionpool
 
 import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 
 import static java.util.concurrent.TimeUnit.SECONDS
 import static org.openrepose.framework.test.ReposeLauncher.MAX_STARTUP_TIME
 
-/**
- * This test shows that the HTTP Client Service will fail to update when an invalid
- * proxy is configured.
- */
 class HttpClientServiceBadProxyTest extends ReposeValveTest {
+    def "the HTTP client service rejects an invalid proxy port on startup"() {
+        given:
+        reposeLogSearch.cleanLog()
+        captureStartupLogs()
+        def params = properties.defaultTemplateParams
+        repose.configurationProvider.applyConfigs('common', params)
+        repose.configurationProvider.applyConfigs('features/services/httpconnectionpool/proxy/bad', params)
 
-    def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-        deproxy.addEndpoint(properties.targetPort2)
-    }
-
-    def "the HTTP Client Service should fail to update if the configured proxy is invalid"() {
-        given: "Repose is started with an invalid proxy configured for an HTTP Client"
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/httpconnectionpool/proxy/bad", params)
+        when:
         repose.start(waitOnJmxAfterStarting: false)
 
-        expect: "a message to be logged informing that user the the proxy is invalid"
-        reposeLogSearch.awaitByString("Configuration update error. Reason: Invalid HTTP host", 1, MAX_STARTUP_TIME, SECONDS)
+        then:
+        reposeLogSearch.awaitByString('Configuration update error. Reason: Invalid HTTP host', 1, MAX_STARTUP_TIME, SECONDS)
     }
 }

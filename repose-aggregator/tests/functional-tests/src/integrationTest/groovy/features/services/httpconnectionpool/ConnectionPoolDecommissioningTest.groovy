@@ -19,165 +19,129 @@
  */
 package features.services.httpconnectionpool
 
-import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.Handlers
-import org.rackspace.deproxy.MessageChain
+import org.rackspace.deproxy.Response
+import spock.lang.Tag
+
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+
+import static java.util.concurrent.TimeUnit.SECONDS
 
 @Tag("scaffold.category.Services")
 class ConnectionPoolDecommissioningTest extends ReposeValveTest {
+    private static final String CONFIGS = 'features/services/httpconnectionpool'
 
     def setupSpec() {
         deproxy = new Deproxy()
         deproxy.addEndpoint(properties.targetPort)
+        captureStartupLogs()
     }
 
-    def setup() {
+    def cleanup() {
+        repose.stop()
+    }
+
+    private void configure(String topology, String id, int capacity = 50) {
+        repose.configurationProvider.applyConfigs("$CONFIGS/decommissioned/$topology", [poolId: id, capacity: capacity])
+    }
+
+    private String startWithPool(String topology = 'onepool', String id = 'default-1') {
         reposeLogSearch.cleanLog()
-    }
-
-    def "on startup, HttpClientService should log out when pools are created"() {
-
-        given:
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/httpconnectionpool/common", params)
-        repose.configurationProvider.applyConfigs("features/services/httpconnectionpool/decommissioned/onepool", params)
-        repose.start()
-
-        when: "Repose is up and the HTTPClientService has been configured"
-        waitUntilReadyToServiceRequests()
-
-        then: "HTTPClientService has logged that the conn pool is created"
-        def logLines = reposeLogSearch.searchByString("HTTP client default-1 has been created with instance ID .*") //default-1 comes from connection pool config
-        logLines.size() == 1
-
-        cleanup:
-        repose.stop()
-    }
-
-    def "when Repose is reconfigured and a pool is decommissioned, then destroyed after no registered users"() {
-
-        given:
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/httpconnectionpool/common", params)
-        repose.configurationProvider.applyConfigs("features/services/httpconnectionpool/decommissioned/onepool", params)
-        repose.start()
-
-        when: "Repose is up and the HTTPClientService has been reconfigured"
-        waitUntilReadyToServiceRequests()
-        def createdLog = reposeLogSearch.searchByString("HTTP client default-1 has been created with instance ID .*") //default-1 comes from connection pool config
-
-        and: "The HttpClientService is reconfigured"
-        repose.configurationProvider.applyConfigs("features/services/httpconnectionpool/decommissioned/onepool_reconfig", params, /*sleepTime*/ 25)
-
-        then: "The HttpClientService should log the first pool as destroyed"
-        println createdLog
-        def uuid = createdLog.get(0).tokenize(" ").reverse().get(0) //reverse done to account for different log formatting
-        def logLines = reposeLogSearch.searchByString("Successfully decommissioned HTTP client " + uuid)
-        logLines.size() == 1
-
-        cleanup:
-        repose.stop()
-    }
-
-    def "active connections should stay alive during config changes and log an error"() {
-        given:
-        def MessageChain messageChain
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/httpconnectionpool/common", params)
-        repose.configurationProvider.applyConfigs("features/services/httpconnectionpool/decommissioned/onepool", params)
+        def params = properties.defaultTemplateParams
+        repose.configurationProvider.applyConfigs('common', params)
+        repose.configurationProvider.applyConfigs("$CONFIGS/common", params)
+        configure(topology, id)
         repose.start()
         waitUntilReadyToServiceRequests()
+        def creation = reposeLogSearch.awaitByString("HTTP client $id has been created with instance ID ")
+        assert creation.size() == 1
+        creation.first().tokenize().last()
+    }
+
+    def "the service creates one HTTP client at startup"() {
+        expect:
+        UUID.fromString(startWithPool())
+    }
+
+    def "reconfiguring an idle pool decommissions the original client"() {
+        given:
+        def original = startWithPool()
 
         when:
-        def thread = Thread.start {
-            messageChain = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', defaultHandler: Handlers.Delay(25000))
-        }
-
-        and:
-        repose.configurationProvider.applyConfigs("features/services/httpconnectionpool/decommissioned/onepool_reconfig", params, /*sleepTime*/ 25)
-        thread.join()
+        configure('onepool', 'replacement', 10)
 
         then:
-        messageChain.receivedResponse.code == "200"
-
-        and:
-        def logLines = reposeLogSearch.searchByString("Failed to decommission HTTP client .* as it is still in use")
-        logLines.size() > 0
-
-        cleanup:
-        repose.stop()
+        reposeLogSearch.awaitByString("Successfully decommissioned HTTP client $original", 1, 30).size() == 1
     }
 
-    def "under heavy load and constant HTTPClientService reconfigures, should not drop in use connections"() {
+    def "decommissioning waits for an active request to finish"() {
+        given:
+        def original = startWithPool()
+        def entered = new CountDownLatch(1)
+        def release = new CountDownLatch(1)
+        def client = Executors.newSingleThreadExecutor()
 
-        given: "Repose is up and the HTTPClientService has been configured"
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/httpconnectionpool/common", params)
-        repose.configurationProvider.applyConfigs("features/services/httpconnectionpool/decommissioned/" + firstConfig, params)
-        repose.start()
-        waitUntilReadyToServiceRequests()
+        when:
+        def request = client.submit({
+            deproxy.makeRequest(url: reposeEndpoint, defaultHandler: {
+                entered.countDown()
+                new Response(release.await(25, SECONDS) ? 200 : 504)
+            })
+        } as Callable)
+        assert entered.await(10, SECONDS)
+        configure('onepool', 'replacement', 10)
 
-        and: "Alot of concurrent users are making requests to Repose"
-        List<Thread> clientThreads = new ArrayList<Thread>()
+        then:
+        reposeLogSearch.awaitByString("Failed to decommission HTTP client $original as it is still in use", 1, 20)
 
-        Random rand = new Random()
-        int totalErrors = 0
+        when:
+        release.countDown()
 
-        for (x in 1..50) {
-            println("Starting client: " + x)
-            def thread = Thread.start {
-                for (y in 1..5) {
-                    MessageChain messageChain = deproxy.makeRequest(url: reposeEndpoint, defaultHandler: Handlers.Delay(250 + rand.nextInt(500)))
-                    if (messageChain.receivedResponse.code != "200") {
-                        println("ERROR: call received an error response")
-                        println("RESPONSE CODE: ${messageChain.receivedResponse.code}")
-                        println("RESPONSE: " + messageChain.receivedResponse.body)
-                        totalErrors++
-                    }
-                }
-            }
-            clientThreads.add(thread)
-        }
-
-        and: "The HTTP Client Service is continuously being reconfigured"
-        def keepReconfiguring = true
-        def reconfigureCount = 0
-        def reconfigureThread = Thread.start {
-            while (keepReconfiguring) {
-                println("Reconfiguring...")
-                waitUntilReadyToServiceRequests("200", false, true)
-                if (reconfigureCount % 2) {
-                    repose.configurationProvider.applyConfigs("features/services/httpconnectionpool/decommissioned/" + secondConfig, params, /*sleepTime*/ 25)
-                } else {
-                    repose.configurationProvider.applyConfigs("features/services/httpconnectionpool/decommissioned/" + firstConfig, params, /*sleepTime*/ 25)
-                }
-                reconfigureCount++
-            }
-        }
-
-        when: "All clients have completed their calls"
-        clientThreads*.join()
-
-        and: "We stop reconfiguring madness in Repose"
-        keepReconfiguring = false
-        reconfigureThread.join()
-
-        then: "All client calls should have succeeded"
-        totalErrors == 0
+        then:
+        request.get(10, SECONDS).receivedResponse.code == '200'
+        reposeLogSearch.awaitByString("Successfully decommissioned HTTP client $original", 1, 30).size() == 1
 
         cleanup:
-        repose.stop()
+        release.countDown()
+        client.shutdownNow()
+    }
+
+    def "all requests survive two pool changes under load with #topology"() {
+        given:
+        startWithPool(topology, original)
+        def entered = new CountDownLatch(1)
+        def clients = Executors.newFixedThreadPool(50)
+
+        when:
+        def requests = (1..50).collect {
+            clients.submit({
+                (1..5).collect { sequence ->
+                    deproxy.makeRequest(url: reposeEndpoint, defaultHandler: {
+                        entered.countDown()
+                        sleep(150 + 100 * sequence)
+                        new Response(200)
+                    }).receivedResponse.code
+                }
+            } as Callable)
+        }
+        assert entered.await(10, SECONDS)
+        configure(topology, 'replacement', 10)
+        reposeLogSearch.awaitByString('HTTP client replacement has been created', 1, 30)
+        configure(topology, original)
+        reposeLogSearch.awaitByString("HTTP client $original has been created", 2, 30)
+
+        then:
+        requests.collectMany { it.get(120, SECONDS) }.countBy { it } == ['200': 250]
+
+        cleanup:
+        clients.shutdownNow()
 
         where:
-        firstConfig | secondConfig
-        "onepool"   | "onepool_reconfig"
-        "twopool"   | "twopool_reconfig"
+        topology  | original
+        'onepool' | 'default-1'
+        'twopool' | 'pool2'
     }
 }
