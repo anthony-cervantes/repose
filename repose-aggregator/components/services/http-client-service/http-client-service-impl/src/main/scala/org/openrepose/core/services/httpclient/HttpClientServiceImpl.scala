@@ -28,7 +28,9 @@ import org.openrepose.core.services.healthcheck.{HealthCheckService, HealthCheck
 import org.openrepose.core.services.httpclient.HttpClientServiceImpl._
 import org.openrepose.core.services.httpclient.config.HttpConnectionPoolsConfig
 
+import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters._
+import scala.util.control.NonFatal
 
 @Named
 class HttpClientServiceImpl @Inject()(configurationService: ConfigurationService,
@@ -37,8 +39,7 @@ class HttpClientServiceImpl @Inject()(configurationService: ConfigurationService
                                       httpClientDecommissioner: HttpClientDecommissioner)
   extends HttpClientService with InternalHttpClientService with StrictLogging {
 
-  private var defaultHttpClientId: String = _
-  private var httpClients: Map[String, InternalHttpClient] = Map.empty
+  private val pools = new AtomicReference[Option[Pools]](None)
 
   private var healthCheckServiceProxy: HealthCheckServiceProxy = _
 
@@ -64,69 +65,55 @@ class HttpClientServiceImpl @Inject()(configurationService: ConfigurationService
     logger.debug("Destroying HttpClientService")
 
     configurationService.unsubscribeFrom(DefaultConfig, ConfigurationListener)
-    httpClients.values.foreach(httpClientDecommissioner.decommissionClient)
+    replacePools(None)
 
     logger.debug("Destroyed HttpClientService")
   }
 
-  override def getDefaultClient: HttpClientServiceClient = {
-    getClient(null)
-  }
+  override def getDefaultClient: HttpClientServiceClient = getClient(null)
 
-  override def getClient(clientId: String): HttpClientServiceClient = {
+  override def getClient(clientId: String): HttpClientServiceClient =
     new HttpClientServiceClient(this, httpClientDecommissioner, clientId)
-  }
 
   override def getInternalClient(clientId: String): InternalHttpClient = {
-    verifyInitialized()
-
-    Option(clientId) match {
-      case Some(id) if httpClients.contains(id) =>
-        httpClients(id)
-      case Some(id) =>
-        logger.warn("Client {} not available -- returning the default client", id)
-        httpClients(defaultHttpClientId)
-      case None =>
-        httpClients(defaultHttpClientId)
-    }
+    val current = pools.get().getOrElse(throw new IllegalStateException(s"$ServiceName has not yet been initialized"))
+    if (clientId == null) current.default
+    else current.byId.getOrElse(clientId, {
+      logger.warn("Client {} not available -- returning the default client", clientId)
+      current.default
+    })
   }
 
-  private def verifyInitialized(): Unit = {
-    if (!ConfigurationListener.isInitialized) {
-      throw new IllegalStateException(s"$ServiceName has not yet been initialized")
-    }
-  }
+  private def replacePools(next: Option[Pools]): Unit =
+    pools.getAndSet(next).foreach(_.byId.values.foreach(httpClientDecommissioner.decommissionClient))
 
   private object ConfigurationListener extends UpdateListener[HttpConnectionPoolsConfig] {
-    private var initialized: Boolean = false
-
     override def configurationUpdated(configurationObject: HttpConnectionPoolsConfig): Unit = {
-      val oldHttpClients = httpClients
-
-      httpClients = configurationObject.getPool.asScala.map { clientConfig =>
-        val newClient = httpClientProvider.createClient(clientConfig)
-        if (clientConfig.isDefault) {
-          defaultHttpClientId = clientConfig.getId
+      val configs = configurationObject.getPool.asScala
+      val defaultId = configs.find(_.isDefault).getOrElse(throw new IllegalArgumentException("Missing default HTTP pool")).getId
+      var clients = Map.empty[String, InternalHttpClient]
+      try {
+        configs.foreach { config =>
+          clients += config.getId -> httpClientProvider.createClient(config)
         }
-        clientConfig.getId -> newClient
-      }.toMap
+      } catch {
+        case NonFatal(error) =>
+          clients.values.foreach(httpClientDecommissioner.decommissionClient)
+          throw error
+      }
 
-      // Decommissioning must occur after available clients are updated to avoid concurrency issues
-      // where a client being decommissioned is returned to a user of this service.
-      oldHttpClients.values.foreach(httpClientDecommissioner.decommissionClient)
-
-      initialized = true
+      // Publish the default and the named clients together, only after all pools are ready.
+      replacePools(Some(Pools(clients(defaultId), clients)))
       healthCheckServiceProxy.resolveIssue(HealthCheckConfigurationIssue)
     }
 
-    override def isInitialized: Boolean = {
-      initialized
-    }
+    override def isInitialized: Boolean = pools.get().isDefined
   }
-
 }
 
 object HttpClientServiceImpl {
+  private final case class Pools(default: InternalHttpClient, byId: Map[String, InternalHttpClient])
+
   final val ServiceName: String = "http-client-service"
   final val DefaultConfig: String = "http-connection-pool.cfg.xml"
   final val DefaultConfigSchema: String = "/META-INF/schema/config/http-connection-pool.xsd"

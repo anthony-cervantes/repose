@@ -20,9 +20,6 @@
 package org.openrepose.core.services.httpclient
 
 import java.net.URL
-import org.scalatest.funspec.{AnyFunSpec => FunSpec}
-import org.scalatest.matchers.should.Matchers
-import java.util.UUID
 
 import org.apache.http.HttpHost
 import org.apache.http.client.methods.RequestBuilder
@@ -30,316 +27,164 @@ import org.apache.http.impl.client.CloseableHttpClient
 import org.apache.http.protocol.HttpContext
 import org.junit.runner.RunWith
 import org.mockito.ArgumentCaptor
-import org.mockito.ArgumentMatchers.{any, eq => isEq, _}
-import org.mockito.Mockito.{verify, when}
+import org.mockito.ArgumentMatchers.{any, eq => isEq, same}
+import org.mockito.Mockito.{never, verify, when}
 import org.openrepose.commons.config.manager.UpdateListener
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.services.healthcheck.{HealthCheckService, HealthCheckServiceProxy, Severity}
-import org.openrepose.core.services.httpclient
 import org.openrepose.core.services.httpclient.config.{HttpConnectionPoolsConfig, PoolConfig}
+import org.scalatest.funspec.AnyFunSpec
+import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
-import org.scalatest.{BeforeAndAfterEach}
 
 @RunWith(classOf[JUnitRunner])
-class HttpClientServiceImplTest extends FunSpec with BeforeAndAfterEach with MockitoSugar with Matchers {
+class HttpClientServiceImplTest extends AnyFunSpec with MockitoSugar with Matchers {
 
-  var configService: ConfigurationService = _
-  var healthCheckService: HealthCheckService = _
-  var healthCheckServiceProxy: HealthCheckServiceProxy = _
-  var httpClientProvider: httpclient.HttpClientProvider = _
-  var httpClientDecommissioner: HttpClientDecommissioner = _
-  var httpClientService: HttpClientServiceImpl = _
+  private class Fixture {
+    val config = mock[ConfigurationService]
+    val health = mock[HealthCheckService]
+    val proxy = mock[HealthCheckServiceProxy]
+    val provider = mock[HttpClientProvider]
+    val decommissioner = mock[HttpClientDecommissioner]
+    val service = new HttpClientServiceImpl(config, health, provider, decommissioner)
 
-  override def beforeEach(): Unit = {
-    configService = mock[ConfigurationService]
-    healthCheckService = mock[HealthCheckService]
-    healthCheckServiceProxy = mock[HealthCheckServiceProxy]
-    httpClientProvider = mock[httpclient.HttpClientProvider]
-    httpClientDecommissioner = mock[HttpClientDecommissioner]
+    when(health.register()).thenReturn(proxy)
+    service.init()
 
-    when(healthCheckService.register()).thenReturn(healthCheckServiceProxy)
+    val fallback = new InternalHttpClient("default-instance", mock[CloseableHttpClient])
+    val other = new InternalHttpClient("other-instance", mock[CloseableHttpClient])
 
-    httpClientService = new HttpClientServiceImpl(configService, healthCheckService, httpClientProvider, httpClientDecommissioner)
-  }
-
-  describe("init") {
-    it("should register the configuration listener") {
-      httpClientService.init()
-
-      verify(configService).subscribeTo(
-        isEq(HttpClientServiceImpl.DefaultConfig),
-        any[URL](),
-        isA(classOf[UpdateListener[HttpConnectionPoolsConfig]]),
-        isA(classOf[Class[HttpConnectionPoolsConfig]])
-      )
+    def pool(id: String, client: InternalHttpClient, isDefault: Boolean = false): PoolConfig = {
+      val pool = new PoolConfig()
+      pool.setId(id)
+      pool.setDefault(isDefault)
+      when(provider.createClient(pool)).thenReturn(client)
+      pool
     }
 
-    it("should report a configuration issue to the health check service") {
-      httpClientService.init()
-
-      verify(healthCheckService).register()
-      verify(healthCheckServiceProxy).reportIssue(any[String], any[String], isEq(Severity.BROKEN))
-    }
-  }
-
-  describe("destroy") {
-    it("should unregister the configuration listener") {
-      httpClientService.destroy()
-
-      verify(configService).unsubscribeFrom(isEq(HttpClientServiceImpl.DefaultConfig), isA(classOf[UpdateListener[_]]))
-    }
-  }
-
-  describe("getDefaultClient") {
-    it("should return the default client") {
-      httpClientService.init()
-
-      val configurationListenerCaptor = ArgumentCaptor.forClass(classOf[UpdateListener[HttpConnectionPoolsConfig]])
-      verify(configService).subscribeTo(
-        any[String](),
-        any[URL],
-        configurationListenerCaptor.capture(),
+    lazy val listener: UpdateListener[HttpConnectionPoolsConfig] = {
+      val captured = ArgumentCaptor.forClass(classOf[UpdateListener[HttpConnectionPoolsConfig]])
+      verify(config).subscribeTo(isEq(HttpClientServiceImpl.DefaultConfig), any[URL], captured.capture(),
         isEq(classOf[HttpConnectionPoolsConfig]))
+      captured.getValue
+    }
 
-      val poolsConfig = new HttpConnectionPoolsConfig()
-      val defaultPoolConfig = minimalPoolConfig(_.setDefault(true))
-      val otherPoolConfig = minimalPoolConfig(_.setDefault(false))
-      Seq(
-        defaultPoolConfig,
-        otherPoolConfig
-      ).foreach(poolsConfig.getPool.add)
+    def update(pools: PoolConfig*): Unit = {
+      val configuration = new HttpConnectionPoolsConfig()
+      pools.foreach(configuration.getPool.add)
+      listener.configurationUpdated(configuration)
+    }
 
-      val defaultClient = mock[CloseableHttpClient]
-      val otherClient = mock[CloseableHttpClient]
-      when(httpClientProvider.createClient(defaultPoolConfig)).thenReturn(new InternalHttpClient("", defaultClient))
-      when(httpClientProvider.createClient(otherPoolConfig)).thenReturn(new InternalHttpClient("", otherClient))
+    def configure(): Unit = update(pool("default", fallback, isDefault = true), pool("other", other))
 
-      val configurationListener = configurationListenerCaptor.getValue
-      configurationListener.configurationUpdated(poolsConfig)
-
-      val client = httpClientService.getDefaultClient()
+    def verifyDelegates(client: HttpClientServiceClient, expected: InternalHttpClient): Unit = {
       val request = RequestBuilder.get().build()
       client.execute(request)
-
-      verify(defaultClient).execute(any[HttpHost], same(request), any[HttpContext])
+      verify(expected.getClient).execute(any[HttpHost], same(request), any[HttpContext])
     }
   }
 
-  describe("getClient") {
-    it("should return the default client if passed null") {
-      httpClientService.init()
-
-      val configurationListenerCaptor = ArgumentCaptor.forClass(classOf[UpdateListener[HttpConnectionPoolsConfig]])
-      verify(configService).subscribeTo(
-        any[String](),
-        any[URL],
-        configurationListenerCaptor.capture(),
-        isEq(classOf[HttpConnectionPoolsConfig]))
-
-      val poolsConfig = new HttpConnectionPoolsConfig()
-      val defaultPoolConfig = minimalPoolConfig(_.setDefault(true))
-      val otherPoolConfig = minimalPoolConfig(_.setDefault(false))
-      Seq(
-        defaultPoolConfig,
-        otherPoolConfig
-      ).foreach(poolsConfig.getPool.add)
-
-      val defaultClient = mock[CloseableHttpClient]
-      val otherClient = mock[CloseableHttpClient]
-      when(httpClientProvider.createClient(defaultPoolConfig)).thenReturn(new InternalHttpClient("", defaultClient))
-      when(httpClientProvider.createClient(otherPoolConfig)).thenReturn(new InternalHttpClient("", otherClient))
-
-      val configurationListener = configurationListenerCaptor.getValue
-      configurationListener.configurationUpdated(poolsConfig)
-
-      val client = httpClientService.getClient(null)
-      val request = RequestBuilder.get().build()
-      client.execute(request)
-
-      verify(defaultClient).execute(any[HttpHost], same(request), any[HttpContext])
+  describe("configuration lifecycle") {
+    it("registers an uninitialized configuration listener") {
+      new Fixture {
+        listener.isInitialized shouldBe false
+      }
     }
 
-    it("should return the default client if passed an id for a client that does not exist") {
-      httpClientService.init()
-
-      val configurationListenerCaptor = ArgumentCaptor.forClass(classOf[UpdateListener[HttpConnectionPoolsConfig]])
-      verify(configService).subscribeTo(
-        any[String](),
-        any[URL],
-        configurationListenerCaptor.capture(),
-        isEq(classOf[HttpConnectionPoolsConfig]))
-
-      val poolsConfig = new HttpConnectionPoolsConfig()
-      val defaultPoolConfig = minimalPoolConfig(_.setDefault(true))
-      val otherPoolConfig = minimalPoolConfig(_.setDefault(false))
-      Seq(
-        defaultPoolConfig,
-        otherPoolConfig
-      ).foreach(poolsConfig.getPool.add)
-
-      val defaultClient = mock[CloseableHttpClient]
-      val otherClient = mock[CloseableHttpClient]
-      when(httpClientProvider.createClient(defaultPoolConfig)).thenReturn(new InternalHttpClient("", defaultClient))
-      when(httpClientProvider.createClient(otherPoolConfig)).thenReturn(new InternalHttpClient("", otherClient))
-
-      val configurationListener = configurationListenerCaptor.getValue
-      configurationListener.configurationUpdated(poolsConfig)
-
-      val client = httpClientService.getClient("not-a-client-id")
-      val request = RequestBuilder.get().build()
-      client.execute(request)
-
-      verify(defaultClient).execute(any[HttpHost], same(request), any[HttpContext])
+    it("reports a health issue until the first successful update") {
+      new Fixture {
+        verify(proxy).reportIssue(any[String], any[String], isEq(Severity.BROKEN))
+        configure()
+        verify(proxy).resolveIssue(HttpClientServiceImpl.HealthCheckConfigurationIssue)
+        listener.isInitialized shouldBe true
+      }
     }
 
-    it("should return the client identified by the id") {
-      httpClientService.init()
+    it("unsubscribes the listener and schedules both clients for decommissioning on shutdown") {
+      new Fixture {
+        configure()
+        service.destroy()
+        verify(config).unsubscribeFrom(HttpClientServiceImpl.DefaultConfig, listener)
+        listener.isInitialized shouldBe false
+        an[IllegalStateException] should be thrownBy service.getInternalClient(null)
+        verify(decommissioner).decommissionClient(fallback)
+        verify(decommissioner).decommissionClient(other)
+      }
+    }
 
-      val configurationListenerCaptor = ArgumentCaptor.forClass(classOf[UpdateListener[HttpConnectionPoolsConfig]])
-      verify(configService).subscribeTo(
-        any[String](),
-        any[URL],
-        configurationListenerCaptor.capture(),
-        isEq(classOf[HttpConnectionPoolsConfig]))
+    it("remains uninitialized after the first update fails and accepts a later valid configuration") {
+      new Fixture {
+        val broken = new PoolConfig()
+        broken.setId("broken")
+        broken.setDefault(true)
+        when(provider.createClient(broken)).thenThrow(new IllegalArgumentException("bad configuration"))
+        an[IllegalArgumentException] should be thrownBy update(broken)
+        listener.isInitialized shouldBe false
+        verify(proxy, never).resolveIssue(any[String])
+        configure()
+        service.getInternalClient(null) shouldBe fallback
+      }
+    }
 
-      val poolsConfig = new HttpConnectionPoolsConfig()
-      val defaultPoolConfig = minimalPoolConfig(_.setDefault(true))
-      val otherPoolConfig = minimalPoolConfig(_.setDefault(false))
-      Seq(
-        defaultPoolConfig,
-        otherPoolConfig
-      ).foreach(poolsConfig.getPool.add)
+    it("switches an existing client to the new default after a successful reload") {
+      new Fixture {
+        configure()
+        val client = service.getDefaultClient
+        val replacement = new InternalHttpClient("new-instance", mock[CloseableHttpClient])
+        update(pool("new", replacement, isDefault = true))
+        verifyDelegates(client, replacement)
+        verify(decommissioner).decommissionClient(fallback)
+        verify(decommissioner).decommissionClient(other)
+        verify(decommissioner, never).decommissionClient(replacement)
+      }
+    }
 
-      val defaultClient = mock[CloseableHttpClient]
-      val otherClient = mock[CloseableHttpClient]
-      when(httpClientProvider.createClient(defaultPoolConfig)).thenReturn(new InternalHttpClient("", defaultClient))
-      when(httpClientProvider.createClient(otherPoolConfig)).thenReturn(new InternalHttpClient("", otherClient))
-
-      val configurationListener = configurationListenerCaptor.getValue
-      configurationListener.configurationUpdated(poolsConfig)
-
-      val client = httpClientService.getClient(otherPoolConfig.getId)
-      val request = RequestBuilder.get().build()
-      client.execute(request)
-
-      verify(otherClient).execute(any[HttpHost], same(request), any[HttpContext])
+    it("keeps the working default and releases partial replacements when a later pool fails") {
+      new Fixture {
+        configure()
+        val replacement = new InternalHttpClient("new-instance", mock[CloseableHttpClient])
+        val broken = new PoolConfig()
+        broken.setId("broken")
+        when(provider.createClient(broken)).thenThrow(new IllegalArgumentException("bad configuration"))
+        an[IllegalArgumentException] should be thrownBy update(pool("new", replacement, isDefault = true), broken)
+        service.getInternalClient(null) shouldBe fallback
+        service.getInternalClient("other") shouldBe other
+        verify(decommissioner).decommissionClient(replacement)
+        verify(decommissioner, never).decommissionClient(fallback)
+        verify(decommissioner, never).decommissionClient(other)
+      }
     }
   }
 
-  describe("getInternalClient") {
-    it("should throw an exception if the service has not yet initialized") {
-      an[IllegalStateException] should be thrownBy httpClientService.getInternalClient(null)
+  describe("client selection") {
+    it("rejects requests before the initial configuration arrives") {
+      new Fixture {
+        an[IllegalStateException] should be thrownBy service.getInternalClient(null)
+      }
     }
 
-    it("should return the default client if passed null") {
-      httpClientService.init()
-
-      val configurationListenerCaptor = ArgumentCaptor.forClass(classOf[UpdateListener[HttpConnectionPoolsConfig]])
-      verify(configService).subscribeTo(
-        any[String](),
-        any[URL],
-        configurationListenerCaptor.capture(),
-        isEq(classOf[HttpConnectionPoolsConfig]))
-
-      val poolsConfig = new HttpConnectionPoolsConfig()
-      val defaultPoolConfig = minimalPoolConfig(_.setDefault(true))
-      val otherPoolConfig = minimalPoolConfig(_.setDefault(false))
-      Seq(
-        defaultPoolConfig,
-        otherPoolConfig
-      ).foreach(poolsConfig.getPool.add)
-
-      val defaultClient = mock[CloseableHttpClient]
-      val otherClient = mock[CloseableHttpClient]
-      when(httpClientProvider.createClient(defaultPoolConfig)).thenReturn(new InternalHttpClient("", defaultClient))
-      when(httpClientProvider.createClient(otherPoolConfig)).thenReturn(new InternalHttpClient("", otherClient))
-
-      val configurationListener = configurationListenerCaptor.getValue
-      configurationListener.configurationUpdated(poolsConfig)
-
-      val client = httpClientService.getInternalClient(null)
-      val request = RequestBuilder.get().build()
-      client.getClient.execute(request)
-
-      verify(defaultClient).execute(request)
+    it("uses the default pool for getDefaultClient") {
+      new Fixture {
+        configure()
+        verifyDelegates(service.getDefaultClient, fallback)
+      }
     }
 
-    it("should return the default client if passed an id for a client that does not exist") {
-      httpClientService.init()
+    Seq(null, "missing", "other").foreach { id =>
+      it(s"routes getClient($id) to the appropriate pool") {
+        new Fixture {
+          configure()
+          verifyDelegates(service.getClient(id), if (id == "other") other else fallback)
+        }
+      }
 
-      val configurationListenerCaptor = ArgumentCaptor.forClass(classOf[UpdateListener[HttpConnectionPoolsConfig]])
-      verify(configService).subscribeTo(
-        any[String](),
-        any[URL],
-        configurationListenerCaptor.capture(),
-        isEq(classOf[HttpConnectionPoolsConfig]))
-
-      val poolsConfig = new HttpConnectionPoolsConfig()
-      val defaultPoolConfig = minimalPoolConfig(_.setDefault(true))
-      val otherPoolConfig = minimalPoolConfig(_.setDefault(false))
-      Seq(
-        defaultPoolConfig,
-        otherPoolConfig
-      ).foreach(poolsConfig.getPool.add)
-
-      val defaultClient = mock[CloseableHttpClient]
-      val otherClient = mock[CloseableHttpClient]
-      when(httpClientProvider.createClient(defaultPoolConfig)).thenReturn(new InternalHttpClient("", defaultClient))
-      when(httpClientProvider.createClient(otherPoolConfig)).thenReturn(new InternalHttpClient("", otherClient))
-
-      val configurationListener = configurationListenerCaptor.getValue
-      configurationListener.configurationUpdated(poolsConfig)
-
-      val client = httpClientService.getInternalClient("not-a-client-id")
-      val request = RequestBuilder.get().build()
-      client.getClient.execute(request)
-
-      verify(defaultClient).execute(request)
+      it(s"selects the correct internal client for $id") {
+        new Fixture {
+          configure()
+          service.getInternalClient(id) shouldBe (if (id == "other") other else fallback)
+        }
+      }
     }
-
-    it("should return the client identified by the id") {
-      httpClientService.init()
-
-      val configurationListenerCaptor = ArgumentCaptor.forClass(classOf[UpdateListener[HttpConnectionPoolsConfig]])
-      verify(configService).subscribeTo(
-        any[String](),
-        any[URL],
-        configurationListenerCaptor.capture(),
-        isEq(classOf[HttpConnectionPoolsConfig]))
-
-      val poolsConfig = new HttpConnectionPoolsConfig()
-      val defaultPoolConfig = minimalPoolConfig(_.setDefault(true))
-      val otherPoolConfig = minimalPoolConfig(_.setDefault(false))
-      Seq(
-        defaultPoolConfig,
-        otherPoolConfig
-      ).foreach(poolsConfig.getPool.add)
-
-      val defaultClient = mock[CloseableHttpClient]
-      val otherClient = mock[CloseableHttpClient]
-      when(httpClientProvider.createClient(defaultPoolConfig)).thenReturn(new InternalHttpClient("", defaultClient))
-      when(httpClientProvider.createClient(otherPoolConfig)).thenReturn(new InternalHttpClient("", otherClient))
-
-      val configurationListener = configurationListenerCaptor.getValue
-      configurationListener.configurationUpdated(poolsConfig)
-
-      val client = httpClientService.getInternalClient(otherPoolConfig.getId)
-      val request = RequestBuilder.get().build()
-      client.getClient.execute(request)
-
-      verify(otherClient).execute(request)
-    }
-  }
-
-  def minimalPoolConfig(configurations: PoolConfig => Unit*): PoolConfig = {
-    fluentPoolConfig(
-      configurations.+:((_: PoolConfig).setId(UUID.randomUUID.toString)): _*)
-  }
-
-  def fluentPoolConfig(configurations: PoolConfig => Unit*): PoolConfig = {
-    val poolConfig = new PoolConfig()
-    configurations.foreach(_.apply(poolConfig))
-    poolConfig
   }
 }
