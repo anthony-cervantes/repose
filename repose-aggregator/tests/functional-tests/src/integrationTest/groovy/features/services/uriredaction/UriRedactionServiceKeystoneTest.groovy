@@ -51,7 +51,7 @@ class UriRedactionServiceKeystoneTest extends ReposeValveTest {
         deproxy.addEndpoint(params.identityPort,
             'identity service', null, fakeIdentityV2Service.handler)
 
-        fakeTracer = new MockTracerCollector(properties.collectorTracingPort)
+        fakeTracer = new MockTracerCollector()
 
         deproxy.addEndpoint(properties.collectorTracingPort,
             'tracer http service', null, fakeTracer.handler)

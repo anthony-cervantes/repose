@@ -20,159 +20,18 @@
 package features.services.opentracing
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockTracerAgent
-import org.rackspace.deproxy.Deproxy
-import spock.lang.Unroll
 
-/**
- * Tests that sampling probability type is set to 0 (nothing gets reported)
- */
 @Tag("scaffold.category.Services")
-class OpenTracingServiceProbabilisticSetToZeroUdpTest extends ReposeValveTest {
-
-    def static originEndpoint
-
-    static MockTracerAgent fakeTracer
-
-    static String TRACING_HEADER = "uber-trace-id"
-
+class OpenTracingServiceProbabilisticSetToZeroUdpTest extends TracePropagationSpec {
     def setupSpec() {
-
-        deproxy = new Deproxy()
-
-        def params = properties.defaultTemplateParams
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/opentracing/common", params)
-        repose.configurationProvider.applyConfigs(
-            "features/services/opentracing/enabledprobabilistic0/udp",
-            params + ['agentTracingPort': properties.agentTracingPort])
-
-        originEndpoint = deproxy.addEndpoint(params.targetPort, 'origin service')
-
-        fakeTracer = new MockTracerAgent(properties.agentTracingPort, true)
-
-        repose.start([waitOnJmxAfterStarting: false])
-        repose.waitForNon500FromUrl(reposeEndpoint)
+        startTracing('enabledprobabilistic0', 'udp')
     }
 
-    @Unroll("Should return 200 with #method")
-    def "when OpenTracing config is specified and enabled, trace information is passed in tracing header"() {
-
-        when: "Request is sent through repose"
-        def messageChain = deproxy.makeRequest(url: reposeEndpoint, method: method)
-
-        then: "The request should have reached the origin service"
-        messageChain.handlings.size() == 1
-
-        and: "request should have tracing header"
-        messageChain.handlings.get(0).request.headers.contains(TRACING_HEADER)
-
-        and: "OpenTracingService has not logged that span was reported (since probability is set to 0)"
-        def traceId = URLDecoder.decode(messageChain.handlings.get(0).request.headers.getFirstValue(TRACING_HEADER), "UTF-8")
-        def logLines = reposeLogSearch.searchByString("Span reported: $traceId")
-        logLines.size() == 0
-
-        and: "Repose should return with a 200"
-        messageChain.receivedResponse.code == "200"
-
+    def "propagate the trace without reporting a span for #method"() {
+        expect:
+        reposeLogSearch.searchByString(spanLog(trace(method))).empty
 
         where:
-        method   | _
-        "GET"    | _
-        "PUT"    | _
-        "POST"   | _
-        "PATCH"  | _
-        "DELETE" | _
-        "TRACE"  | _
-        "HEAD"   | _
-    }
-
-    @Unroll("Should return 200 with #method with a trace id in request #trace_id")
-    def "when OpenTracing is enabled, and valid span is passed in, the new span replaces the old span and is passed through"() {
-
-        when: "Request is sent through repose"
-        def messageChain = deproxy.makeRequest(
-            url: reposeEndpoint,
-            headers: ['uber-trace-id': trace_id ],
-            method: method)
-
-        then: "The request should have reached the origin service"
-        messageChain.handlings.size() == 1
-
-        and: "request should have 1 tracer headers"
-        messageChain.handlings.get(0).request.headers.getCountByName(TRACING_HEADER) == 1
-
-        and: "Repose should return with a 200"
-        messageChain.receivedResponse.code == "200"
-
-        and: "trace id does not exist in the new trace"
-        def newTraceId = messageChain.handlings.get(0).request.headers.getFirstValue(TRACING_HEADER)
-        newTraceId != trace_id
-
-
-        where:
-        method   | trace_id
-        "HEAD"   | 'fake'
-        "GET"    | 'fake'
-        "PUT"    | 'fake'
-        "POST"   | 'fake'
-        "PATCH"  | 'fake'
-        "DELETE" | 'fake'
-        "TRACE"  | 'fake'
-        "HEAD"   | null
-        "GET"    | null
-        "PUT"    | null
-        "POST"   | null
-        "PATCH"  | null
-        "DELETE" | null
-        "TRACE"  | null
-        "HEAD"   | null
-    }
-
-    @Unroll("Should return 200 with #method with a trace id in request #trace_id")
-    def "when OpenTracing is enabled, and invalid span is passed in, new span is created as child"() {
-
-        when: "Request is sent through repose"
-        def messageChain = deproxy.makeRequest(
-            url: reposeEndpoint,
-            headers: ['uber-trace-id': trace_id ],
-            method: method)
-
-        then: "The request should have reached the origin service"
-        messageChain.handlings.size() == 1
-
-        and: "request should have 1 tracer headers"
-        messageChain.handlings.get(0).request.headers.getCountByName(TRACING_HEADER) == 1
-
-        and: "trace id exists in the new trace"
-        def newTraceId = messageChain.handlings.get(0).request.headers.getFirstValue(TRACING_HEADER)
-        if (trace_id.contains(':')) {
-            def traceId = trace_id.split(":").first()
-            assert newTraceId.split("%3A").first() == traceId
-        } else {
-            def traceId = trace_id.split("%3A").first()
-            assert newTraceId.split("%3A").first() == traceId
-        }
-
-        and: "Repose should return with a 200"
-        messageChain.receivedResponse.code == "200"
-
-
-        where:
-        method   | trace_id
-        "GET"    | '5f074a7cedaff647%3A6cfe3defc2e78be5%3A5f074a7cedaff647%3A1'
-        "PUT"    | '5f074a7cedaff647%3A6cfe3defc2e78be5%3A5f074a7cedaff647%3A1'
-        "POST"   | '5f074a7cedaff647%3A6cfe3defc2e78be5%3A5f074a7cedaff647%3A1'
-        "PATCH"  | '5f074a7cedaff647%3A6cfe3defc2e78be5%3A5f074a7cedaff647%3A1'
-        "DELETE" | '5f074a7cedaff647%3A6cfe3defc2e78be5%3A5f074a7cedaff647%3A1'
-        "TRACE"  | '5f074a7cedaff647%3A6cfe3defc2e78be5%3A5f074a7cedaff647%3A1'
-        "HEAD"   | '5f074a7cedaff647%3A6cfe3defc2e78be5%3A5f074a7cedaff647%3A1'
-        "GET"    | '5f074a7cedaff647:6cfe3defc2e78be5:5f074a7cedaff647:1'
-        "PUT"    | '5f074a7cedaff647:6cfe3defc2e78be5:5f074a7cedaff647:1'
-        "POST"   | '5f074a7cedaff647:6cfe3defc2e78be5:5f074a7cedaff647:1'
-        "PATCH"  | '5f074a7cedaff647:6cfe3defc2e78be5:5f074a7cedaff647:1'
-        "DELETE" | '5f074a7cedaff647:6cfe3defc2e78be5:5f074a7cedaff647:1'
-        "TRACE"  | '5f074a7cedaff647:6cfe3defc2e78be5:5f074a7cedaff647:1'
+        method << METHODS
     }
 }
