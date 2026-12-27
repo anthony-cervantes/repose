@@ -7,7 +7,6 @@ buildscript {
     }
 
     dependencies {
-        classpath 'org.unbroken-dome.gradle-plugins:gradle-testsets-plugin:4.1.0'
         classpath 'com.netflix.nebula:nebula-dependency-recommender:14.4.1'
         classpath 'org.scoverage:gradle-scoverage:9.1'
         classpath 'com.gradleup.shadow:shadow-gradle-plugin:9.6.1'
@@ -95,7 +94,6 @@ subprojects {
     apply plugin: 'java-library'
     apply plugin: 'groovy'
     apply plugin: 'scala'
-    apply plugin: 'org.unbroken-dome.test-sets'
     apply from: rootProject.file('gradle/jaxb.gradle')
     apply plugin: 'checkstyle'
     apply plugin: 'codenarc'
@@ -137,19 +135,12 @@ subprojects {
 
     }
 
-    testSets {
-        integrationTest
-    }
-
     tasks.withType(Test).configureEach {
         useJUnitPlatform()
         jvmArgumentProviders.add({
             ["-javaagent:${configurations.mockitoAgent.singleFile.absolutePath}"]
         } as CommandLineArgumentProvider)
     }
-
-    check.dependsOn integrationTest
-    integrationTest.mustRunAfter test
 
     java {
         toolchain {
@@ -187,8 +178,6 @@ subprojects {
     configurations {
         testCompileOnly.extendsFrom compileOnly
         testRuntimeOnly.extendsFrom compileOnly
-        integrationTestCompileOnly.extendsFrom compileOnly
-        integrationTestRuntimeOnly.extendsFrom compileOnly
 
         api.exclude group: 'commons-logging', module: 'commons-logging'
 
@@ -259,12 +248,6 @@ subprojects {
         mustRunAfter 'compileScoverageGroovy', 'processScoverageResources'
         jacoco {
             destinationFile = file("$buildDir/jacoco/jacocoTest.exec")
-        }
-    }
-
-    integrationTest {
-        jacoco {
-            destinationFile = file("$buildDir/jacoco/jacocoIntegrationTest.exec")
         }
     }
 

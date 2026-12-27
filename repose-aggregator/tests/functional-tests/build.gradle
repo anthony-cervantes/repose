@@ -1,4 +1,16 @@
+testing {
+    suites {
+        integrationTest(JvmTestSuite) {
+            useSpock(libs.org.spockframework.spock.core.get().version)
+        }
+    }
+}
+
 configurations {
+    integrationTestImplementation.extendsFrom testImplementation
+    integrationTestCompileOnly.extendsFrom testCompileOnly
+    integrationTestRuntimeOnly.extendsFrom testRuntimeOnly
+
     integrationTestRunnable
     integrationTestBundle
 }
@@ -7,7 +19,6 @@ dependencies {
     integrationTestImplementation "junit:junit"
     integrationTestImplementation "org.hamcrest:hamcrest"
     integrationTestImplementation "org.apache.groovy:groovy-all"
-    integrationTestImplementation "org.spockframework:spock-core"
     integrationTestImplementation "org.rackspace:deproxy"
     integrationTestImplementation "joda-time:joda-time"
     integrationTestImplementation project(":repose-aggregator:commons:commons-utilities")
@@ -52,7 +63,7 @@ def copyConfigs = tasks.register('copyConfigs', Sync) {
     from 'src/integrationTest/configs'
 }
 
-integrationTest.dependsOn copyArtifacts, copyConfigs
+check.dependsOn testing.suites.integrationTest
 
 def valveFileName = tasks.getByPath(':repose-aggregator:artifacts:valve:shadowJar').archiveFileName.get()
 
@@ -66,7 +77,11 @@ processIntegrationTestResources {
     )
 }
 
-integrationTest {
+tasks.named('integrationTest', Test) {
+    dependsOn copyArtifacts, copyConfigs
+    mustRunAfter test
+    jacoco.destinationFile = layout.buildDirectory.file('jacoco/jacocoIntegrationTest.exec').get().asFile
+
     // Only the functional suite launches a child Valve JVM. Resolving the JaCoCo
     // agent during configuration lets a later clean task delete the unpacked JAR.
     def coverage = jacoco

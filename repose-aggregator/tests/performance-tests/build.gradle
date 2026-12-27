@@ -1,8 +1,9 @@
-testSets {
-    performanceTest
+// Gatling runs the packaged simulations on the load generator.
+sourceSets {
+    performanceTest {
+        resources.exclude '**/node_modules/**', '**/__pycache__/**', '**/*.pyc'
+    }
 }
-
-sourceSets.performanceTest.resources.exclude '**/node_modules/**', '**/__pycache__/**', '**/*.pyc'
 
 configurations {
     gatlingRuntime {
@@ -27,8 +28,9 @@ license {
     exclude "**/*.xsl"
 }
 
-tasks.named('performanceTestJar', Jar) {
+def performanceTestJar = tasks.register('performanceTestJar', Jar) {
     archiveClassifier = 'performance-tests'
+    from sourceSets.performanceTest.output
 }
 
 task buildAnsibleDirectory(type: Sync, dependsOn: ["processPerformanceTestResources", "performanceTestJar"]) {
