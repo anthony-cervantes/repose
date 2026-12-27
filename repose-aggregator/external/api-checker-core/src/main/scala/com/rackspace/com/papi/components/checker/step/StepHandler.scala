@@ -101,7 +101,8 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
       //  Enable Schema 1.1 support
       //
       case "SaxonEE" => {
-        sf = new com.saxonica.ee.jaxp.SchemaFactoryImpl()
+        sf = SchemaFactory.newInstance("http://www.w3.org/XML/XMLSchema/v1.1",
+          "com.saxonica.ee.jaxp.SchemaFactoryImpl", getClass.getClassLoader)
         sf.setProperty("http://saxon.sf.net/feature/xsd-version","1.1")
         if (config.disableSaxonByteCodeGen) {
           sf.setProperty("http://saxon.sf.net/feature/generateByteCode", false)

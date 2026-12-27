@@ -18,9 +18,15 @@ package com.rackspace.com.papi.components.checker.util
 import java.util.concurrent.ConcurrentHashMap
 import javax.xml.validation.{Schema, Validator}
 
-import com.saxonica.ee.jaxp.SchemaReference
 import org.apache.commons.pool.BasePoolableObjectFactory
 import org.apache.commons.pool.impl.SoftReferenceObjectPool
+
+private object SchemaPool {
+  // HE does not include the schema implementation. In EE, check subclasses too.
+  val saxonSchema: Option[Class[?]] =
+    try Some(Class.forName("com.saxonica.ee.jaxp.SchemaReference", false, getClass.getClassLoader))
+    catch { case _: ClassNotFoundException => None }
+}
 
 // Saxon validators and handlers must be created per use. Only pooled validators
 // support the Xerces feature configured on borrow.
@@ -41,7 +47,7 @@ private[util] abstract class SchemaPool[T <: AnyRef](create: Schema => T) extend
       pool
     })
 
-  private def reusable(schema: Schema): Boolean = !schema.isInstanceOf[SchemaReference]
+  private def reusable(schema: Schema): Boolean = !SchemaPool.saxonSchema.exists(_.isInstance(schema))
 
   protected def borrow(schema: Schema): T = {
     if (!reusable(schema)) return create(schema)

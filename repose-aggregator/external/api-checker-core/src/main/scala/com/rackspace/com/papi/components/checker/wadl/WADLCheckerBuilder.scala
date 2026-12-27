@@ -39,6 +39,7 @@ import scala.language.reflectiveCalls
 import scala.xml._
 import scala.jdk.CollectionConverters._
 
+import net.sf.saxon.s9api.Processor
 import net.sf.saxon.s9api.QName
 import net.sf.saxon.s9api.XsltExecutable
 import net.sf.saxon.s9api.XsltTransformer
@@ -186,11 +187,14 @@ object WADLCheckerBuilder {
     schemaFactory.newSchema(checkerSchemaSource)
   })
 
+  private def requireSchemaManager(proc: Processor) =
+    Option(proc.getSchemaManager).getOrElse {
+      throw new IllegalStateException("SaxonEE validation requires a licensed, schema-aware Saxon processor")
+    }
+
   private lazy val checkerSchemaManager = timeFunction ("SaxonEE schema compile", {
+    val sm = requireSchemaManager(processor)
     processor.setConfigurationProperty(FeatureKeys.MULTIPLE_SCHEMA_IMPORTS, true)
-
-
-    val sm = processor.getSchemaManager
 
     sm.setXsdVersion("1.1")
     sm.setErrorListener(new LogErrorListener)
@@ -208,10 +212,8 @@ object WADLCheckerBuilder {
 
   private lazy val wadlSchemaManager = timeFunction("SaxonEE wadl schema compile", {
     val proc = newProcessor(true)
+    val sm = requireSchemaManager(proc)
     proc.setConfigurationProperty(FeatureKeys.MULTIPLE_SCHEMA_IMPORTS, true)
-
-
-    val sm = proc.getSchemaManager
 
     sm.setXsdVersion("1.0")
     sm.setErrorListener(new LogErrorListener)
