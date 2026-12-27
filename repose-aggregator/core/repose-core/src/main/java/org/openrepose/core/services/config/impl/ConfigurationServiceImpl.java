@@ -128,17 +128,16 @@ public class ConfigurationServiceImpl implements ConfigurationService {
         final ConfigurationResource resource = resourceResolver.resolve(configurationName);
         try {
             if (sendNotificationNow) {
-                listener.configurationUpdated(customParser.read(resource));
-                // Mark the initial version as read before polling for changes.
+                // Parse the same snapshot the watcher tracks. Reading again after the callback
+                // would mark edits made during delivery as already processed.
                 resource.updated();
+                listener.configurationUpdated(customParser.read(resource));
             }
+        } catch (FileNotFoundException ex) {
+            LOG.error("Could not open configuration {}. Reason: {}", configurationName, ex.getMessage());
         } catch (Exception ex) {
-            if (ex.getCause() instanceof FileNotFoundException) {
-                LOG.error("An I/O error has occurred while processing resource {} that is used by filter specified in system-model.cfg.xml - Reason: {}", configurationName, ex.getCause().getMessage());
-            } else {
-                LOG.error("Configuration update error. Reason: {}", ex.getLocalizedMessage());
-                LOG.trace("", ex);
-            }
+            LOG.error("Configuration update error. Reason: {}", ex.getLocalizedMessage());
+            LOG.trace("", ex);
         } finally {
             updateManager.registerListener(listener, resource, customParser, filterName);
         }

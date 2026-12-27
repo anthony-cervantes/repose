@@ -20,14 +20,15 @@
 package org.openrepose.core.services.config.impl
 
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.mockito.ArgumentCaptor
-import org.mockito.InOrder
 import org.openrepose.commons.config.manager.ConfigurationUpdateManager
 import org.openrepose.commons.config.manager.UpdateListener
 import org.openrepose.commons.config.parser.common.ConfigurationParser
-import org.openrepose.commons.config.resource.ConfigurationResource
 import org.openrepose.commons.config.resource.ConfigurationResourceResolver
+import org.openrepose.commons.config.resource.impl.BufferedURLConfigurationResource
 import org.openrepose.commons.config.resource.impl.ByteArrayConfigurationResource
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.systemmodel.config.SystemModel
@@ -40,6 +41,9 @@ class ConfigurationServiceImplTest {
     private ConfigurationUpdateManager configurationUpdateManager
     private ConfigurationResourceResolver configurationResourceResolver
 
+    @Rule
+    public final TemporaryFolder configs = new TemporaryFolder()
+
     @Before
     void setup() {
         configurationUpdateManager = mock(ConfigurationUpdateManager)
@@ -51,17 +55,41 @@ class ConfigurationServiceImplTest {
     }
 
     @Test
-    void "subscribeTo when configured to send the event initially should send the event, mark the resource read, and then add the listener"() {
-        UpdateListener updateListener = mock(UpdateListener)
-        ConfigurationParser configurationParser = mock(ConfigurationParser)
-        ConfigurationResource configurationResource = mock(ConfigurationResource)
-        when(configurationResourceResolver.resolve('test.cfg.xml')).thenReturn(configurationResource)
+    void "an edit during initial notification remains visible to the configuration watcher"() {
+        File file = configs.newFile('test.cfg')
+        file.text = 'initial'
+        def resource = new BufferedURLConfigurationResource(file.toURI().toURL())
+        when(configurationResourceResolver.resolve(file.name)).thenReturn(resource)
+        def parser = [read: { it.newInputStream().text }] as ConfigurationParser
+        def received = []
+        def listener = [configurationUpdated: { value ->
+            received << value
+            file.text = 'revised'
+        }] as UpdateListener
 
-        configurationService.subscribeTo('test-filter', 'test.cfg.xml', updateListener, configurationParser, true)
-        InOrder inOrder = inOrder(updateListener, configurationResource, configurationUpdateManager)
-        inOrder.verify(updateListener).configurationUpdated(any())
-        inOrder.verify(configurationResource).updated()
-        inOrder.verify(configurationUpdateManager).registerListener(updateListener, configurationResource, configurationParser, 'test-filter')
+        configurationService.subscribeTo('test-filter', file.name, listener, parser, true)
+
+        assert received == ['initial']
+        verify(configurationUpdateManager).registerListener(listener, resource, parser, 'test-filter')
+        assert resource.updated()
+        assert parser.read(resource) == 'revised'
+        assert !resource.updated()
+    }
+
+    @Test
+    void "a missing file is watched until it appears"() {
+        File file = new File(configs.root, 'late.cfg')
+        def resource = new BufferedURLConfigurationResource(file.toURI().toURL())
+        when(configurationResourceResolver.resolve(file.name)).thenReturn(resource)
+        def parser = mock(ConfigurationParser)
+        def listener = mock(UpdateListener)
+
+        configurationService.subscribeTo('test-filter', file.name, listener, parser, true)
+
+        verifyNoInteractions(parser, listener)
+        verify(configurationUpdateManager).registerListener(listener, resource, parser, 'test-filter')
+        file.text = 'created'
+        assert resource.updated()
     }
 
     @Test
