@@ -118,7 +118,7 @@ abstract class IdentityCacheInvalidationSpec extends ReposeValveTest {
         requestWithToken()
     }
 
-    private void assertForwarded(int lookups) {
+    void assertForwarded(int lookups) {
         def result = requestWithToken()
         assert result.receivedResponse.code == '200'
         assert result.handlings*.endpoint == [origin]
