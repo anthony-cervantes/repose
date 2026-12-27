@@ -2187,7 +2187,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     override def close(): Unit = closeCount += 1
   }
 
-  private def makeResponse(statusCode: Int, entity: HttpEntity = null, headers: Map[String, Seq[String]] = Map.empty): TestResponse = {
+  private def makeResponse(statusCode: Int, entity: HttpEntity, headers: Map[String, Seq[String]] = Map.empty): TestResponse = {
     val response = new TestResponse(statusCode)
     Option(entity).foreach(response.setEntity)
     headers.foreach { case (name, values) => values.foreach(response.addHeader(name, _)) }
