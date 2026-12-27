@@ -6,7 +6,7 @@
             <token>60000</token>
             <group>60000</group>
         </timeouts>
-        <atom-feed id="${feedId:-non-authenticating-feed}"/>
+        <atom-feed id="identity-feed"/>
     </cache>
 
     <identity-service username="admin_username"

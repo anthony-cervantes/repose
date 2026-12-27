@@ -52,28 +52,30 @@ abstract class IdentityCacheInvalidationSpec extends ReposeValveTest {
         identity = isV3() ? new MockIdentityV3Service(properties.identityPort, properties.targetPort) :
                 new MockIdentityV2Service(properties.identityPort, properties.targetPort)
         deproxy.addEndpoint(properties.identityPort, 'identity service', null, identity.handler)
-        if (isV3() && isAuthenticatedFeed()) {
+        String feedToken = null
+        if (isAuthenticatedFeed()) {
             def auth = new MockIdentityV2Service(properties.identityPort2, properties.targetPort)
+            feedToken = UUID.randomUUID().toString()
+            auth.admin_token = feedToken
             deproxy.addEndpoint(properties.identityPort2, 'feed authentication', null, auth.handler)
         }
 
-        int port = isAuthenticatedFeed() ? properties.atomPort2 : properties.atomPort
-        feed = new AtomFeedResponseSimulator(port)
+        feed = new AtomFeedResponseSimulator(properties.atomPort)
         // The first poll sets the high water mark. Publish events only after that read.
         def firstPoll = expectEmptyPoll()
-        deproxy.addEndpoint(port, 'atom service', null, { Request request ->
+        deproxy.addEndpoint(properties.atomPort, 'atom service', null, { Request request ->
+            if (request.headers.getFirstValue('X-Auth-Token') != feedToken) return new Response(401)
             (pages.poll() ?: feed.handler).call(request)
         })
 
         // Count datastore misses without a second cache in the HTTP client.
-        Map params = properties.defaultTemplateParams + [
-                identityHttpCacheMillis: 0,
-                feedId: isAuthenticatedFeed() ? 'authenticating-feed' : 'non-authenticating-feed'
-        ]
+        Map params = properties.defaultTemplateParams + [identityHttpCacheMillis: 0]
+        String feedType = isAuthenticatedFeed() ? 'authenticated' : 'unauthenticated'
         String filter = isV3() ? 'features/filters/identityv3' : 'features/filters/keystonev2'
         repose.configurationProvider.applyConfigs('common', params)
         repose.configurationProvider.applyConfigs("$filter/common", params)
         repose.configurationProvider.applyConfigs("$filter/atom", params)
+        repose.configurationProvider.applyConfigs("features/services/atomfeed/$feedType", params)
         repose.start()
         assert firstPoll.await(15, SECONDS)
     }

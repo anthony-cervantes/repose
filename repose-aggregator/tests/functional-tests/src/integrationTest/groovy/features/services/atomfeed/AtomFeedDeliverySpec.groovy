@@ -54,9 +54,8 @@ abstract class AtomFeedDeliverySpec extends ReposeValveTest {
         repose.configurationProvider.applyConfigs('common', params)
         repose.configurationProvider.applyConfigs('features/filters/keystonev2/common', params)
         repose.configurationProvider.applyConfigs('features/filters/keystonev2/atom', params)
-        if (reverseRead) {
-            repose.configurationProvider.applyConfigs('features/services/atomfeed/reverseread', params)
-        }
+        Map order = reverseRead ? [entryOrder: 'reverse-read', pollingFrequency: 2] : [:]
+        repose.configurationProvider.applyConfigs('features/services/atomfeed/unauthenticated', params + order)
     }
 
     def cleanup() {

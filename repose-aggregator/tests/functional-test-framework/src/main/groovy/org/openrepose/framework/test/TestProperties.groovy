@@ -52,7 +52,6 @@ class TestProperties {
     int identityPort2
     int valkyriePort
     int atomPort
-    int atomPort2
     int phonehomePort
     int collectorTracingPort
     int agentTracingPort
@@ -98,7 +97,6 @@ class TestProperties {
         identityPort2 = portFinder.getNextOpenPort()
         valkyriePort = portFinder.getNextOpenPort()
         atomPort = portFinder.getNextOpenPort()
-        atomPort2 = portFinder.getNextOpenPort()
         phonehomePort = portFinder.getNextOpenPort()
         collectorTracingPort = portFinder.getNextOpenPort()
         agentTracingPort = portFinder.getNextOpenPort()
@@ -113,7 +111,6 @@ class TestProperties {
             identityPort             : identityPort,
             identityPort2            : identityPort2,
             atomPort                 : atomPort,
-            atomPort2                : atomPort2,
             targetHostname           : targetHostname,
             logFile                  : logFile,
             logFileName              : logFile,
