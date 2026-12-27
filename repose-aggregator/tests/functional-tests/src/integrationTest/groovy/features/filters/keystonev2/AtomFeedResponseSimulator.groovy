@@ -34,7 +34,6 @@ class AtomFeedResponseSimulator {
 
     static final Map DEFAULT_FEED_PARAMS = [id: "urn:uuid:12345678-9abc-def0-1234-56789abcdef0", isLastPage: false, pageSize: 25]
 
-    volatile boolean hasEntry = false
     int atomPort
 
     def client_token = 'this-is-the-token'
@@ -53,39 +52,8 @@ class AtomFeedResponseSimulator {
          tenant  : client_tenant]
     }
 
-    /**
-     * This is a method that takes params, and returns a closure
-     * Creates an appropriate closure for the TRR user token revocation event
-     */
-    def trrEventHandler(String userId) {
-        { request ->
-            if (hasEntry) {
-                // reset for next time
-                hasEntry = false
-
-                new Response(SC_OK, null, headers, atomFeed(atomEntryForTokenRevocationRecord(userId: userId)))
-            }
-        }
-    }
-
-    def userUpdateHandler(String userId) {
-        { request ->
-            if (hasEntry) {
-                // reset for next time
-                hasEntry = false
-
-                new Response(SC_OK, null, headers, atomFeed(atomEntryForUserUpdate(userId: userId)))
-            }
-        }
-    }
-
-    def handler = { request ->
-        def body = hasEntry ? atomFeed(atomEntryForTokenInvalidation()) : atomFeedWithNoEntries()
-
-        // reset for next time
-        hasEntry = false
-
-        new Response(SC_OK, null, headers, body)
+    final Closure<Response> handler = { Request request ->
+        new Response(SC_OK, null, headers, atomFeedWithNoEntries())
     }
 
     def handlerWithEntry(Closure<MarkupBuilder> entry) {
