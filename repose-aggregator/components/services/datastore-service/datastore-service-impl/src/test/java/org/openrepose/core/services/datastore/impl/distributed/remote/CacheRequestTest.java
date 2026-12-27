@@ -73,11 +73,25 @@ public class CacheRequestTest {
     }
 
     @Test
-    public void shouldMarshallGetRequests() throws UnknownHostException {
-        final InetSocketAddress addr = new InetSocketAddress(InetAddress.getByAddress(new byte[]{127, 0, 0, 1}), 1000);
-        final String urlFor = CacheRequest.urlFor(addr, RESOURCE, false);
+    public void shouldRetainTheConfiguredTlsHostnameAfterResolution() throws UnknownHostException {
+        InetAddress resolved = InetAddress.getByAddress("cache.example", new byte[]{127, 0, 0, 1});
+        InetSocketAddress endpoint = new InetSocketAddress(resolved, 8443);
+        String expected = "https://cache.example:8443" + CacheRequest.CACHE_URI_PATH;
 
-        assertEquals("Cache request must generate valid cache URLs", "http://127.0.0.1:1000" + CacheRequest.CACHE_URI_PATH + RESOURCE, urlFor);
+        assertEquals(expected, CacheRequest.urlFor(endpoint, true));
+        assertEquals(expected + RESOURCE, CacheRequest.urlFor(endpoint, RESOURCE, true));
+    }
+
+    @Test
+    public void shouldBracketIpv6LiteralsWithoutRequiringAddressResolution() {
+        InetSocketAddress endpoint = InetSocketAddress.createUnresolved("::1", 8443);
+
+        assertEquals("https://[::1]:8443" + CacheRequest.CACHE_URI_PATH, CacheRequest.urlFor(endpoint, true));
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void shouldRejectMalformedEndpointNames() {
+        CacheRequest.urlFor(InetSocketAddress.createUnresolved("not a hostname", 1000), true);
     }
 
     @Test
