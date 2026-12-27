@@ -5,10 +5,4 @@
     <limit-group id="allmethods" groups="allmethods" default="false">
         <limit id="test" uri="/allmethods/*" uri-regex="/allmethods/(.*)" http-methods="ALL" unit="MINUTE" value="4"/>
     </limit-group>
-
-    <limit-group id="patchmethod" groups="patchmethod" default="false">
-        <limit id="test" uri="/patchmethod/*" uri-regex="/patchmethod/(.*)" http-methods="PATCH" unit="MINUTE"
-               value="4"/>
-    </limit-group>
-
 </rate-limiting>

@@ -19,8 +19,6 @@
  */
 package features.services.logging
 
-import org.junit.After
-import org.junit.Before
 import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
@@ -31,24 +29,26 @@ import static jakarta.servlet.http.HttpServletResponse.SC_OK
 
 @Tag("scaffold.category.Services")
 class LoggingServiceBadTemplateTest extends ReposeValveTest {
-    def static originEndpoint
     @Shared
     Map params
 
-    @Before
-    def setup() {
-        super.setupSpec()
+    def setupSpec() {
         deproxy = new Deproxy()
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
+        deproxy.addEndpoint(properties.targetPort, 'origin service')
+        params = properties.defaultTemplateParams
+        // Template validation runs before Repose configures its file logger.
+        repose.addToEnvironment('LOG4J_CONFIGURATION_FILE', new File(properties.configDirectory, 'log4j2-test.xml').toURI().toString())
+    }
 
-        params = properties.getDefaultTemplateParams()
+    def setup() {
+        reposeLogSearch.cleanLog()
+        repose.configurationProvider.cleanConfigDirectory()
         repose.configurationProvider.applyConfigs("common", params)
         repose.configurationProvider.applyConfigs("features/services/logging/common", params)
     }
 
-    @After
-    def tearDown() {
-        super.cleanupSpec()
+    def cleanup() {
+        repose.stop()
     }
 
     @Unroll
