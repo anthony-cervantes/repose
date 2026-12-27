@@ -78,7 +78,6 @@ class MockIdentityV2Service {
     def endpointUrl
     def region
     def admin_userid
-    def sleeptime
     def domain_id
     def domainIdJson
     def contact_id
@@ -176,7 +175,6 @@ class MockIdentityV2Service {
         endpointUrl = "localhost"
         region = "ORD"
         admin_userid = 67890
-        sleeptime = 0
         domain_id = "${random.nextInt()}"
         domainIdJson = ""
         contact_id = "${random.nextInt()}"
@@ -452,9 +450,6 @@ class MockIdentityV2Service {
         }
 
         def body = templateEngine.createTemplate(template).make(params)
-        if (sleeptime > 0) {
-            sleep(sleeptime)
-        }
         return new Response(code, null, headers, body)
     }
 
@@ -506,9 +501,6 @@ class MockIdentityV2Service {
         }
 
         def body = templateEngine.createTemplate(template).make(params)
-        if (sleeptime > 0) {
-            sleep(sleeptime)
-        }
 
         return new Response(code, null, headers, body)
     }
