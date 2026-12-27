@@ -19,261 +19,63 @@
  */
 package features.services.datastore
 
-import spock.lang.Tag
-import org.openrepose.commons.utils.io.ObjectSerializer
 import org.openrepose.core.services.datastore.types.StringValue
-import org.openrepose.framework.test.PortFinder
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
-import org.springframework.http.HttpHeaders
+import spock.lang.Tag
 
 @Tag("scaffold.category.Services")
-class DistDatastoreServiceTest extends ReposeValveTest {
-    //Since we're serializing objects here for the dist datastore, we must have the dist datastore objects in our classpath
-    final ObjectSerializer objectSerializer = new ObjectSerializer(this.getClass().getClassLoader())
-
-    static def params
-    static def distDatastoreEndpoint
-
-    def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-        int dataStorePort1 = PortFinder.instance.getNextOpenPort()
-        int dataStorePort2 = PortFinder.instance.getNextOpenPort()
-
-        distDatastoreEndpoint = "http://localhost:${dataStorePort1}"
-
-        params = properties.getDefaultTemplateParams()
-        params += [
-                'datastorePort1': dataStorePort1,
-                'datastorePort2': dataStorePort2
-        ]
-
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/datastore", params)
-        repose.start([clusterId: "repose", nodeId: "nofilters"])
-        waitUntilReadyToServiceRequests()
-    }
-
-    def "when configured with DD service, repose should start and successfully execute calls"() {
+class DistDatastoreServiceTest extends DistDatastoreSpec {
+    def "Repose forwards traffic when the distributed datastore is configured"() {
         when:
-        MessageChain mc = deproxy.makeRequest([url: reposeEndpoint + "/cluster", headers: ['x-trace-request': 'true']])
+        def mc = deproxy.makeRequest(url: reposeEndpoint + '/cluster', headers: ['x-trace-request': 'true'])
 
         then:
         mc.receivedResponse.code == '200'
         mc.handlings.size() == 1
     }
 
-    def "TRACE should return 405 response"() {
+    def "TRACE is rejected"() {
+        expect:
+        request('TRACE', key, serializer.writeObject(new StringValue.Patch('test data')), ['X-TTL': '5']).code == '405'
+    }
+
+    def "PATCH creates a new object"() {
+        expect:
+        request('PATCH', key, serializer.writeObject(new StringValue.Patch('test data')), ['X-TTL': '5']).code == '200'
+    }
+
+    def "PATCH returns the same value as a subsequent GET"() {
         given:
         def headers = ['X-TTL': '5']
-        def objectkey = UUID.randomUUID().toString()
-        def body = objectSerializer.writeObject(new StringValue.Patch("test data"))
+        def original = serializer.writeObject(new StringValue.Patch('original value'))
+        def appended = serializer.writeObject(new StringValue.Patch(' patched on value'))
 
         when:
-        MessageChain mc =
-                deproxy.makeRequest(
-                        [
-                                method     : 'TRACE',
-                                url        : distDatastoreEndpoint + "/powerapi/dist-datastore/objects/" + objectkey,
-                                headers    : headers,
-                                requestBody: body
-                        ])
+        def created = request('PATCH', key, original, headers)
+        def patched = request('PATCH', key, appended, headers)
+        def retrieved = request('GET', key, null, headers)
 
         then:
-        mc.receivedResponse.code == '405'
-        mc.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 0
+        created.code == '200'
+        patched.code == '200'
+        retrieved.code == '200'
+        serializer.readObject(patched.body as byte[]).value == 'original value patched on value'
+        serializer.readObject(retrieved.body as byte[]).value == 'original value patched on value'
     }
 
-    def "PATCH a new cache object should return 200 response"() {
-        given:
-        def headers = ['X-TTL': '5']
-        def objectkey = UUID.randomUUID().toString()
-        def body = objectSerializer.writeObject(new StringValue.Patch("test data"))
-
-        when:
-        MessageChain mc =
-                deproxy.makeRequest(
-                        [
-                                method     : 'PATCH',
-                                url        : distDatastoreEndpoint + "/powerapi/dist-datastore/objects/" + objectkey,
-                                headers    : headers,
-                                requestBody: body
-                        ])
-
-        then:
-        mc.receivedResponse.code == '200'
-        mc.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 0
+    def "PUT accepts a typed object"() {
+        expect:
+        request('PUT', key, serializer.writeObject(new StringValue('test data')), ['X-TTL': '5']).code == '202'
     }
 
-    def "PATCH a cache object to an existing key should patch the cached value"() {
-        given:
-        def headers = ['X-TTL': '5']
-        def objectkey = UUID.randomUUID().toString()
-        def body = objectSerializer.writeObject(new StringValue.Patch("original value"))
-        def newBody = objectSerializer.writeObject(new StringValue.Patch(" patched on value"))
-
-        when: "I make 2 PATCH calls for 2 different values for the same key"
-        MessageChain mc1 = deproxy.makeRequest(
-                [
-                        method     : 'PATCH',
-                        url        : distDatastoreEndpoint + "/powerapi/dist-datastore/objects/" + objectkey,
-                        headers    : headers,
-                        requestBody: body
-                ])
-        MessageChain mc2 = deproxy.makeRequest(
-                [
-                        method     : 'PATCH',
-                        url        : distDatastoreEndpoint + "/powerapi/dist-datastore/objects/" + objectkey,
-                        headers    : headers,
-                        requestBody: newBody
-                ])
-
-        and: "I get the value for the key"
-        MessageChain mc3 = deproxy.makeRequest(
-                [
-                        method : 'GET',
-                        url    : distDatastoreEndpoint + "/powerapi/dist-datastore/objects/" + objectkey,
-                        headers: headers
-                ])
-
-        then: "The body of the get response should be my second request body"
-        mc1.receivedResponse.code == "200"
-        mc2.receivedResponse.code == "200"
-        objectSerializer.readObject(mc2.receivedResponse.body as byte[]).value == "original value patched on value"
-        objectSerializer.readObject(mc3.receivedResponse.body as byte[]).value == "original value patched on value"
-        mc1.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 0
-        mc2.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 0
-        mc3.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 0
+    def "typed objects respect their time to live"() {
+        expect:
+        verifyExpiration(serializer.writeObject(new StringValue('test data')), 5)
     }
 
-    def "when putting cache objects"() {
-        given:
-        def headers = ['X-TTL': '5']
-        def objectkey = UUID.randomUUID().toString()
-        def body = objectSerializer.writeObject(new StringValue("test data"))
-
-
-        when:
-        MessageChain mc =
-                deproxy.makeRequest(
-                        [
-                                method     : 'PUT',
-                                url        : distDatastoreEndpoint + "/powerapi/dist-datastore/objects/" + objectkey,
-                                headers    : headers,
-                                requestBody: body
-                        ])
-
-        then:
-        mc.receivedResponse.code == '202'
-        mc.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 0
-    }
-
-    def "when checking cache object time to live"() {
-        given:
-        def headers = ['X-TTL': '5']
-        def objectkey = UUID.randomUUID().toString()
-        def body = objectSerializer.writeObject(new StringValue("test data"))
-        MessageChain mc =
-                deproxy.makeRequest(
-                        [
-                                method     : 'PUT',
-                                url        : distDatastoreEndpoint + "/powerapi/dist-datastore/objects/" + objectkey,
-                                headers    : headers,
-                                requestBody: body
-                        ])
-        mc.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 0
-
-        mc =
-                deproxy.makeRequest(
-                        [
-                                method : 'GET',
-                                url    : distDatastoreEndpoint + "/powerapi/dist-datastore/objects/" + objectkey,
-                                headers: headers
-                        ])
-        mc.receivedResponse.code == '200'
-        mc.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 0
-
-        when:
-        Thread.sleep(7500)
-        mc =
-                deproxy.makeRequest(
-                        [
-                                method : 'GET',
-                                url    : distDatastoreEndpoint + "/powerapi/dist-datastore/objects/" + objectkey,
-                                headers: headers
-                        ])
-
-        then:
-        mc.receivedResponse.code == '404'
-        mc.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 0
-    }
-
-    def "when deleting cache objects"() {
-        given:
-        def headers = ['x-ttl': '1000']
-        def objectkey = UUID.randomUUID().toString()
-        def body = objectSerializer.writeObject(new StringValue("test data"))
-        def url = distDatastoreEndpoint + "/powerapi/dist-datastore/objects/" + objectkey
-
-
-        when: "Adding the object to the datastore"
-        MessageChain mc =
-                deproxy.makeRequest(
-                        [
-                                method     : "PUT",
-                                url        : url,
-                                headers    : headers,
-                                requestBody: body
-                        ])
-
-        then: "should report success"
-        mc.receivedResponse.code == "202"
-        mc.receivedResponse.body == ""
-        mc.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 0
-
-        when: "checking that it's there"
-        mc =
-                deproxy.makeRequest(
-                        [
-                                method : "GET",
-                                url    : url,
-                                headers: headers
-                        ])
-
-        then: "should report that it is"
-        mc.receivedResponse.code == "200"
-        mc.receivedResponse.body == body
-        mc.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 0
-
-        when: "deleting the object from the datastore"
-        mc =
-                deproxy.makeRequest(
-                        [
-                                method : "DELETE",
-                                url    : url,
-                                headers: headers,
-                        ])
-
-        then: "should report that it was successfully deleted"
-        mc.receivedResponse.code == "204"
-        mc.receivedResponse.body == ""
-        mc.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 0
-
-        when: "checking that it's gone"
-        mc =
-                deproxy.makeRequest(
-                        [
-                                method : "GET",
-                                url    : url,
-                                headers: headers,
-                        ])
-
-        then: "should report it missing"
-        mc.receivedResponse.code == "404"
-        mc.receivedResponse.body == ""
-        mc.receivedResponse.headers.getCountByName(HttpHeaders.SERVER) == 0
+    def "typed objects can be removed with a lowercase TTL header"() {
+        expect:
+        verifyDeletion(serializer.writeObject(new StringValue('test data')), ['x-ttl': '1000'])
     }
 
     def "Should not split request headers according to rfc"() {
