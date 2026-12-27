@@ -27,7 +27,6 @@ dependencies {
     testImplementation "org.apache.logging.log4j:log4j-core"
     testImplementation "org.apache.logging.log4j:log4j-core-test"
     testImplementation "org.apache.pekko:pekko-testkit_$scalaMajDotMin"
-    testImplementation "org.springframework:spring-test"
 }
 
 ext.jacocoMinimum = 0.31

@@ -23,16 +23,17 @@ import java.io.StringWriter
 import org.scalatest.funsuite.{AnyFunSuiteLike => FunSuiteLike}
 import java.util.Date
 
-import org.apache.pekko.actor.ActorSystem
 import org.openrepose.nodeservice.atomfeed.impl.MockService.Response
 import java.nio.charset.StandardCharsets.UTF_8
 import org.apache.pekko.testkit.{TestActorRef, TestKit, TestProbe}
+import org.openrepose.nodeservice.atomfeed.impl.AtomFeedTestKit
 import io.opentracing.Tracer.SpanBuilder
 import io.opentracing.{Scope, Span, Tracer}
 import org.apache.abdera.Abdera
 import org.apache.abdera.model.Feed
 import org.apache.http.client.methods.{CloseableHttpResponse, HttpUriRequest}
 import org.apache.http.impl.client.{CloseableHttpClient, HttpClients}
+import org.apache.pekko.actor.ActorSystem
 import org.junit.runner.RunWith
 import org.mockito.AdditionalAnswers
 import org.mockito.ArgumentMatchers.{any, anyString}
@@ -54,8 +55,8 @@ import scala.concurrent.duration._
 import scala.language.postfixOps
 
 @RunWith(classOf[JUnitRunner])
-class FeedReaderTest(_system: ActorSystem)
-  extends TestKit(_system) with FunSuiteLike with BeforeAndAfterEach with MockitoSugar {
+class FeedReaderTest
+  extends TestKit(ActorSystem("FeedReaderTest")) with FunSuiteLike with BeforeAndAfterEach with MockitoSugar with AtomFeedTestKit {
 
   val mockAuthRequestFactory = mock[AuthenticatedRequestFactory]
   var notifierProbe: TestProbe = _
@@ -69,8 +70,6 @@ class FeedReaderTest(_system: ActorSystem)
   var mockSpanBuilder: SpanBuilder = _
   var mockScope: Scope = _
   var mockSpan: Span = _
-
-  def this() = this(ActorSystem("FeedReaderTest"))
 
   override def afterEach(): Unit = {
     Option(actorRef).foreach(system.stop)

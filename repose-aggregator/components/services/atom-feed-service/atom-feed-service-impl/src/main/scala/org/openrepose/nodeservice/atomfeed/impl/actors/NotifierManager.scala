@@ -36,8 +36,6 @@ object NotifierManager {
 
   case class Notify(atomEntry: String)
 
-  object MessageHandled
-
   object ServiceEnabled
 
   object ServiceDisabled
@@ -81,9 +79,7 @@ class NotifierManager extends Actor with StrictLogging {
         logger.info("Unregistered a listener with id: " + id)
       }
     case Notify(atomEntry) =>
-      notifiers foreach { case (_, notifier) =>
-        notifier ! NotifyListener(atomEntry)
-      }
+      notifiers.valuesIterator.foreach(_ ! NotifyListener(atomEntry))
     case ServiceEnabled =>
       if (notifiers.nonEmpty) {
         feedReader.foreach(_ ! ScheduleReading)
@@ -92,21 +88,7 @@ class NotifierManager extends Actor with StrictLogging {
     case ServiceDisabled =>
       feedReader.foreach(_ ! CancelScheduledReading)
       isServiceEnabled = false
-    case FeedReaderCreated =>
-      notifiers foreach { case (_, notifier) =>
-        notifier forward FeedReaderCreated
-      }
-    case FeedReaderActivated =>
-      notifiers foreach { case (_, notifier) =>
-        notifier forward FeedReaderActivated
-      }
-    case FeedReaderDeactivated =>
-      notifiers foreach { case (_, notifier) =>
-        notifier forward FeedReaderDeactivated
-      }
-    case FeedReaderDestroyed =>
-      notifiers foreach { case (_, notifier) =>
-        notifier forward FeedReaderDestroyed
-      }
+    case event@(FeedReaderCreated | FeedReaderActivated | FeedReaderDeactivated | FeedReaderDestroyed) =>
+      notifiers.valuesIterator.foreach(_.forward(event))
   }
 }

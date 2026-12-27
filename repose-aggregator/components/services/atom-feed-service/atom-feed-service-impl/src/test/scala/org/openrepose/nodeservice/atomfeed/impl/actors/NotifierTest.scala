@@ -19,68 +19,54 @@
  */
 package org.openrepose.nodeservice.atomfeed.impl.actors
 
-import org.apache.pekko.actor.ActorSystem
-import org.scalatest.funsuite.{AnyFunSuiteLike => FunSuiteLike}
-import org.apache.pekko.testkit.{TestActorRef, TestKit}
+import org.apache.pekko.actor.{ActorRef, ActorSystem}
+import org.apache.pekko.testkit.{TestKit, TestProbe}
 import org.junit.runner.RunWith
-import org.mockito.Mockito.{reset, verify}
-import org.openrepose.nodeservice.atomfeed.impl.actors.Notifier._
-import org.openrepose.nodeservice.atomfeed.{AtomFeedListener, LifecycleEvents}
+import org.openrepose.nodeservice.atomfeed.LifecycleEvents.{LISTENER_REGISTERED, LISTENER_UNREGISTERED}
+import org.openrepose.nodeservice.atomfeed.impl.AtomFeedTestKit
+import org.openrepose.nodeservice.atomfeed.impl.actors.Notifier.NotifyListener
+import org.scalatest.funsuite.AnyFunSuiteLike
 import org.scalatestplus.junit.JUnitRunner
-import org.scalatestplus.mockito.MockitoSugar
-import org.scalatest.{BeforeAndAfterEach}
 
 @RunWith(classOf[JUnitRunner])
-class NotifierTest extends TestKit(ActorSystem("TestNotifier")) with FunSuiteLike with MockitoSugar with BeforeAndAfterEach {
-
-  val mockAtomFeedListener = mock[AtomFeedListener]
-  val actorRef = TestActorRef(new Notifier(mockAtomFeedListener))
-
-  override def beforeEach() = {
-    reset(mockAtomFeedListener)
+class NotifierTest extends TestKit(ActorSystem("TestNotifier")) with AnyFunSuiteLike with AtomFeedTestKit {
+  private def registered(): (ActorRef, TestProbe) = {
+    val listener = new Listener
+    val notifier = system.actorOf(Notifier.props(listener))
+    listener.events.expectMsg(LISTENER_REGISTERED)
+    (notifier, listener.events)
   }
 
   test("a registered listener is notified on listener registration completion") {
-    actorRef.underlyingActor.preStart()
-
-    verify(mockAtomFeedListener).onLifecycleEvent(LifecycleEvents.LISTENER_REGISTERED)
+    val (notifier, events) = registered()
+    system.stop(notifier)
+    events.expectMsg(LISTENER_UNREGISTERED)
   }
 
   test("a registered listener is notified on listener unregistration completion") {
-    actorRef.underlyingActor.postStop()
-
-    verify(mockAtomFeedListener).onLifecycleEvent(LifecycleEvents.LISTENER_UNREGISTERED)
+    val (notifier, events) = registered()
+    val watcher = TestProbe()
+    watcher.watch(notifier)
+    system.stop(notifier)
+    events.expectMsg(LISTENER_UNREGISTERED)
+    watcher.expectTerminated(notifier)
   }
 
   test("a registered listener is notified of new entries exactly once") {
-    val entry = "test-entry"
-
-    actorRef ! NotifyListener(entry)
-
-    verify(mockAtomFeedListener).onNewAtomEntry(entry)
+    val (notifier, events) = registered()
+    notifier ! NotifyListener("test-entry")
+    events.expectMsg("test-entry")
+    system.stop(notifier)
+    events.expectMsg(LISTENER_UNREGISTERED)
   }
 
-  test("a registered listener is notified on feed creation") {
-    actorRef ! FeedReaderCreated
-
-    verify(mockAtomFeedListener).onLifecycleEvent(LifecycleEvents.FEED_CREATED)
-  }
-
-  test("a registered listener is notified on feed activation") {
-    actorRef ! FeedReaderActivated
-
-    verify(mockAtomFeedListener).onLifecycleEvent(LifecycleEvents.FEED_ACTIVATED)
-  }
-
-  test("a registered listener is notified on feed deactivation") {
-    actorRef ! FeedReaderDeactivated
-
-    verify(mockAtomFeedListener).onLifecycleEvent(LifecycleEvents.FEED_DEACTIVATED)
-  }
-
-  test("a registered listener is notified on feed destruction") {
-    actorRef ! FeedReaderDestroyed
-
-    verify(mockAtomFeedListener).onLifecycleEvent(LifecycleEvents.FEED_DESTROYED)
+  lifecycleEvents.foreach { case (name, message, expected) =>
+    test(s"a registered listener is notified on feed $name") {
+      val (notifier, events) = registered()
+      notifier ! message
+      events.expectMsg(expected)
+      system.stop(notifier)
+      events.expectMsg(LISTENER_UNREGISTERED)
+    }
   }
 }
