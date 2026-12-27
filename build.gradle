@@ -240,9 +240,9 @@ subprojects {
     }
 
     tasks.withType(JacocoReportBase).configureEach {
-        // Jointly compiled modules send all Java and Scala sources to Zinc.
+        // Java's default source directory exists in Gradle even in Scala-only modules.
         def main = sourceSets.main
-        def sources = [main.java.srcDirs.empty ? main.scala : main.java, sourceSets.generated.java]
+        def sources = [main.java, main.scala, main.groovy, sourceSets.generated.java]
         sourceDirectories.setFrom(sources.collect { it.srcDirs })
         classDirectories.setFrom(sources.collect { source ->
             source.classesDirectory.asFileTree.matching { exclude '**/ObjectFactory.class' }
