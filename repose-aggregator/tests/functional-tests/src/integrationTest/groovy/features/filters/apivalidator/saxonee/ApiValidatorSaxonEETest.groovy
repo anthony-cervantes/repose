@@ -100,8 +100,6 @@ class ApiValidatorSaxonEETest extends LicensedSaxonSpec {
 
         then: "should return not found"
         messageChain.receivedResponse.code as Integer == SC_NOT_FOUND
-        // @TODO: Bring this back in when the RMS replacement is in use.
-        //messageChain.receivedResponse.body.contains("XML Not Authorized... Syntax highlighting is magical.")
 
         when: "When using invalid method with x-roles"
         messageChain = deproxy.makeRequest(url: reposeEndpoint + baseGroupPath +
@@ -109,8 +107,6 @@ class ApiValidatorSaxonEETest extends LicensedSaxonSpec {
 
         then: "should return not found"
         messageChain.receivedResponse.code as Integer == SC_METHOD_NOT_ALLOWED
-        // @TODO: Bring this back in when the RMS replacement is in use.
-        //messageChain.receivedResponse.body.contains("XML Not Authorized... Syntax highlighting is magical.")
 
         when: "When using valid media type with x-roles"
         messageChain = deproxy.makeRequest(
@@ -167,8 +163,6 @@ class ApiValidatorSaxonEETest extends LicensedSaxonSpec {
 
         then: "should return resource"
         messageChain.receivedResponse.code as Integer == SC_BAD_REQUEST
-        // @TODO: Bring this back in when the RMS replacement is in use.
-        //messageChain.receivedResponse.body.contains("Expecting an HTTP header x-required-header")
         // Until then, the info is in the Message.
         messageChain.receivedResponse.message.contains("Expecting an HTTP header x-required-header")
     }

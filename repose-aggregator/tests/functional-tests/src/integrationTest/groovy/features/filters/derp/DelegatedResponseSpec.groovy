@@ -34,7 +34,7 @@ abstract class DelegatedResponseSpec extends ReposeValveTest {
     protected void startWithDelegation(String scenario) {
         def params = properties.defaultTemplateParams
         repose.configurationProvider.applyConfigs('common', params)
-        repose.configurationProvider.applyConfigs("features/filters/derp/responsemessaging/$scenario", params)
+        repose.configurationProvider.applyConfigs("features/filters/derp/$scenario", params)
 
         deproxy = new Deproxy()
         deproxy.addEndpoint(properties.targetPort, 'origin service')

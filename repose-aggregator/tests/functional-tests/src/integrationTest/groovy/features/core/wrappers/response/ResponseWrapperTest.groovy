@@ -233,7 +233,7 @@ class ResponseWrapperTest extends ReposeValveTest {
         messageChain.receivedResponse.message == HttpStatus.getMessage(responseCode)
     }
 
-    def "the response body is empty when send error is called after the body is set and response messaging does not rewrite"() {
+    def "the response body is empty when sendError is called after the body is set"() {
         given: "a response code not handled by response messages"
         def responseCode = 418
 
