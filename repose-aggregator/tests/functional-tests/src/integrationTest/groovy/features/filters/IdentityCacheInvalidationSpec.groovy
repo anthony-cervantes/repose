@@ -29,6 +29,7 @@ import org.rackspace.deproxy.Endpoint
 import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Request
 import org.rackspace.deproxy.Response
+import spock.lang.Shared
 
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -36,15 +37,15 @@ import java.util.concurrent.CountDownLatch
 import static java.util.concurrent.TimeUnit.SECONDS
 
 abstract class IdentityCacheInvalidationSpec extends ReposeValveTest {
-    final Queue<Closure<Response>> pages = new ConcurrentLinkedQueue<>()
-    AtomFeedResponseSimulator feed
-    Endpoint origin
-    def identity
+    @Shared final Queue<Closure<Response>> pages = new ConcurrentLinkedQueue<>()
+    @Shared AtomFeedResponseSimulator feed
+    @Shared Endpoint origin
+    @Shared def identity
 
     protected abstract boolean isV3()
     protected abstract boolean isAuthenticatedFeed()
 
-    def setup() {
+    def setupSpec() {
         deproxy = new Deproxy()
         reposeLogSearch.cleanLog()
         origin = deproxy.addEndpoint(properties.targetPort, 'origin service')
@@ -75,14 +76,19 @@ abstract class IdentityCacheInvalidationSpec extends ReposeValveTest {
         repose.configurationProvider.applyConfigs("$filter/atom", params)
         repose.start()
         assert firstPoll.await(15, SECONDS)
+    }
 
+    def setup() {
+        identity.resetHandlers()
+        identity.client_token = UUID.randomUUID().toString()
+        identity.client_userid = UUID.randomUUID().toString()
         assertForwarded(1)
         assertForwarded(0)
     }
 
-    def cleanup() {
+    def cleanupSpec() {
+        // Stop polling before the base class closes the feed endpoint.
         repose?.stop()
-        deproxy?.shutdown()
     }
 
     def "token invalidation forces a fresh identity check"() {
@@ -136,7 +142,7 @@ abstract class IdentityCacheInvalidationSpec extends ReposeValveTest {
     private void publish(Closure<MarkupBuilder> entry) {
         // Polling and notification run on different actors. The listener handles entries in
         // order, so it must finish the invalidation before it starts this unrelated entry.
-        String markerId = 'urn:uuid:2'
+        String markerId = "urn:uuid:${UUID.randomUUID()}"
         def marker = feed.atomEntryForTokenInvalidation(id: markerId, token: 'unrelated-token')
         pages.add(feed.handlerWithEntries([entry, marker]))
         assert expectEmptyPoll().await(15, SECONDS)
