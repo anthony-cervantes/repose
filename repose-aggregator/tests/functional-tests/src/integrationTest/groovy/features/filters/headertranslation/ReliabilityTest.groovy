@@ -19,83 +19,67 @@
  */
 package features.filters.headertranslation
 
-import org.apache.http.HttpResponse
-import org.apache.http.client.HttpClient
+import com.sun.net.httpserver.HttpServer
+import org.apache.http.client.ResponseHandler
+import org.apache.http.client.config.RequestConfig
 import org.apache.http.client.methods.HttpGet
 import org.apache.http.impl.client.HttpClients
-import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.Request
-import org.rackspace.deproxy.Response
+import spock.lang.Tag
+
+import java.util.concurrent.Executors
+
+import static org.openrepose.framework.test.ReposeLauncher.MAX_STARTUP_TIME
 
 @Tag("scaffold.category.Filters")
 class ReliabilityTest extends ReposeValveTest {
-
-    //Start repose once for this particular translation test
     def setupSpec() {
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/headertranslation/common", params)
+        def params = properties.defaultTemplateParams
+        reposeLogSearch.cleanLog()
+        repose.configurationProvider.applyConfigs('common', params)
+        repose.configurationProvider.applyConfigs('features/filters/headertranslation/common', params)
         repose.start()
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def missingHeaderErrorHandler = { Request request ->
-            def headers = request.getHeaders()
-
-            if (!headers.contains("X-OneToMany-C") || !headers.contains("X-OneToMany-D")) {
-                return new Response(500, "INTERNAL SERVER ERROR", null, "MISSING HEADERS")
-            }
-
-            return new Response(200, "OK")
-        }
-
-        deproxy.defaultHandler = missingHeaderErrorHandler
-
-        Thread.sleep(10000)
+        assert reposeLogSearch.awaitByString(' -- Repose ready', 1, MAX_STARTUP_TIME)
     }
 
-    def "under heavy load should not drop headers"() {
-
+    def "each translated header retains its value under concurrent load"() {
         given:
-        List<Thread> clientThreads = new ArrayList<Thread>()
-
-        def missingHeader = false
-        List<String> badRequests = new ArrayList()
-
-        for (x in 1..numClients) {
-
-            def thread = Thread.start {
-                def threadNum = x
-
-                for (i in 1..callsPerClient) {
-                    def HttpClient client = HttpClients.createDefault()
-
-                    HttpGet httpGet = new HttpGet(reposeEndpoint)
-                    httpGet.addHeader('X-OneToMany-A', 'lisa.rocks')
-                    httpGet.addHeader('thread-name', 'spock-thread-' + threadNum + '-request-' + i)
-
-                    HttpResponse response = client.execute(httpGet)
-                    if (response.getStatusLine().getStatusCode() == 500) {
-                        missingHeader = true
-                        badRequests.add('spock-thread-' + threadNum + '-request-' + i)
-                        break
-                    }
-                }
-            }
-            clientThreads.add(thread)
+        int clients = 200
+        int calls = 100
+        // Serve all clients without recording a Deproxy message chain per request.
+        def origin = HttpServer.create(new InetSocketAddress('localhost', properties.targetPort), clients)
+        origin.executor = Executors.newVirtualThreadPerTaskExecutor()
+        origin.createContext('/') { exchange ->
+            def headers = exchange.requestHeaders
+            def original = headers.getFirst('X-OneToMany-A')
+            def matches = original && ['X-OneToMany-C', 'X-OneToMany-D'].every { headers.getFirst(it) == original }
+            exchange.sendResponseHeaders(matches ? 200 : 500, -1)
+            exchange.close()
         }
+        origin.start()
+
+        def config = RequestConfig.custom().setConnectTimeout(30000).setSocketTimeout(30000)
+                .setConnectionRequestTimeout(30000).build()
+        def client = HttpClients.custom().setMaxConnTotal(clients).setMaxConnPerRoute(clients)
+                .setDefaultRequestConfig(config).build()
+        def status = { response -> response.statusLine.statusCode } as ResponseHandler<Integer>
 
         when:
-        clientThreads*.join()
+        def results = client.withCloseable { http ->
+            runClients(clients) { worker ->
+                (1..calls).collect { call ->
+                    def get = new HttpGet(reposeEndpoint)
+                    get.addHeader('X-OneToMany-A', "client-$worker-call-$call")
+                    http.execute(get, status)
+                }
+            }
+        }
 
         then:
-        missingHeader == false
+        results.flatten().countBy { it } == [(200): clients * calls]
 
-        where:
-        numClients | callsPerClient
-        200        | 100
+        cleanup:
+        origin?.stop(0)
+        origin?.executor?.close()
     }
-
 }
