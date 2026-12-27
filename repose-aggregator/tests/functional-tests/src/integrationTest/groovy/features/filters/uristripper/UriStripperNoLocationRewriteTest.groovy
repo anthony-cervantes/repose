@@ -20,32 +20,19 @@
 package features.filters.uristripper
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.Handling
 import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
 import spock.lang.Unroll
 
 @Tag("scaffold.category.Filters")
-class UriStripperNoLocationRewriteTest extends ReposeValveTest {
-
+class UriStripperNoLocationRewriteTest extends UriStripperSpec {
     def static String tenantId = "105620"
     def static originServiceEndpoint
 
-
     def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/nolocationrewrite", params)
-        repose.start()
-        waitUntilReadyToServiceRequests()
+        startUriStripper('nolocationrewrite')
         originServiceEndpoint = "${properties.targetHostname}:${properties.targetPort}"
-
     }
 
     def "when removing tenant id from request"() {
@@ -81,7 +68,6 @@ class UriStripperNoLocationRewriteTest extends ReposeValveTest {
         "/v1/${tenantId}/path/to/resource" | "http://${originServiceEndpoint}/v1/path/resource"     | false
         "/v1/${tenantId}/path/to/resource" | "http://${originServiceEndpoint}/no/relation/resource" | false
 
-
     }
 
     def "Should not split response headers according to rfc"() {
@@ -116,7 +102,6 @@ class UriStripperNoLocationRewriteTest extends ReposeValveTest {
         mc.handlings[0].request.headers.contains(headerName)
         mc.handlings[0].request.headers.getFirstValue(headerName) == headerValue
 
-
         where:
         headerName         | headerValue
         "Accept"           | "text/plain"
@@ -144,7 +129,6 @@ class UriStripperNoLocationRewriteTest extends ReposeValveTest {
         mc.handlings.size() == 1
         mc.receivedResponse.headers.contains(headerName)
         mc.receivedResponse.headers.getFirstValue(headerName) == headerValue
-
 
         where:
         headerName     | headerValue

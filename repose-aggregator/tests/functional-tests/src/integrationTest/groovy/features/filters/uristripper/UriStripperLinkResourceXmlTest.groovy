@@ -19,35 +19,18 @@
  */
 package features.filters.uristripper
 
-import groovy.xml.XmlSlurper
-
 import groovy.xml.MarkupBuilder
 import spock.lang.Tag
 import org.openrepose.commons.utils.http.media.MimeType
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.Response
 import spock.lang.Unroll
 
 import jakarta.servlet.http.HttpServletResponse
 
 @Tag("scaffold.category.Filters")
-class UriStripperLinkResourceXmlTest extends ReposeValveTest {
-
-    def static String tenantId = "138974928"
-    def static xmlSlurper = new XmlSlurper()
-    def static responseHeaders = ["Content-Type": MimeType.APPLICATION_XML.toString()]
-
+class UriStripperLinkResourceXmlTest extends UriStripperXmlSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/linkresource/xml", params)
-        repose.start()
-        waitUntilReadyToServiceRequests()
+        startUriStripper('linkresource/xml')
     }
 
     def "when the uri does not match the configured uri-path-regex, the response body should not be modified"() {
@@ -56,7 +39,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
 
         and: "an XML response body contains a link without a tenantId"
         def responseBodyLink = "/matches/nothing/some/more/resources"
-        def responseHandler = { request -> new Response(200, null, responseHeaders, simpleXmlWithLink(responseBodyLink)) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, simpleXmlWithLink(responseBodyLink)) }
 
         when: "a request is made and the XML response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -71,7 +54,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
         given: "an XML response body contains a link without a tenantId"
         def requestUrl = "/continue/foo/$tenantId/bar"
         def responseBodyLink = "/continue/foo/bar"
-        def responseHandler = { request -> new Response(200, null, responseHeaders, simpleXmlWithLink(responseBodyLink)) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, simpleXmlWithLink(responseBodyLink)) }
 
         when: "a request is made and the XML response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, method: method, defaultHandler: responseHandler)
@@ -112,7 +95,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
     def "the response body link can be updated using the #position token only"() {
         given: "the link in the XML response only contains one of the tokens"
         def requestUrl = "/continue/foo/$tenantId/bar"
-        def responseHandler = { request -> new Response(200, null, responseHeaders, simpleXmlWithLink(responseBodyLink)) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, simpleXmlWithLink(responseBodyLink)) }
 
         when: "a request is made and the XML response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -131,7 +114,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
         given: "the link in the XML response doesn't contain the previous nor following token"
         def requestUrl = "/continue/foo/$tenantId/bar"
         def responseBodyLink = "/a/b/c/d/e/f/g/h"
-        def responseHandler = { request -> new Response(200, null, responseHeaders, simpleXmlWithLink(responseBodyLink)) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, simpleXmlWithLink(responseBodyLink)) }
 
         when: "a request is made and the JSON response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -145,7 +128,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
         given: "the XML response doesn't contain the link field at all"
         def requestUrl = "/continue/foo/$tenantId/bar"
         def body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><bookstore/>"
-        def responseHandler = { request -> new Response(200, null, responseHeaders, body) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, body) }
 
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -171,7 +154,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
                 "$xPath" responseBodyLink
             }
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, stringWriter.toString()) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, stringWriter.toString()) }
 
         when: "a request is made and the XML response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -209,7 +192,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
                 "link-c" responseBodyLink
             }
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, stringWriter.toString()) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, stringWriter.toString()) }
 
         when: "a request is made and the XML response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -225,7 +208,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
         given: "the link in the XML response doesn't contain the previous nor following token"
         def requestUrl = "/remove/foo/$tenantId/bar"
         def responseBodyLink = "/a/b/c/d/e/f/g/h"
-        def responseHandler = { request -> new Response(200, null, responseHeaders, simpleXmlWithLink(responseBodyLink)) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, simpleXmlWithLink(responseBodyLink)) }
 
         when: "a request is made and the XML response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -240,7 +223,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
         given: "the link in the XML response doesn't contain the previous nor following token"
         def requestUrl = "/remove-attribute/foo/$tenantId/bar"
         def responseBodyLink = "/a/b/c/d/e/f/g/h"
-        def responseHandler = { request -> new Response(200, null, responseHeaders, simpleXmlWithLink(responseBodyLink)) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, simpleXmlWithLink(responseBodyLink)) }
 
         when: "a request is made and the XML response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -266,7 +249,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
             }
         }
         def body = stringWriter.toString()
-        def responseHandler = { request -> new Response(200, null, responseHeaders, body) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, body) }
 
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -279,7 +262,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
         given: "the link in the XML response doesn't contain enough tokens"
         def requestUrl = "/remove-index/foo/$tenantId/bar"
         def responseBodyLink = "/a/b/c"
-        def responseHandler = { request -> new Response(200, null, responseHeaders, simpleXmlWithLink(responseBodyLink)) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, simpleXmlWithLink(responseBodyLink)) }
 
         when: "a request is made and the XML response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -294,7 +277,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
         given: "the link in the XML response doesn't contain the previous nor following token"
         def requestUrl = "/fail/foo/$tenantId/bar"
         def responseBodyLink = "/a/b/c/d/e/f/g/h"
-        def responseHandler = { request -> new Response(200, null, responseHeaders, simpleXmlWithLink(responseBodyLink)) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, simpleXmlWithLink(responseBodyLink)) }
 
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -307,7 +290,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
         given: "the link in the XML response doesn't contain the previous nor following token"
         def requestUrl = "/fail-attribute/foo/$tenantId/bar"
         def responseBodyLink = "/a/b/c/d/e/f/g/h"
-        def responseHandler = { request -> new Response(200, null, responseHeaders, simpleXmlWithLink("non/matching/link")) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, simpleXmlWithLink("non/matching/link")) }
 
         when: "a request is made and the XML response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -331,7 +314,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
                 price 20.00
             }
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, stringWriter.toString()) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, stringWriter.toString()) }
 
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -344,7 +327,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
         given: "the link in the XML response doesn't contain enough tokens to be updated"
         def requestUrl = "/fail-index/foo/$tenantId/bar"
         def responseBodyLink = "/a/b/c"
-        def responseHandler = { request -> new Response(200, null, responseHeaders, simpleXmlWithLink(responseBodyLink)) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, simpleXmlWithLink(responseBodyLink)) }
 
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -357,7 +340,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
     def "when configured XPath is #xPath, the book at index #index in the XML response body should have its link updated"() {
         given: "the XML response body has the configured link"
         def requestUrl = "/xpath/$url/$tenantId/bar"
-        def responseHandler = { request -> new Response(200, null, responseHeaders, body) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, body) }
 
         when: "a request is made and the XML response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -371,19 +354,19 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
         "/bookstore/book/link"                          | 0     | "link"      | "basic"            | simpleXmlWithLink("/xpath/foo/bar")
         "/bookstore//link"                              | 0     | "link"      | "any-child"        | simpleXmlWithLink("/xpath/foo/bar")
         "/bookstore/book/@category"                     | 0     | "@category" | "attribute"        | simpleXmlWithLink("/xpath/foo/bar")
-        "/bookstore/book[1]/link"                       | 1     | "link"      | "first"            | xmlWithMultipleBooks()
-        "/bookstore/book[price>45]/link"                | 2     | "link"      | "element-search"   | xmlWithMultipleBooks()
-        "/bookstore/book[@category='BAKING']/link"      | 0     | "link"      | "attribute-search" | xmlWithMultipleBooks()
-        "/bookstore/book[not(@category='FLIGHT')]/link" | 0     | "link"      | "function-not"     | xmlWithMultipleBooks()
-        "/bookstore/book[last()]/link"                  | 3     | "link"      | "function-last"    | xmlWithMultipleBooks()
-        "//link[@*]"                                    | 3     | "link"      | "attribute-any"    | xmlWithMultipleBooks()
+        "/bookstore/book[1]/link"                       | 1     | "link"      | "first"            | xmlWithMultipleBooks('/xpath/foo/bar')
+        "/bookstore/book[price>45]/link"                | 2     | "link"      | "element-search"   | xmlWithMultipleBooks('/xpath/foo/bar')
+        "/bookstore/book[@category='BAKING']/link"      | 0     | "link"      | "attribute-search" | xmlWithMultipleBooks('/xpath/foo/bar')
+        "/bookstore/book[not(@category='FLIGHT')]/link" | 0     | "link"      | "function-not"     | xmlWithMultipleBooks('/xpath/foo/bar')
+        "/bookstore/book[last()]/link"                  | 3     | "link"      | "function-last"    | xmlWithMultipleBooks('/xpath/foo/bar')
+        "//link[@*]"                                    | 3     | "link"      | "attribute-any"    | xmlWithMultipleBooks('/xpath/foo/bar')
     }
 
     @Unroll
     def "when configured XPath is #xPath, all of the books in the XML response body should have their link updated"() {
         given: "the XML response body has the configured link"
         def requestUrl = "/xpath/$url/$tenantId/bar"
-        def responseHandler = { request -> new Response(200, null, responseHeaders, xmlWithMultipleBooks()) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, xmlWithMultipleBooks('/xpath/foo/bar')) }
 
         when: "a request is made and the XML response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -415,7 +398,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
                 'x:link' '/namespacex/foo/bar'
             }
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, stringWriter.toString()) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, stringWriter.toString()) }
 
         when: "a request is made and the XML response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -445,7 +428,7 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
                 "link-b" "/multi-url-a/multi-url-b/bar"
             }
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, stringWriter.toString()) }
+        def responseHandler = { request -> new Response(200, null, xmlHeaders, stringWriter.toString()) }
 
         when: "a request is made and the XML response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -455,67 +438,4 @@ class UriStripperLinkResourceXmlTest extends ReposeValveTest {
         bookstore.book."link-a" == requestUrl
         bookstore.book."link-b" == requestUrl
     }
-
-    def simpleXmlWithLink(String responseBodyLink) {
-        def stringWriter = new StringWriter()
-        def xmlBuilder = new MarkupBuilder(stringWriter)
-
-        xmlBuilder.setDoubleQuotes(true)
-        xmlBuilder.mkp.xmlDeclaration(version: "1.0", encoding: "UTF-8")
-        xmlBuilder.bookstore {
-            book(category: responseBodyLink) {
-                title lang: 'en', 'Everyday French'
-                author 'Some person'
-                year 2001
-                price 20.00
-                link responseBodyLink
-            }
-        }
-
-        stringWriter.toString()
-    }
-
-    def xmlWithMultipleBooks() {
-        def stringWriter = new StringWriter()
-        def xmlBuilder = new MarkupBuilder(stringWriter)
-
-        xmlBuilder.setDoubleQuotes(true)
-        xmlBuilder.mkp.xmlDeclaration(version: "1.0", encoding: "UTF-8")
-        xmlBuilder.bookstore {
-            book(category: 'BAKING') {
-                title lang: 'en', 'Everyday French'
-                author 'Some person'
-                year 2001
-                price 20.00
-                link '/xpath/foo/bar'
-            }
-            book(category: 'FLIGHT') {
-                title lang: 'en', 'Flying Airplanes'
-                author 'That other person'
-                year 2004
-                price 39.99
-                link '/xpath/foo/bar'
-            }
-            book(category: 'FLIGHT') {
-                title lang: 'en', 'Sick Tricks for Planes'
-                author 'Ed'
-                author 'Edd'
-                author 'Eddy'
-                year 2000
-                price 59.95
-                link '/xpath/foo/bar'
-            }
-            book(category: 'FLIGHT') {
-                title lang: 'en', 'Flying More Airplanes'
-                author 'That other person'
-                year 2006
-                price 39.99
-                link lang: 'en', '/xpath/foo/bar'
-            }
-        }
-
-        stringWriter.toString()
-    }
 }
-
-

@@ -20,31 +20,19 @@
 package features.filters.uristripper
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.Handling
 import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
 import spock.lang.Unroll
 
 @Tag("scaffold.category.Filters")
-class UriStripperLocationRewriteTest extends ReposeValveTest {
-
+class UriStripperLocationRewriteTest extends UriStripperSpec {
     def static String tenantId = "105620"
     def static originServiceEndpoint
 
     def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/locationrewrite", params)
-        repose.start()
-        waitUntilReadyToServiceRequests()
+        startUriStripper('locationrewrite')
         originServiceEndpoint = "${properties.targetHostname}:${properties.targetPort}"
-
     }
 
     def "when removing tenant id from request"() {
@@ -98,7 +86,6 @@ class UriStripperLocationRewriteTest extends ReposeValveTest {
         "/v1/${tenantId}/path/to/resource"        | "http://${originServiceEndpoint}/no/relation/resource"                      | false
 
         "/v1/${tenantId}/path/to/resource"        | "httdfjklsajfkdsfp://${originServiceEndpoint}/v1/path/to/resource/#\$%^&*(" | false
-
 
     }
 }

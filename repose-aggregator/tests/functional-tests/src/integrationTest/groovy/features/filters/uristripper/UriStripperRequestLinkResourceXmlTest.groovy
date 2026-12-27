@@ -19,34 +19,17 @@
  */
 package features.filters.uristripper
 
-import groovy.xml.XmlSlurper
-
 import groovy.xml.MarkupBuilder
 import spock.lang.Tag
 import org.openrepose.commons.utils.http.media.MimeType
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import spock.lang.Unroll
 
 import jakarta.servlet.http.HttpServletResponse
 
 @Tag("scaffold.category.Filters")
-class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
-
-    def static String tenantId = "138974928"
-    def static xmlSlurper = new XmlSlurper()
-    def static requestHeaders = ["Content-Type": MimeType.APPLICATION_XML.toString()]
-
+class UriStripperRequestLinkResourceXmlTest extends UriStripperXmlSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/linkresource/request/xml", params)
-        repose.start()
-        waitUntilReadyToServiceRequests()
+        startUriStripper('linkresource/request/xml')
     }
 
     def "when the uri does not match the configured uri-path-regex, the request body should not be modified"() {
@@ -56,7 +39,7 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         when: "a request is made and the XML request body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: xmlHeaders,
                 requestBody: simpleXmlWithLink(requestUrl))
         def bookstore = xmlSlurper.parseText(mc.handlings[0].request.body as String)
 
@@ -72,7 +55,7 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         when: "a request is made and the XML request body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: method,
-                headers: requestHeaders,
+                headers: xmlHeaders,
                 requestBody: simpleXmlWithLink(requestUrl))
         def bookstore = xmlSlurper.parseText(mc.handlings[0].request.body as String)
 
@@ -115,7 +98,7 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: xmlHeaders,
                 requestBody: body)
 
         then: "the request body is not modified"
@@ -143,7 +126,7 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         when: "a request is made and the XML request body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: xmlHeaders,
                 requestBody: stringWriter.toString())
         def bookstore = xmlSlurper.parseText(mc.handlings[0].request.body as String)
 
@@ -183,7 +166,7 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         when: "a request is made and the XML request body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: xmlHeaders,
                 requestBody: stringWriter.toString())
         def bookstore = xmlSlurper.parseText(mc.handlings[0].request.body as String)
 
@@ -213,7 +196,7 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: xmlHeaders,
                 requestBody: body)
 
         then: "the request body is not modified"
@@ -228,7 +211,7 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         when: "a request is made and the XML request body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: xmlHeaders,
                 requestBody: simpleXmlWithLink(requestBodyLink))
         def bookstore = xmlSlurper.parseText(mc.handlings[0].request.body as String)
 
@@ -256,10 +239,10 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: xmlHeaders,
                 requestBody: stringWriter.toString())
 
-        then: "the request code is 500"
+        then: "the invalid request is rejected"
         mc.receivedResponse.code as Integer == HttpServletResponse.SC_BAD_REQUEST
     }
 
@@ -282,10 +265,10 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: xmlHeaders,
                 requestBody: stringWriter.toString())
 
-        then: "the request code is 500"
+        then: "the invalid request is rejected"
         mc.receivedResponse.code as Integer == HttpServletResponse.SC_BAD_REQUEST
     }
 
@@ -297,10 +280,10 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: xmlHeaders,
                 requestBody: simpleXmlWithLink(requestBodyLink))
 
-        then: "the request code is 500"
+        then: "the invalid request is rejected"
         mc.receivedResponse.code as Integer == HttpServletResponse.SC_BAD_REQUEST
     }
 
@@ -312,7 +295,7 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         when: "a request is made and the XML request body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: xmlHeaders,
                 requestBody: body)
         def bookstore = xmlSlurper.parseText(mc.handlings[0].request.body as String)
 
@@ -324,12 +307,12 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         "/bookstore/book/link"                          | 0     | "link"      | "basic"            | simpleXmlWithLink("/xpath/foo/$tenantId/bar")
         "/bookstore//link"                              | 0     | "link"      | "any-child"        | simpleXmlWithLink("/xpath/foo/$tenantId/bar")
         "/bookstore/book/@category"                     | 0     | "@category" | "attribute"        | simpleXmlWithLink("/xpath/foo/$tenantId/bar")
-        "/bookstore/book[1]/link"                       | 1     | "link"      | "first"            | xmlWithMultipleBooks()
-        "/bookstore/book[price>45]/link"                | 2     | "link"      | "element-search"   | xmlWithMultipleBooks()
-        "/bookstore/book[@category='BAKING']/link"      | 0     | "link"      | "attribute-search" | xmlWithMultipleBooks()
-        "/bookstore/book[not(@category='FLIGHT')]/link" | 0     | "link"      | "function-not"     | xmlWithMultipleBooks()
-        "/bookstore/book[last()]/link"                  | 3     | "link"      | "function-last"    | xmlWithMultipleBooks()
-        "//link[@*]"                                    | 3     | "link"      | "attribute-any"    | xmlWithMultipleBooks()
+        "/bookstore/book[1]/link"                       | 1     | "link"      | "first"            | xmlWithMultipleBooks("/xpath/foo/$tenantId/bar")
+        "/bookstore/book[price>45]/link"                | 2     | "link"      | "element-search"   | xmlWithMultipleBooks("/xpath/foo/$tenantId/bar")
+        "/bookstore/book[@category='BAKING']/link"      | 0     | "link"      | "attribute-search" | xmlWithMultipleBooks("/xpath/foo/$tenantId/bar")
+        "/bookstore/book[not(@category='FLIGHT')]/link" | 0     | "link"      | "function-not"     | xmlWithMultipleBooks("/xpath/foo/$tenantId/bar")
+        "/bookstore/book[last()]/link"                  | 3     | "link"      | "function-last"    | xmlWithMultipleBooks("/xpath/foo/$tenantId/bar")
+        "//link[@*]"                                    | 3     | "link"      | "attribute-any"    | xmlWithMultipleBooks("/xpath/foo/$tenantId/bar")
     }
 
     @Unroll
@@ -340,8 +323,8 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         when: "a request is made and the XML request body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
-                requestBody: xmlWithMultipleBooks())
+                headers: xmlHeaders,
+                requestBody: xmlWithMultipleBooks("/xpath/foo/$tenantId/bar"))
         def bookstore = xmlSlurper.parseText(mc.handlings[0].request.body as String)
 
         then: "the request body link is modified"
@@ -374,7 +357,7 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         when: "a request is made and the XML request body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: xmlHeaders,
                 requestBody: stringWriter.toString())
         def bookstore = xmlSlurper.parseText(mc.handlings[0].request.body as String)
                 .declareNamespace(x: 'http://www.groovy-lang.org')
@@ -406,7 +389,7 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         when: "a request is made and the XML request body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: xmlHeaders,
                 requestBody: stringWriter.toString())
         def bookstore = xmlSlurper.parseText(mc.handlings[0].request.body as String)
 
@@ -414,67 +397,4 @@ class UriStripperRequestLinkResourceXmlTest extends ReposeValveTest {
         bookstore.book."link-a" == "/multi-url-a/multi-url-b/bar"
         bookstore.book."link-b" == "/multi-url-a/multi-url-b/bar"
     }
-
-    def simpleXmlWithLink(String requestBodyLink) {
-        def stringWriter = new StringWriter()
-        def xmlBuilder = new MarkupBuilder(stringWriter)
-
-        xmlBuilder.setDoubleQuotes(true)
-        xmlBuilder.mkp.xmlDeclaration(version: "1.0", encoding: "UTF-8")
-        xmlBuilder.bookstore {
-            book(category: requestBodyLink) {
-                title lang: 'en', 'Everyday French'
-                author 'Some person'
-                year 2001
-                price 20.00
-                link requestBodyLink
-            }
-        }
-
-        stringWriter.toString()
-    }
-
-    def xmlWithMultipleBooks() {
-        def stringWriter = new StringWriter()
-        def xmlBuilder = new MarkupBuilder(stringWriter)
-
-        xmlBuilder.setDoubleQuotes(true)
-        xmlBuilder.mkp.xmlDeclaration(version: "1.0", encoding: "UTF-8")
-        xmlBuilder.bookstore {
-            book(category: 'BAKING') {
-                title lang: 'en', 'Everyday French'
-                author 'Some person'
-                year 2001
-                price 20.00
-                link '/xpath/foo/$tenantId/bar'
-            }
-            book(category: 'FLIGHT') {
-                title lang: 'en', 'Flying Airplanes'
-                author 'That other person'
-                year 2004
-                price 39.99
-                link '/xpath/foo/$tenantId/bar'
-            }
-            book(category: 'FLIGHT') {
-                title lang: 'en', 'Sick Tricks for Planes'
-                author 'Ed'
-                author 'Edd'
-                author 'Eddy'
-                year 2000
-                price 59.95
-                link '/xpath/foo/$tenantId/bar'
-            }
-            book(category: 'FLIGHT') {
-                title lang: 'en', 'Flying More Airplanes'
-                author 'That other person'
-                year 2006
-                price 39.99
-                link lang: 'en', '/xpath/foo/$tenantId/bar'
-            }
-        }
-
-        stringWriter.toString()
-    }
 }
-
-

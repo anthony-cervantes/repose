@@ -19,37 +19,14 @@
  */
 package features.filters.uristripper
 
-import groovy.json.JsonBuilder
-import groovy.json.JsonSlurper
 import spock.lang.Tag
 import org.openrepose.commons.utils.http.media.MimeType
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import spock.lang.Unroll
 
 @Tag("scaffold.category.Filters")
-class UriStripperRequestLinkResourceJsonTest extends ReposeValveTest {
-
-    def static String tenantId = "94828347"
-    def static jsonSlurper = new JsonSlurper()
-    def static requestHeaders = ["Content-Type": MimeType.APPLICATION_JSON.toString()]
-    def jsonBuilder
-
+class UriStripperRequestLinkResourceJsonTest extends UriStripperJsonSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/linkresource/request/json", params)
-        repose.enableDebug()
-        repose.start()
-        waitUntilReadyToServiceRequests()
-    }
-
-    def setup() {
-        jsonBuilder = new JsonBuilder()
+        startUriStripper('linkresource/request/json')
     }
 
     def "when the uri does not match the configured uri-path-regex, the request body should not be modified"() {
@@ -64,7 +41,7 @@ class UriStripperRequestLinkResourceJsonTest extends ReposeValveTest {
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: jsonHeaders,
                 requestBody: jsonBuilder.toString())
 
         and: "the received request JSON is parsed"
@@ -87,7 +64,7 @@ class UriStripperRequestLinkResourceJsonTest extends ReposeValveTest {
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: method,
-                headers: requestHeaders,
+                headers: jsonHeaders,
                 requestBody: jsonBuilder.toString())
 
         and: "the received request JSON is parsed"
@@ -130,7 +107,7 @@ class UriStripperRequestLinkResourceJsonTest extends ReposeValveTest {
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: jsonHeaders,
                 requestBody: jsonBuilder.toString())
 
         and: "the received request JSON is parsed"
@@ -150,7 +127,7 @@ class UriStripperRequestLinkResourceJsonTest extends ReposeValveTest {
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: jsonHeaders,
                 requestBody: jsonBuilder.toString())
 
         then: "the request body is not modified"

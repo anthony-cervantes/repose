@@ -19,35 +19,14 @@
  */
 package features.filters.uristripper
 
-import groovy.json.JsonBuilder
 import spock.lang.Tag
-import org.openrepose.commons.utils.http.media.MimeType
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 
 import jakarta.servlet.http.HttpServletResponse
 
 @Tag("scaffold.category.Filters")
-class UriStripperRequestLinkResourceJsonMismatchFailTest extends ReposeValveTest {
-
-    def static String tenantId = "94828347"
-    def static requestHeaders = ["Content-Type": MimeType.APPLICATION_JSON.toString()]
-    def jsonBuilder
-
+class UriStripperRequestLinkResourceJsonMismatchFailTest extends UriStripperJsonSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/linkresource/request/json/mismatchfail", params)
-        repose.start()
-        waitUntilReadyToServiceRequests()
-    }
-
-    def setup() {
-        jsonBuilder = new JsonBuilder()
+        startUriStripper('linkresource/request/json/mismatchfail')
     }
 
     def "when configured to fail on mismatch, Repose returns a 500 if the token index is too high for the link"() {
@@ -62,7 +41,7 @@ class UriStripperRequestLinkResourceJsonMismatchFailTest extends ReposeValveTest
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: jsonHeaders,
                 requestBody: jsonBuilder.toString())
 
         then: "the response code is 500"
@@ -79,7 +58,7 @@ class UriStripperRequestLinkResourceJsonMismatchFailTest extends ReposeValveTest
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: jsonHeaders,
                 requestBody: jsonBuilder.toString())
 
         then: "the response code is 500"
