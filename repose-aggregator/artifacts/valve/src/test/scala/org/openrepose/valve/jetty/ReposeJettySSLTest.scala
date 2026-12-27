@@ -30,9 +30,7 @@ import org.apache.http.impl.client.HttpClients
 import org.apache.http.ssl.SSLContexts
 import org.junit.runner.RunWith
 import org.openrepose.core.container.config.{SslCipherConfiguration, SslConfiguration, SslProtocolConfiguration}
-import org.openrepose.core.spring.CoreSpringProvider
-import org.openrepose.valve.SpringContextResetter
-import org.scalatest.BeforeAndAfterAll
+import org.openrepose.valve.ValveSpringContext
 import org.scalatest.funspec.AnyFunSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.junit.JUnitRunner
@@ -41,22 +39,12 @@ import scala.jdk.CollectionConverters._
 import scala.util.Using
 
 @RunWith(classOf[JUnitRunner])
-class ReposeJettySSLTest extends AnyFunSpec with Matchers with BeforeAndAfterAll {
-  private val provider = CoreSpringProvider.getInstance()
+class ReposeJettySSLTest extends AnyFunSpec with Matchers with ValveSpringContext {
   private val defaultEnabledCiphers = SSLContext.getDefault.createSSLEngine().getEnabledCipherSuites.toList
   private val sslContext = SSLContexts.custom().loadTrustMaterial(TrustSelfSignedStrategy.INSTANCE).build()
 
-  override protected def beforeAll(): Unit = {
-    super.beforeAll()
-    SpringContextResetter.resetContext()
-    val keystore = Paths.get(getClass.getResource("/valveTesting/sslTesting/server.jks").toURI)
-    provider.initializeCoreContext(keystore.getParent.toString, false)
-  }
-
-  override protected def afterAll(): Unit = {
-    try SpringContextResetter.resetContext()
-    finally super.afterAll()
-  }
+  override protected def configRoot: String =
+    Paths.get(getClass.getResource("/valveTesting/sslTesting/server.jks").toURI).getParent.toString
 
   private def withServer(config: SslConfiguration)(check: Int => Unit): Unit = {
     val node = provider.getNodeContext("node")

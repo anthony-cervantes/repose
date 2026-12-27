@@ -27,18 +27,16 @@ import org.junit.runner.RunWith
 import org.mockito.ArgumentMatchers.{any, anyBoolean}
 import org.mockito.Mockito.{never, verify, when}
 import org.openrepose.core.container.config.SslConfiguration
-import org.openrepose.core.spring.{CoreSpringProvider, ReposeSpringProperties}
-import org.openrepose.valve.SpringContextResetter
+import org.openrepose.core.spring.ReposeSpringProperties
+import org.openrepose.valve.ValveSpringContext
 import org.openrepose.valve.jetty.ReposeJettyServer.ServerInitializationException
-import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funspec.AnyFunSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
 
 @RunWith(classOf[JUnitRunner])
-class ReposeJettyServerTest extends AnyFunSpec with Matchers with MockitoSugar with BeforeAndAfterAll {
-  private val provider = CoreSpringProvider.getInstance()
+class ReposeJettyServerTest extends AnyFunSpec with Matchers with MockitoSugar with ValveSpringContext {
   private val httpPort = Some(10234)
   private val httpsPort = Some(10235)
   private val sslConfig = {
@@ -47,17 +45,6 @@ class ReposeJettyServerTest extends AnyFunSpec with Matchers with MockitoSugar w
     ssl.setKeystoreFilename(new java.io.File(getClass.getResource("/valveTesting/sslTesting/server.jks").toURI).getAbsolutePath)
     ssl.setKeystorePassword("password")
     Some(ssl)
-  }
-
-  override protected def beforeAll(): Unit = {
-    super.beforeAll()
-    SpringContextResetter.resetContext()
-    provider.initializeCoreContext("/config/root", false)
-  }
-
-  override protected def afterAll(): Unit = {
-    try SpringContextResetter.resetContext()
-    finally super.afterAll()
   }
 
   private def withServer(http: Option[Int] = httpPort,

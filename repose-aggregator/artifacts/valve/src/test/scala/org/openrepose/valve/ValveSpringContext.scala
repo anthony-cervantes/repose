@@ -21,17 +21,26 @@ package org.openrepose.valve
 
 import org.apache.commons.lang3.reflect.FieldUtils
 import org.openrepose.core.spring.CoreSpringProvider
-import org.springframework.context.annotation.AnnotationConfigApplicationContext
+import org.scalatest.{BeforeAndAfterAll, Suite}
+import org.springframework.context.ConfigurableApplicationContext
 
-/**
-  * Created by adrian on 10/28/16.
-  */
-object SpringContextResetter {
-  def resetContext() = {
-    val provider: CoreSpringProvider = CoreSpringProvider.getInstance
-    if (FieldUtils.readField(provider, "configured", true).asInstanceOf[Boolean]) {
+trait ValveSpringContext extends BeforeAndAfterAll { this: Suite =>
+  protected val provider: CoreSpringProvider = CoreSpringProvider.getInstance()
+
+  protected def configRoot: String = "/config/root"
+
+  override protected def beforeAll(): Unit = {
+    super.beforeAll()
+    provider.initializeCoreContext(configRoot, false)
+  }
+
+  override protected def afterAll(): Unit = {
+    try provider.getCoreContext.asInstanceOf[ConfigurableApplicationContext].close()
+    finally {
+      // Tests run several independently configured Valve instances in one JVM.
       FieldUtils.writeField(provider, "configured", false, true)
-      FieldUtils.readField(provider, "coreContext", true).asInstanceOf[AnnotationConfigApplicationContext].close()
+      FieldUtils.writeField(provider, "coreContext", null, true)
+      super.afterAll()
     }
   }
 }

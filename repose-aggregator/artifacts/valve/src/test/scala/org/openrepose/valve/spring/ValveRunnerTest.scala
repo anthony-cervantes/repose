@@ -25,6 +25,7 @@ import javax.management.{JMX, ObjectName}
 import org.junit.runner.RunWith
 import org.openrepose.core.container.config.ContainerConfiguration
 import org.openrepose.core.systemmodel.config.SystemModel
+import org.openrepose.valve.ValveSpringContext
 import org.openrepose.valve.jetty.ReposeJettyServer
 import org.openrepose.valve.jmx.ValvePortMXBean
 import org.scalatest.funspec.AnyFunSpec
@@ -41,7 +42,7 @@ class ValveRunnerTest extends ValveRunnerSpec(testMode = false)
 @RunWith(classOf[JUnitRunner])
 class ValveTestModeRunnerTest extends ValveRunnerSpec(testMode = true)
 
-abstract class ValveRunnerSpec(testMode: Boolean) extends AnyFunSpec with Matchers {
+abstract class ValveRunnerSpec(testMode: Boolean) extends AnyFunSpec with Matchers with ValveSpringContext {
   private val mbs = ManagementFactory.getPlatformMBeanServer
   private val beanName = new ObjectName(ValvePortMXBean.OBJECT_NAME)
 
