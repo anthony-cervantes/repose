@@ -26,28 +26,11 @@ import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
 import spock.lang.Unroll
 
-import static org.hamcrest.Matchers.equalTo
-import static org.junit.Assert.assertThat
-
-/**
- * Created by jennyvo on 7/30/14.
- */
 @Tag("scaffold.category.Filters")
 class GlobalRateLimitingTest extends ReposeValveTest {
     final handler = { return new Response(200, "OK") }
 
     final Map<String, String> userHeaderDefault = ["X-PP-User": "user"]
-    final Map<String, String> groupHeaderDefault = ["X-PP-Groups": "customer"]
-    final Map<String, String> acceptHeaderDefault = ["Accept": "application/xml"]
-
-    static int userCount = 0;
-
-    String getNewUniqueUser() {
-
-        String name = "user-${userCount}"
-        userCount++;
-        return name;
-    }
 
     def setupSpec() {
         deproxy = new Deproxy()
@@ -72,8 +55,8 @@ class GlobalRateLimitingTest extends ReposeValveTest {
                         headers: userHeaderDefault + ['X-PP-Groups': 'all-limits-small'], defaultHandler: handler)
 
                 then: "the request is not rate-limited, and passes to the origin service"
-                assertThat(messageChain.receivedResponse.code, equalTo("200"))
-                assertThat(messageChain.handlings.size(), equalTo(1))
+                assert messageChain.receivedResponse.code == "200"
+                assert messageChain.handlings.size() == 1
         }
 
         when: "the user hit the rate-limit"
@@ -86,7 +69,6 @@ class GlobalRateLimitingTest extends ReposeValveTest {
 
     def "When Run with different users, hit the same resource, global limit share between users"() {
         given: "the rate-limit has not been reached"
-        //waitForLimitReset
         sleep(60000)
         def group = "customer"
         def headers1 = ['X-PP-User': "user1", 'X-PP-Groups': group]
@@ -99,8 +81,8 @@ class GlobalRateLimitingTest extends ReposeValveTest {
                         headers: headers1, defaultHandler: handler)
 
                 then: "the request is not rate-limited, and passes to the origin service"
-                assertThat(messageChain.receivedResponse.code, equalTo("200"))
-                assertThat(messageChain.handlings.size(), equalTo(1))
+                assert messageChain.receivedResponse.code == "200"
+                assert messageChain.handlings.size() == 1
         }
 
         (1..3).each {
@@ -110,8 +92,8 @@ class GlobalRateLimitingTest extends ReposeValveTest {
                         headers: headers2, defaultHandler: handler)
 
                 then: "the request is not rate-limited, and passes to the origin service"
-                assertThat(messageChain.receivedResponse.code, equalTo("200"))
-                assertThat(messageChain.handlings.size(), equalTo(1))
+                assert messageChain.receivedResponse.code == "200"
+                assert messageChain.handlings.size() == 1
         }
 
         when: "user1 hit the same resource, rate limitted"
