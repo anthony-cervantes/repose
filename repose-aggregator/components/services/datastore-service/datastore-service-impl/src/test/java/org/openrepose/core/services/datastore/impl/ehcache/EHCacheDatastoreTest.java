@@ -21,27 +21,29 @@ package org.openrepose.core.services.datastore.impl.ehcache;
 
 import net.sf.ehcache.Cache;
 import net.sf.ehcache.CacheManager;
-import net.sf.ehcache.Ehcache;
-import net.sf.ehcache.Element;
 import net.sf.ehcache.config.CacheConfiguration;
 import net.sf.ehcache.config.Configuration;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
-import org.mockito.ArgumentCaptor;
+import org.openrepose.core.services.datastore.types.PatchableSet;
+import org.openrepose.core.services.datastore.types.SetPatch;
 import org.openrepose.core.services.datastore.types.StringValue;
 
 import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static java.util.concurrent.TimeUnit.DAYS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.junit.Assert.*;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.*;
 
 public class EHCacheDatastoreTest {
 
@@ -205,32 +207,56 @@ public class EHCacheDatastoreTest {
     }
 
     @Test
-    public void patch_shouldSetTtl() throws Exception {
-        Ehcache cache = mock(Ehcache.class);
-        EHCacheDatastore datastore = new EHCacheDatastore(cache);
-        ArgumentCaptor<Element> captor = ArgumentCaptor.forClass(Element.class);
-        datastore.patch("key", new StringValue.Patch("some value"), 10, SECONDS);
-        verify(cache).putIfAbsent(captor.capture());
-        assertThat(captor.getValue().getTimeToIdle(), equalTo(10));
+    public void patchExtendsButNeverShortensTheLifetime() {
+        datastore.patch("key", new StringValue.Patch("a"), 10, SECONDS);
+        assertEquals(10, cache.get("key").getTimeToIdle());
+        assertThat(cache.get("key").getTimeToLive(), greaterThanOrEqualTo(10));
+
+        datastore.patch("key", new StringValue.Patch("b"), 20, SECONDS);
+        datastore.patch("key", new StringValue.Patch("c"), 10, SECONDS);
+        assertEquals(20, cache.get("key").getTimeToIdle());
+        assertThat(cache.get("key").getTimeToLive(), greaterThanOrEqualTo(20));
     }
 
     @Test
-    public void patch_shouldRaiseTtl_ifHigher() throws Exception {
-        Ehcache cache = mock(Ehcache.class);
-        Element returnedElement = new Element("key", new StringValue(""));
-        when(cache.putIfAbsent(any(Element.class))).thenReturn(returnedElement);
-        EHCacheDatastore datastore = new EHCacheDatastore(cache);
-        datastore.patch("key", new StringValue.Patch("some value"), 10, SECONDS);
-        assertThat(returnedElement.getTimeToIdle(), equalTo(10));
+    public void zeroLifetimeClearsBothTimeouts() {
+        datastore.patch("key", new StringValue.Patch("a"), 10, SECONDS);
+        datastore.patch("key", new StringValue.Patch("b"), 0, SECONDS);
+        assertEquals(0, cache.get("key").getTimeToIdle());
+        assertEquals(0, cache.get("key").getTimeToLive());
     }
 
     @Test
-    public void patch_ttlShouldBeReset() throws Exception {
-        Ehcache cache = mock(Ehcache.class);
-        Element returnedElement = new Element("key", new StringValue(""));
-        when(cache.putIfAbsent(any(Element.class))).thenReturn(returnedElement);
-        EHCacheDatastore datastore = new EHCacheDatastore(cache);
-        datastore.patch("key", new StringValue.Patch("some value"), 10, SECONDS);
-        assertThat(returnedElement.getTimeToLive(), greaterThanOrEqualTo(10));
+    public void aFailedPatchReleasesTheKey() {
+        assertThrows(IllegalStateException.class, () -> datastore.patch("key", () -> {
+            throw new IllegalStateException("failed to create the value");
+        }));
+        assertFalse(cache.isWriteLockedByCurrentThread("key"));
+        assertNull(datastore.get("key"));
+    }
+
+    @Test
+    public void concurrentTokenPatchesReturnIndependentSnapshots() throws Exception {
+        int clients = 50;
+        var start = new CyclicBarrier(clients);
+        var updates = new ArrayList<Future<PatchableSet<?>>>();
+        try (var pool = Executors.newFixedThreadPool(clients)) {
+            for (int i = 0; i < clients; i++) {
+                var token = new SetPatch<>("token-" + i);
+                var worker = new EHCacheDatastore(cache);
+                updates.add(pool.submit(() -> {
+                    start.await(30, SECONDS);
+                    return (PatchableSet<?>) worker.patch("user", token, 1, DAYS);
+                }));
+            }
+        }
+
+        var sizes = new HashSet<Integer>();
+        for (var update : updates) {
+            int size = update.get().size();
+            assertTrue("Unexpected token count " + size, size > 0 && size <= clients);
+            assertTrue("Duplicate token count " + size, sizes.add(size));
+        }
+        assertEquals(clients, ((PatchableSet<?>) datastore.get("user")).size());
     }
 }

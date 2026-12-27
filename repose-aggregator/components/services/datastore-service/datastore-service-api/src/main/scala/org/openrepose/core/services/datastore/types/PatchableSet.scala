@@ -24,9 +24,6 @@ import org.openrepose.core.services.datastore.distributed.SerializablePatch
 
 import scala.collection.mutable
 
-/**
-  * Created by adrian on 1/21/16.
-  */
 class PatchableSet[A] extends mutable.AbstractSet[A] with mutable.Set[A] with Serializable
   with Patchable[PatchableSet[A], SetPatch[A]] {
   private val elements = mutable.HashSet.empty[A]
@@ -37,10 +34,8 @@ class PatchableSet[A] extends mutable.AbstractSet[A] with mutable.Set[A] with Se
   override def clear(): Unit = elements.clear()
 
   override def applyPatch(patch: SetPatch[A]): PatchableSet[A] = {
-    val returnedSet = PatchableSet(this.toList: _*)
-    this.add(patch.patchValue)
-    returnedSet.add(patch.patchValue)
-    returnedSet
+    elements.addOne(patch.patchValue)
+    PatchableSet.empty[A] ++= elements
   }
 }
 

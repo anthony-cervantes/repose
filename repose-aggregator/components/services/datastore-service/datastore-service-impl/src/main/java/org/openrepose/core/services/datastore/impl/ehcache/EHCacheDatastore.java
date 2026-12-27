@@ -80,34 +80,41 @@ public class EHCacheDatastore implements Datastore {
 
     @Override
     public Serializable patch(String key, Patch patch, int ttl, TimeUnit timeUnit) {
-        Serializable potentialNewValue = (Serializable) patch.newFromPatch();
-        Element element = new Element(key, potentialNewValue);
-        Element currentElement = ehCacheInstance.putIfAbsent(element);
-        Serializable returnValue;
-
-        if (currentElement == null) {
-            returnValue = SerializationUtils.clone(potentialNewValue);
-            currentElement = element;
-        } else {
-            returnValue = (Serializable) ((Patchable) currentElement.getValue()).applyPatch(patch);
+        // Managers can return different datastore wrappers for the same cache.
+        // Hold the cache's key lock through the update and its returned snapshot.
+        ehCacheInstance.acquireWriteLockOnKey(key);
+        try {
+            Element element = ehCacheInstance.get(key);
+            Serializable result;
+            if (element == null) {
+                Serializable value = (Serializable) patch.newFromPatch();
+                result = SerializationUtils.clone(value);
+                element = new Element(key, value);
+                ehCacheInstance.put(element);
+            } else {
+                result = (Serializable) ((Patchable) element.getValue()).applyPatch(patch);
+            }
+            extendLifetime(element, ttl, timeUnit);
+            return result;
+        } finally {
+            ehCacheInstance.releaseWriteLockOnKey(key);
         }
+    }
 
-        //todo: setting ttl can die once we move to tti
+    private static void extendLifetime(Element element, int ttl, TimeUnit timeUnit) {
         if (ttl == 0) {
-            currentElement.setTimeToLive(0);
-            currentElement.setTimeToIdle(0);
+            element.setTimeToLive(0);
+            element.setTimeToIdle(0);
         } else if (ttl > 0) {
-            int convertedTtl = (int) TimeUnit.SECONDS.convert(ttl, timeUnit);
-            int currentLifeSpan = (int) TimeUnit.SECONDS.convert(System.currentTimeMillis() - currentElement.getCreationTime(), TimeUnit.MILLISECONDS);
-            if ((currentLifeSpan + convertedTtl) > currentElement.getTimeToLive()) {
-                currentElement.setTimeToLive(currentLifeSpan + convertedTtl);
+            int seconds = (int) timeUnit.toSeconds(ttl);
+            int age = (int) TimeUnit.MILLISECONDS.toSeconds(System.currentTimeMillis() - element.getCreationTime());
+            if (age + seconds > element.getTimeToLive()) {
+                element.setTimeToLive(age + seconds);
             }
-            if (convertedTtl > currentElement.getTimeToIdle()) {
-                currentElement.setTimeToIdle(convertedTtl);
+            if (seconds > element.getTimeToIdle()) {
+                element.setTimeToIdle(seconds);
             }
         }
-
-        return returnValue;
     }
 
     @Override

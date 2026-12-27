@@ -26,11 +26,6 @@ import java.io.Serializable;
 
 /**
  * A simple patchable implementation that works with strings.
- * <p/>
- * Created with IntelliJ IDEA.
- * User: adrian
- * Date: 1/27/14
- * Time: 10:47 AM
  */
 public class StringValue implements Patchable<StringValue, StringValue.Patch>, Serializable {
     private String value;
@@ -47,9 +42,8 @@ public class StringValue implements Patchable<StringValue, StringValue.Patch>, S
      */
     @Override
     public StringValue applyPatch(Patch patch) {
-        String originalValue = value;
-        value = value + patch.newFromPatch().getValue();
-        return new StringValue(originalValue + patch.newFromPatch().getValue());
+        value += patch.newFromPatch().getValue();
+        return new StringValue(value);
     }
 
     public String getValue() {
