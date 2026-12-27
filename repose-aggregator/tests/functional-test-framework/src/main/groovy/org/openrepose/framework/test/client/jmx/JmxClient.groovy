@@ -92,15 +92,6 @@ class JmxClient implements Closeable {
         beans
     }
 
-    Collection<ObjectInstance> getMBeans(domain) {
-        def beans
-        eventually {
-            beans = server.queryMBeans(new ObjectName(domain), null)
-            assert beans
-        }
-        beans
-    }
-
     def getMBeanNames(domain) {
         def beans
         try {

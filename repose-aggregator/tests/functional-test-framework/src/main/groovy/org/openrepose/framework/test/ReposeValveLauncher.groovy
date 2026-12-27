@@ -19,11 +19,15 @@
  */
 package org.openrepose.framework.test
 
+import groovy.transform.PackageScope
 import org.openrepose.commons.config.parser.jaxb.JaxbConfigurationParser
 import org.openrepose.commons.config.resource.impl.BufferedURLConfigurationResource
 import org.openrepose.core.systemmodel.config.SystemModel
 import org.openrepose.framework.test.client.jmx.JmxClient
 
+import javax.management.InstanceNotFoundException
+import javax.management.MBeanServerConnection
+import javax.management.ObjectName
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -47,6 +51,8 @@ class ReposeValveLauncher extends ReposeLauncher {
 
     // Parallel Gradle workers may be running their own Repose instances.
     private static final Set<Process> CHILDREN = ConcurrentHashMap.newKeySet()
+    private static final ObjectName CONFIGURATION_BEANS = new ObjectName(
+        '*:001="org",002="openrepose",003="core",004="services",005="jmx",006="ConfigurationInformation"')
 
     static def DEFAULT_REPOSE_XMX = "1024M"
     static def DEFAULT_REPOSE_XMS = "512M"
@@ -142,7 +148,7 @@ class ReposeValveLauncher extends ReposeLauncher {
             String expectedNode = nodeId ?: singleNodeId()
             print("Waiting for Repose node ${expectedNode} to start: ")
             waitForCondition(clock, "${MAX_STARTUP_TIME}s", '1s') {
-                isReposeNodeUp(expectedNode)
+                isReposeNodeUp(jmx.server, expectedNode)
             }
         }
     }
@@ -216,12 +222,19 @@ class ReposeValveLauncher extends ReposeLauncher {
         return nodes.first().id
     }
 
-    private boolean isReposeNodeUp(String nodeId) {
-        def beans = jmx.getMBeans('*:001="org",002="openrepose",003="core",004="services",005="jmx",006="ConfigurationInformation"')
+    // The startup loop owns the deadline. Each probe must return while JMX is still registering beans.
+    @PackageScope
+    static boolean isReposeNodeUp(MBeanServerConnection server, String nodeId) {
+        def beans = server.queryNames(CONFIGURATION_BEANS, null)
         if (!beans) return false
 
         Object[] arguments = [nodeId]
         String[] signature = [String.class.name]
-        return jmx.server.invoke(beans.first().objectName, 'isNodeReady', arguments, signature)
+        try {
+            return server.invoke(beans.first(), 'isNodeReady', arguments, signature)
+        } catch (InstanceNotFoundException ignored) {
+            // A configuration reload can replace the bean between the query and the invocation.
+            return false
+        }
     }
 }
