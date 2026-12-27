@@ -20,9 +20,15 @@
 package org.openrepose.valve.spring
 
 import java.lang.management.ManagementFactory
+import java.net.URL
 import javax.management.{JMX, ObjectName}
 
 import org.junit.runner.RunWith
+import org.mockito.ArgumentCaptor
+import org.mockito.ArgumentMatchers.{any, eq => matches}
+import org.mockito.Mockito.{mock, timeout, verify}
+import org.openrepose.commons.config.manager.UpdateListener
+import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.container.config.ContainerConfiguration
 import org.openrepose.core.systemmodel.config.SystemModel
 import org.openrepose.valve.ValveSpringContext
@@ -47,12 +53,18 @@ abstract class ValveRunnerSpec(testMode: Boolean) extends AnyFunSpec with Matche
   private val beanName = new ObjectName(ValvePortMXBean.OBJECT_NAME)
 
   private class Fixture {
-    private val service = new FakeConfigService()
+    private val service = mock(classOf[ConfigurationService])
     private val runner = new ValveRunner(service, null, null)
     val result: Future[Int] = Future(runner.run(testMode))
-    private lazy val container = service.getListener[ContainerConfiguration]("container.cfg.xml")
-    private lazy val model = service.getListener[SystemModel]("system-model.cfg.xml")
+    private lazy val container = listener("container.cfg.xml", classOf[ContainerConfiguration])
+    private lazy val model = listener("system-model.cfg.xml", classOf[SystemModel])
     private lazy val ports = JMX.newMBeanProxy(mbs, beanName, classOf[ValvePortMXBean])
+
+    private def listener[T](name: String, configType: Class[T]): UpdateListener[T] = {
+      val registered = ArgumentCaptor.forClass(classOf[UpdateListener[T]])
+      verify(service, timeout(10000)).subscribeTo(matches(name), any[URL], registered.capture(), matches(configType))
+      registered.getValue
+    }
 
     def awaitRegistration(): Unit = {
       container.isInitialized shouldBe false
@@ -100,6 +112,8 @@ abstract class ValveRunnerSpec(testMode: Boolean) extends AnyFunSpec with Matche
     def stop(): Unit = {
       runner.destroy()
       Await.result(result, 5.seconds) shouldBe 0
+      verify(service).unsubscribeFrom("system-model.cfg.xml", model)
+      verify(service).unsubscribeFrom("container.cfg.xml", container)
       runner.getActiveNodes shouldBe empty
       mbs.isRegistered(beanName) shouldBe false
     }

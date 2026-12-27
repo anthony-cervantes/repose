@@ -54,19 +54,8 @@ class SplitHeaderFilterTest extends FunSpec with BeforeAndAfterEach with Mockito
     request = new MockHttpServletRequest()
     response = new MockHttpServletResponse()
 
-    // A mock filter chain with a Servlet that copies headers from the shared response object
-    // into the response object passed to the Servlet.
-    // This is necessary because the response wrapper is used in the filter, but does not copy
-    // in any headers when it wraps a response.
-    // Unfortunately, this couples testing of the Split Header filter with testing of the response
-    // wrapper to some degree.
-    // This could be avoided by either copying headers in the response wrapper, or not using the
-    // response wrapped in the Split Header filter.
-    filterChain = new MockFilterChain(new Servlet() {
-      override def init(config: ServletConfig): Unit = ???
-
-      override def getServletConfig: ServletConfig = ???
-
+    // Simulate headers added downstream, after the filter wraps the response.
+    filterChain = new MockFilterChain(new GenericServlet() {
       override def service(req: ServletRequest, res: ServletResponse): Unit = {
         response.getHeaderNames.asScala foreach { headerName =>
           response.getHeaders(headerName).asScala foreach { headerValue =>
@@ -74,10 +63,6 @@ class SplitHeaderFilterTest extends FunSpec with BeforeAndAfterEach with Mockito
           }
         }
       }
-
-      override def getServletInfo: String = ???
-
-      override def destroy(): Unit = ???
     })
   }
 

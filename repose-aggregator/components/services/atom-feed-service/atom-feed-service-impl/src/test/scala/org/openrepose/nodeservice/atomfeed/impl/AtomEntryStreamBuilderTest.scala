@@ -23,13 +23,13 @@ import java.io.StringWriter
 import org.scalatest.funsuite.{AnyFunSuite => FunSuite}
 import java.net.URI
 import java.util.Date
+import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.openrepose.nodeservice.atomfeed.impl.MockService.Response
 import java.nio.charset.StandardCharsets.UTF_8
 import org.apache.abdera.Abdera
 import org.apache.abdera.model.Feed
-import org.apache.http.client.HttpClient
-import org.apache.http.impl.client.HttpClients
+import org.apache.http.impl.client.{CloseableHttpClient, HttpClients}
 import org.junit.runner.RunWith
 import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito.{reset, times, verify, when}
@@ -52,16 +52,19 @@ class AtomEntryStreamBuilderTest extends FunSuite with BeforeAndAfterEach with M
   val abdera = Abdera.getInstance()
 
   var mockAtomFeedService: MockService = _
-  var httpClient: HttpClient = _
+  var httpClient: CloseableHttpClient = _
   var feed: Feed = _
 
   override def afterEach(): Unit = {
-    Option(httpClient).foreach(_.asInstanceOf[java.io.Closeable].close())
-    Option(mockAtomFeedService).foreach(_.close())
-    super.afterEach()
+    try Option(httpClient).foreach(_.close())
+    finally {
+      try Option(mockAtomFeedService).foreach(_.close())
+      finally super.afterEach()
+    }
   }
 
-  override def beforeEach() = {
+  override def beforeEach(): Unit = {
+    super.beforeEach()
     httpClient = HttpClients.createDefault()
 
     reset(mockAuthRequestFactory)
@@ -96,20 +99,24 @@ class AtomEntryStreamBuilderTest extends FunSuite with BeforeAndAfterEach with M
   test("should throw an exception if authenticating the request takes too long") {
     finishSetup()
 
-    val waitingAuthFactory = Some(new AuthenticatedRequestFactory {
-      override def onInvalidCredentials(): Unit = ???
-
-      override def authenticateRequest(feedReadRequest: FeedReadRequest, context: AuthenticationRequestContext): FeedReadRequest = {
-        // Infinite loop to prove that the Future safeguard actually bounds the authenticator
-        while (true) {
-          Thread.sleep(1000)
-        }
-        feedReadRequest
+    val release = new CountDownLatch(1)
+    val finished = new CountDownLatch(1)
+    when(mockAuthRequestFactory.authenticateRequest(any[FeedReadRequest], any[AuthenticationRequestContext]))
+      .thenAnswer { invocation =>
+        try {
+          release.await()
+          invocation.getArgument[FeedReadRequest](0)
+        } finally finished.countDown()
       }
-    })
 
-    intercept[TimeoutException] {
-      AtomEntryStreamBuilder.build(new URI(mockAtomFeedService.getUrl + "/feed"), httpClient, AuthenticationRequestContextImpl("requestId", "1.0"), waitingAuthFactory, 100 millis)
+    try {
+      intercept[TimeoutException] {
+        AtomEntryStreamBuilder.build(new URI(mockAtomFeedService.getUrl + "/feed"), httpClient,
+          AuthenticationRequestContextImpl("requestId", "1.0"), Some(mockAuthRequestFactory), 100.millis)
+      }
+    } finally {
+      release.countDown()
+      assert(finished.await(10, TimeUnit.SECONDS))
     }
   }
 
