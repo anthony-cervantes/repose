@@ -54,18 +54,11 @@ class MockIdentityV3Service {
     protected AtomicInteger _validateTokenCount = new AtomicInteger(0)
     protected AtomicInteger _generateTokenCount = new AtomicInteger(0)
     protected AtomicInteger _getGroupsCount = new AtomicInteger(0)
-    protected AtomicInteger _getProjectsCount = new AtomicInteger(0)
-    protected AtomicInteger _getCatalogCount = new AtomicInteger(0)
-    protected AtomicInteger _getUserRolesOnDomainCount = new AtomicInteger(0)
 
     void resetCounts() {
-
         _validateTokenCount.set(0)
         _getGroupsCount.set(0)
-        _getProjectsCount.set(0)
         _generateTokenCount.set(0)
-        _getCatalogCount.set(0)
-        _getUserRolesOnDomainCount.set(0)
     }
 
     public int getValidateTokenCount() {
@@ -74,22 +67,10 @@ class MockIdentityV3Service {
 
     public int getGetGroupsCount() {
         return _getGroupsCount.get()
-
     }
 
     public int getGenerateTokenCount() {
         return _generateTokenCount.get()
-
-    }
-
-    public int getGetCatalogCount() {
-        return _getCatalogCount.get()
-
-    }
-
-    public int getGetUserRolesOnDomainCount() {
-        return _getUserRolesOnDomainCount.get()
-
     }
 
     /*
@@ -127,7 +108,6 @@ class MockIdentityV3Service {
     def client_projectid = 1234567
     def client_projectname = "this-is-the-project"
     def client_projectid2 = "openstack-project"
-    def client_projectname2 = "this-is-the-project2"
     def admin_domainid = 'this-is-the-admin-domain'
     def admin_domainname = 'example.com'
     def admin_token = 'this-is-the-admin-token'
@@ -226,7 +206,6 @@ class MockIdentityV3Service {
 
         } else if (isGetCatalogPath(nonQueryPath)) {
             if (method == "GET") {
-                _getCatalogCount.incrementAndGet()
                 def tokenId = request.getHeaders().getFirstValue("X-Subject-Token")
                 return getCatalogHandler(tokenId, request)
             } else {
@@ -248,7 +227,6 @@ class MockIdentityV3Service {
 
             if (isGetUserProjectsCallPath(nonQueryPath)) {
                 if (method == "GET") {
-                    _getProjectsCount.incrementAndGet()
                     def match = (nonQueryPath =~ getGroupsCallPathRegex)
                     def userId = match[0][1]
                     return getProjectsHandler(userId, request)
@@ -261,7 +239,6 @@ class MockIdentityV3Service {
 
             if (isGetUserRolesOnDomainCallPath(nonQueryPath)) {
                 if (method == "GET") {
-                    _getUserRolesOnDomainCount.incrementAndGet()
                     def match = (nonQueryPath =~ getUserRolesOnDomainCallPathRegex)
                     def domainId = match[0][1]
                     def userId = match[0][2]
@@ -275,7 +252,6 @@ class MockIdentityV3Service {
 
             if (isGetUserRolesOnProjectCallPath(nonQueryPath)) {
                 if (method == "GET") {
-                    _getUserRolesOnDomainCount.incrementAndGet()
                     def match = (nonQueryPath =~ getUserRolesOnProjectCallPathRegex)
                     def projectId = match[0][1]
                     def userId = match[0][2]
@@ -764,33 +740,6 @@ class MockIdentityV3Service {
         ],
         "links": {
             "self": "https://identity:35357/v3/users/\${userid}/projects",
-            "previous": null,
-            "next": null
-        }
-    }
-    """
-
-    //get user roles on project
-    def getUserRolesOnProjectTemplate = """
-    {
-        "roles": [
-            {
-                "id": "123454",
-                "links": {
-                    "self": "http://identity:35357/v3/roles/123454"
-                },
-                "name": "--role-name--",
-            },
-            {
-                "id": "123455",
-                "links": {
-                    "self": "http://identity:35357/v3/roles/123455"
-                },
-                "name": "--role-name--"
-            }
-        ],
-        "links": {
-            "self": "http://identity:35357/v3/projects/\${projectid}/users/\${userid}/roles",
             "previous": null,
             "next": null
         }
