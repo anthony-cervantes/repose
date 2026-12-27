@@ -64,14 +64,15 @@ abstract class IdentityCacheInvalidationSpec extends ReposeValveTest {
             (pages.poll() ?: feed.handler).call(request)
         })
 
-        Map params = properties.defaultTemplateParams
+        // Count datastore misses without a second cache in the HTTP client.
+        Map params = properties.defaultTemplateParams + [
+                identityHttpCacheMillis: 0,
+                feedId: isAuthenticatedFeed() ? 'authenticating-feed' : 'non-authenticating-feed'
+        ]
         String filter = isV3() ? 'features/filters/identityv3' : 'features/filters/keystonev2'
         repose.configurationProvider.applyConfigs('common', params)
         repose.configurationProvider.applyConfigs("$filter/common", params)
         repose.configurationProvider.applyConfigs("$filter/atom", params)
-        if (isAuthenticatedFeed()) {
-            repose.configurationProvider.applyConfigs("$filter/atom/wauthenticatedfeed", params)
-        }
         repose.start()
         assert firstPoll.await(15, SECONDS)
 
@@ -133,9 +134,13 @@ abstract class IdentityCacheInvalidationSpec extends ReposeValveTest {
     }
 
     private void publish(Closure<MarkupBuilder> entry) {
-        pages.add(feed.handlerWithEntry(entry))
-        // Verify the reader polls again and gets an empty feed after the single event.
+        // Polling and notification run on different actors. The listener handles entries in
+        // order, so it must finish the invalidation before it starts this unrelated entry.
+        String markerId = 'urn:uuid:2'
+        def marker = feed.atomEntryForTokenInvalidation(id: markerId, token: 'unrelated-token')
+        pages.add(feed.handlerWithEntries([entry, marker]))
         assert expectEmptyPoll().await(15, SECONDS)
+        reposeLogSearch.awaitByString("<atom:id>$markerId</atom:id>", 1, 15, SECONDS)
         assert !reposeLogSearch.searchByString('Feed was unable to be read')
     }
 
