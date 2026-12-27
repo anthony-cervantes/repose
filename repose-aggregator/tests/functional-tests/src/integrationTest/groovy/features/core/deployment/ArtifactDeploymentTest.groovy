@@ -29,7 +29,9 @@ import static com.google.common.io.Files.hash
 class ArtifactDeploymentTest extends ReposeValveTest {
 
     def setupSpec() {
-        repose.configurationProvider.applyConfigs('common', properties.defaultTemplateParams)
+        def params = properties.defaultTemplateParams
+        repose.configurationProvider.applyConfigs('common', params)
+        repose.configurationProvider.applyConfigs('features/core/deployment', params)
     }
 
     private File getDeploymentDir() {
