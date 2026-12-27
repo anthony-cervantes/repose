@@ -22,56 +22,44 @@ package features.filters.keystonev2basicauth
 import org.apache.commons.codec.binary.Base64
 import spock.lang.Tag
 import org.openrepose.commons.utils.http.HttpDate
-import org.openrepose.framework.test.ReposeLogSearch
 import org.openrepose.framework.test.ReposeValveTest
 import org.openrepose.framework.test.mocks.MockIdentityV2Service
 import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
-import scaffold.category.Identity
-import spock.lang.Ignore
+import org.rackspace.deproxy.Header
+import spock.lang.Shared
 import spock.lang.Unroll
 
 import static jakarta.servlet.http.HttpServletResponse.*
 import static jakarta.ws.rs.core.HttpHeaders.*
 import static org.openrepose.commons.utils.http.normal.ExtendedStatusCodes.SC_TOO_MANY_REQUESTS
 
-/**
- * Created by jennyvo on 9/17/14.
- * Basic Auth filter can't be used alone, have to use with client-auth filter
- */
 @Tag("scaffold.category.Identity")
 class BasicAuthStandaloneTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static MockIdentityV2Service fakeIdentityService
-    ReposeLogSearch reposeLogSearch
+    @Shared MockIdentityV2Service fakeIdentityService
 
     def setupSpec() {
         deproxy = new Deproxy()
 
         def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params);
-        repose.configurationProvider.applyConfigs("features/filters/keystonev2basicauth", params);
-        repose.configurationProvider.applyConfigs("features/filters/keystonev2basicauth/onlybasicauth", params);
+        repose.configurationProvider.applyConfigs("common", params)
+        repose.configurationProvider.applyConfigs("features/filters/keystonev2basicauth", params)
+        repose.configurationProvider.applyConfigs("features/filters/keystonev2basicauth/onlybasicauth", params)
 
         repose.start()
 
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
+        deproxy.addEndpoint(properties.targetPort, 'origin service')
         fakeIdentityService = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service', null, fakeIdentityService.handler)
+        deproxy.addEndpoint(properties.identityPort, 'identity service', null, fakeIdentityService.handler)
         fakeIdentityService.checkTokenValid = true
     }
 
     def setup() {
-        fakeIdentityService.with {
-            // This is required to ensure that one piece of the authentication data is changed
-            // so that the cached version in the Akka Client is not used.
-            client_apikey = UUID.randomUUID().toString()
-            client_token = UUID.randomUUID().toString()
-        }
-        reposeLogSearch = new ReposeLogSearch(properties.getLogFile())
+        fakeIdentityService.resetCounts()
+        fakeIdentityService.resetHandlers()
+        fakeIdentityService.client_apikey = UUID.randomUUID().toString()
+        fakeIdentityService.client_token = UUID.randomUUID().toString()
     }
 
     def "when start repose with basic auth, send request without credential"() {
@@ -157,7 +145,6 @@ class BasicAuthStandaloneTest extends ReposeValveTest {
         then: "Request reject if invalid apikey or username"
         mc.receivedResponse.code as Integer == SC_OK
         mc.handlings.size() == 1
-        //mc.receivedResponse.getHeaders().findAll(WWW_AUTHENTICATE).contains("Basic realm=\"RAX-KEY\"")
 
         where:
         authorizationvalue <<
@@ -168,23 +155,27 @@ class BasicAuthStandaloneTest extends ReposeValveTest {
                  "something " + Base64.encodeBase64URLSafeString((":").bytes)]
     }
 
-    // Only the first AUTHORIZATION Basic header will be processed.
-    def "Stop trying to retrieve a token for an HTTP Basic authentication header after a token has been obtained."() {
-        given: "the HTTP Basic authentication header containing the User Name and API Key"
-        def headers = [
-                (AUTHORIZATION): 'Basic ' + Base64.encodeBase64URLSafeString((fakeIdentityService.client_username + ":" + "BAD-API-KEY").bytes),
-                (AUTHORIZATION): 'Basic ' + Base64.encodeBase64URLSafeString((fakeIdentityService.client_username + ":" + fakeIdentityService.client_apikey).bytes),
-                (AUTHORIZATION): 'Basic ' + Base64.encodeBase64URLSafeString(("BAD-USER-NAME" + ":" + fakeIdentityService.client_apikey).bytes)
-        ]
+    def "a valid Basic header obtains one token with #additional extra credentials"() {
+        given:
+        def credentials = fakeIdentityService.client_username + ':' + fakeIdentityService.client_apikey
+        def headers = [new Header(AUTHORIZATION, 'Basic ' + Base64.encodeBase64String(credentials.bytes))]
+        if (additional) {
+            headers << new Header(AUTHORIZATION, 'Basic ' + Base64.encodeBase64String('unused:invalid'.bytes))
+        }
 
-        when: "the request does have an HTTP Basic authentication header with UserName/ApiKey"
-        MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: headers)
+        when:
+        def chain = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: headers)
 
-        then: "then get a token for it"
-        mc.receivedResponse.code as Integer == SC_OK
-        mc.handlings.size() == 1
-        mc.handlings[0].request.headers.getCountByName("X-Auth-Token") == 1
-        mc.handlings[0].request.headers.getFirstValue("X-Auth-Token").equals(fakeIdentityService.client_token)
+        then:
+        chain.receivedResponse.code as int == SC_OK
+        chain.handlings.size() == 1
+        fakeIdentityService.generateTokenCount == 1
+        chain.handlings[0].request.headers.findAll('X-Auth-Token') == [fakeIdentityService.client_token]
+        chain.handlings[0].request.headers.getCountByName(AUTHORIZATION) == 1 + additional
+        !chain.receivedResponse.headers.findAll(WWW_AUTHENTICATE).contains('Basic realm="RAX-KEY"')
+
+        where:
+        additional << [0, 1]
     }
 
     // NOTE: This would normally be removed by a Header Normalization filter.
@@ -202,37 +193,6 @@ class BasicAuthStandaloneTest extends ReposeValveTest {
         mc.handlings.size() == 1
         mc.orphanedHandlings.size() == 0
         !mc.receivedResponse.getHeaders().findAll(WWW_AUTHENTICATE).contains("Basic realm=\"RAX-KEY\"")
-    }
-
-    @Ignore
-    @Unroll("Test username: #username and api key: #password")
-    def "Retrieve a token for an HTTP Basic authentication header with UserName/ApiKey"() {
-        given: "the HTTP Basic authentication header containing the User Name and API Key"
-        fakeIdentityService.with {
-            // This is required to ensure that one piece of the authentication data is changed
-            // so that the cached version in the Akka Client is not used.
-            client_apikey = password
-            client_token = UUID.randomUUID().toString()
-        }
-        def headers = [
-                (AUTHORIZATION): 'Basic ' + Base64.encodeBase64URLSafeString((username + ":" + password).bytes)
-        ]
-
-        when: "the request does have an HTTP Basic authentication header with UserName/ApiKey"
-        MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: headers)
-
-        then: "then get a token for it"
-        mc.receivedResponse.code as Integer == SC_OK
-        mc.handlings.size() == 1
-        mc.handlings[0].request.headers.getCountByName(AUTHORIZATION) == 1
-        mc.handlings[0].request.headers.getCountByName("X-Auth-Token") == 1
-        mc.handlings[0].request.headers.getFirstValue("X-Auth-Token").equals(fakeIdentityService.client_token)
-        mc.orphanedHandlings.size() == 1 // This is the call to the Mock Identity service through deproxy.
-        !mc.receivedResponse.getHeaders().findAll(WWW_AUTHENTICATE).contains("Basic realm=\"RAX-KEY\"")
-
-        where:
-        username                            | password
-        fakeIdentityService.client_username | UUID.randomUUID().toString()
     }
 
     def "Inject header WWW-authenticate when basicauth or other component failed with 401"() {
