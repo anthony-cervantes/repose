@@ -93,7 +93,6 @@ target.hostname=localhost # <9>
 port.finder.port.start=10000 # <10>
 port.finder.port.max=65535 # <11>
 port.finder.port.range=100 # <12>
-port.finder.property.name.worker.id=org.gradle.test.worker # <13>
 ----
 <1> The absolute path of the root directory to run tests under.
 The user running the tests must have permission to read and write in this directory. +
@@ -109,8 +108,9 @@ Doing so enables the build tool to handle cleanup of any test resources.
 <9> The target hostname (usually `localhost`).
 <10> The port number to start at when scanning for open ports.
 <11> The max port number which can be used when scanning for open ports.
-<12> The step size between workers when scanning for open ports.
-<13> The name of a System property the value of which will be used as the worker ID.
+<12> The number of ports each test worker reserves at a time.
+Workers sharing a `test.root.directory` lock separate ranges in `repose-test-ports.lock`.
+They skip busy ports and hold their reservations until the worker JVM exits.
 
 The second requirement is that the *Repose* artifacts (e.g., JARs and EARs) must be placed in the directory specified by the `repose.home` property.
 If they are located elsewhere, the `ReposeValveTest` specification will not work.

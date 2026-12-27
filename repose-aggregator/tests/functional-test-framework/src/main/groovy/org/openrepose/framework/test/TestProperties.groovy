@@ -19,8 +19,15 @@
  */
 package org.openrepose.framework.test
 
+import java.nio.file.Path
+
 class TestProperties {
     private static final Properties SETTINGS = readSettings()
+    static final PortFinder portFinder = new PortFinder(
+        Path.of(SETTINGS.getProperty('test.root.directory', 'build')),
+        SETTINGS.getProperty('port.finder.port.start') as int,
+        SETTINGS.getProperty('port.finder.port.max') as int,
+        SETTINGS.getProperty('port.finder.port.range') as int)
 
     String runDirectory
     String configDirectory
@@ -50,8 +57,6 @@ class TestProperties {
     int collectorTracingPort
     int agentTracingPort
     String targetHostname
-
-    PortFinder portFinder = PortFinder.instance
 
     private static Properties readSettings() {
         def properties = new Properties()
@@ -85,12 +90,6 @@ class TestProperties {
         reposeJar = properties.getProperty('repose.jar')
         reposeVersion = properties.getProperty('repose.version')
         targetHostname = properties.getProperty('target.hostname')
-
-        def workerProperty = properties.getProperty('port.finder.property.name.worker.id')
-        long workerId = System.getProperty(workerProperty, '1') as long
-        portFinder.startPort = properties.getProperty('port.finder.port.start') as int
-        portFinder.maxPort = properties.getProperty('port.finder.port.max') as int
-        portFinder.workerOffset = workerId * (properties.getProperty('port.finder.port.range') as int)
 
         reposePort = portFinder.getNextOpenPort()
         targetPort = portFinder.getNextOpenPort()

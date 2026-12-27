@@ -22,30 +22,65 @@ package org.openrepose.framework.test
 
 import groovy.transform.PackageScope
 
-@Singleton(strict = false)
-class PortFinder {
-    @PackageScope
-    PortFinder() {}
+import java.nio.channels.FileChannel
+import java.nio.channels.OverlappingFileLockException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 
-    int startPort = 10000
-    int maxPort = 65535
-    long workerOffset
+class PortFinder implements Closeable {
+    private final FileChannel reservations
+    private final int startPort
+    private final int maxPort
+    private final int blockSize
     private int scanned
 
+    static PortFinder getInstance() {
+        TestProperties.portFinder
+    }
+
+    @PackageScope
+    PortFinder(Path root, int startPort, int maxPort, int blockSize) {
+        if (startPort < 1 || maxPort > 65535 || startPort > maxPort || blockSize < 1 || blockSize > 65535) {
+            throw new IllegalArgumentException('Invalid test port range or block size')
+        }
+        this.startPort = startPort
+        this.maxPort = maxPort
+        this.blockSize = blockSize
+        Path file = Files.createDirectories(root).resolve('repose-test-ports.lock')
+        reservations = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+    }
+
     synchronized int getNextOpenPort() {
-        // Gradle worker IDs grow across builds. Start inside the configured
-        // range, wrapping once so each port is considered at most once.
-        int count = maxPort - startPort + 1
-        while (scanned < count) {
-            int candidate = startPort + Math.floorMod(workerOffset + scanned++, count)
+        while (scanned <= maxPort - startPort) {
+            int candidate = startPort + scanned
+            if (scanned % blockSize == 0 && !reserve(candidate)) {
+                scanned += blockSize
+                continue
+            }
+            scanned++
             try {
-                // Test binding locally without connecting to an unrelated service.
                 new ServerSocket(candidate).close()
                 return candidate
             } catch (IOException ignored) {
-                // Another service is using this port.
+                // A service outside the test suite is using this port.
             }
         }
         throw new SocketException('Ran out of ports')
+    }
+
+    // Keep the block locked for the worker's lifetime, including the gap
+    // between probing a port and starting the child JVM that binds it.
+    private boolean reserve(int first) {
+        try {
+            reservations.tryLock(first, Math.min(blockSize, maxPort - first + 1), false) != null
+        } catch (OverlappingFileLockException ignored) {
+            false // Another finder in this JVM already owns the block.
+        }
+    }
+
+    @Override
+    void close() {
+        reservations.close()
     }
 }
