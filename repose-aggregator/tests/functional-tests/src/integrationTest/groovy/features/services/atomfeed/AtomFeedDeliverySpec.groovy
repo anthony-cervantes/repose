@@ -36,7 +36,6 @@ import static jakarta.servlet.http.HttpServletResponse.SC_OK
 import static java.nio.charset.StandardCharsets.UTF_8
 
 abstract class AtomFeedDeliverySpec extends ReposeValveTest {
-    Endpoint atomEndpoint
     AtomFeedResponseSimulator feed
 
     protected abstract boolean isReverseRead()
@@ -45,7 +44,6 @@ abstract class AtomFeedDeliverySpec extends ReposeValveTest {
         deproxy = new Deproxy()
         reposeLogSearch.cleanLog()
         feed = new AtomFeedResponseSimulator(properties.atomPort)
-        atomEndpoint = deproxy.addEndpoint(properties.atomPort, 'atom service', null, feed.handler)
         deproxy.addEndpoint(properties.targetPort, 'origin service')
         def identity = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
         deproxy.addEndpoint(properties.identityPort, 'identity service', null, identity.handler)
@@ -65,11 +63,10 @@ abstract class AtomFeedDeliverySpec extends ReposeValveTest {
 
     def "delivers the complete entry to the filter once"() {
         given:
-        startRepose()
         def entry = feed.atomEntryForTokenInvalidation(id: 'urn:uuid:101')
 
         when:
-        atomEndpoint.defaultHandler = feed.handlerWithEntry(entry)
+        startRepose(feed.handlerWithEntry(entry))
 
         then:
         receivedIds(1) == [101]
@@ -79,39 +76,30 @@ abstract class AtomFeedDeliverySpec extends ReposeValveTest {
     }
 
     def "delivers a batch in the configured order"() {
-        given:
-        startRepose()
-
         when:
-        publish(201..210)
+        startRepose(batch(201..210))
 
         then:
         receivedIds(10) == ordered(201..210)
     }
 
     def "orders consecutive batches independently"() {
-        given:
-        startRepose()
-
         when:
-        publish(301..325)
+        def endpoint = startRepose(batch(301..325))
 
         then:
         receivedIds(25) == ordered(301..325)
 
         when:
-        publish(401..425)
+        endpoint.defaultHandler = batch(401..425)
 
         then:
         receivedIds(50) == ordered(301..325) + ordered(401..425)
     }
 
     def "delivers #scenario in the configured order without replaying old entries"() {
-        given:
-        servePages(initial, updated, chunked)
-
         when:
-        startRepose()
+        startPagedFeed(initial, updated, chunked)
 
         then:
         receivedIds(newIds.size()) == ordered(newIds)
@@ -127,9 +115,15 @@ abstract class AtomFeedDeliverySpec extends ReposeValveTest {
         'entries from a chunked response'           | [50..26, 25..1] | [55..51, 50..26, 25..1]         | 55..51 | true
     }
 
-    private void startRepose() {
+    private Endpoint startRepose(Closure<Response> updates, Closure<Response> baseline = feed.handler) {
+        // The first read sets the high water mark, even if it comes after the Valve is ready.
+        def firstRead = new AtomicBoolean(true)
+        def endpoint = deproxy.addEndpoint(properties.atomPort, 'atom service', null, { Request request ->
+            (firstRead.getAndSet(false) ? baseline : updates).call(request)
+        })
         repose.start()
         repose.waitForNon500FromUrl(reposeEndpoint)
+        endpoint
     }
 
     private List<Integer> ordered(List<Integer> ids) {
@@ -143,8 +137,8 @@ abstract class AtomFeedDeliverySpec extends ReposeValveTest {
         }
     }
 
-    private void publish(List<Integer> ids) {
-        atomEndpoint.defaultHandler = feed.handlerWithEntries(ids.collect {
+    private Closure<Response> batch(List<Integer> ids) {
+        feed.handlerWithEntries(ids.collect {
             feed.atomEntryForTokenInvalidation(id: "urn:uuid:$it")
         })
     }
@@ -155,20 +149,19 @@ abstract class AtomFeedDeliverySpec extends ReposeValveTest {
         })
     }
 
-    private void servePages(List<IntRange> initial, List<IntRange> updated, boolean chunked) {
-        // The first read sets the high water mark. Later reads follow the updated feed's next links.
+    private void startPagedFeed(List<IntRange> initial, List<IntRange> updated, boolean chunked) {
         String firstPage = initial ? renderPages(initial).first() : feed.atomFeedWithNoEntries()
         List<String> pages = renderPages(updated)
-        def firstRead = new AtomicBoolean(true)
-        atomEndpoint.defaultHandler = { Request request ->
-            int index = updated.findIndexOf { ids -> request.path.contains("marker=urn:uuid:${ids.first()}") }
-            String body = firstRead.getAndSet(false) ? firstPage : pages[Math.max(0, index)]
-            if (chunked) {
-                def bytes = new ByteArrayOutputStream()
-                BodyWriter.writeBodyChunked(body.getBytes(UTF_8), bytes)
-                return new Response(SC_OK, null, feed.headers + ['Transfer-Encoding': 'chunked'], bytes.toByteArray())
-            }
-            new Response(SC_OK, null, feed.headers, body)
+        Closure<Response> responseFor = { String body ->
+            if (!chunked) return new Response(SC_OK, null, feed.headers, body)
+
+            def bytes = new ByteArrayOutputStream()
+            BodyWriter.writeBodyChunked(body.getBytes(UTF_8), bytes)
+            new Response(SC_OK, null, feed.headers + ['Transfer-Encoding': 'chunked'], bytes.toByteArray())
         }
+        startRepose({ Request request ->
+            int index = updated.findIndexOf { ids -> request.path.contains("marker=urn:uuid:${ids.first()}") }
+            responseFor(pages[Math.max(0, index)])
+        }, { Request ignored -> responseFor(firstPage) })
     }
 }
