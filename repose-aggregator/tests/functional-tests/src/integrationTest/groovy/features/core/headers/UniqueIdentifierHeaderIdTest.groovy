@@ -38,7 +38,6 @@ import spock.lang.Unroll
  */
 @Tag("scaffold.category.Core")
 class UniqueIdentifierHeaderIdTest extends ReposeValveTest {
-    String charset = (('A'..'Z') + ('0'..'9')).join()
     static int originServicePort
     static int reposePort
     static String url

@@ -32,10 +32,7 @@ class OpenTracingServiceHappyPathUdpTest extends ReposeValveTest {
 
     static MockTracerAgent fakeTracer
 
-    def static slurper = new groovy.json.JsonSlurper()
-
     static String TRACING_HEADER = "uber-trace-id"
-
 
     def setupSpec() {
 

@@ -28,8 +28,6 @@ import spock.lang.Unroll
 @Tag("scaffold.category.Core")
 class ConnectionManagementTest extends ReposeValveTest {
 
-    String charset = (('A'..'Z') + ('0'..'9')).join()
-
     def setupSpec() {
 
         deproxy = new Deproxy()

@@ -32,14 +32,10 @@ import spock.lang.Unroll
 class OpenTracingServiceProbabilisticSetToPoint9UdpTest extends ReposeValveTest {
 
     def static originEndpoint
-    def static identityEndpoint
 
     static MockTracerAgent fakeTracer
 
     static String TRACING_HEADER = "uber-trace-id"
-
-    def static slurper = new groovy.json.JsonSlurper()
-
 
     def setupSpec() {
 

@@ -32,7 +32,6 @@ import spock.lang.Unroll
 class ClientAuthNAndApiValidatorDelegableTest extends ReposeValveTest {
 
     def static originEndpoint
-    def static identityEndpoint
 
     def setupSpec() {
 

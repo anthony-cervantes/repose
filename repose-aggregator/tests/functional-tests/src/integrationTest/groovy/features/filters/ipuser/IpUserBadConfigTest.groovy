@@ -27,8 +27,6 @@ import static jakarta.servlet.http.HttpServletResponse.SC_SERVICE_UNAVAILABLE
 
 @Tag("scaffold.category.Filters")
 class IpUserBadConfigTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
 
     def setupSpec() {
         deproxy = new Deproxy()

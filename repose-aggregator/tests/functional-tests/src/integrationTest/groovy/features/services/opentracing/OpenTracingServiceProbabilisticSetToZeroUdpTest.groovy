@@ -37,9 +37,6 @@ class OpenTracingServiceProbabilisticSetToZeroUdpTest extends ReposeValveTest {
 
     static String TRACING_HEADER = "uber-trace-id"
 
-    def static slurper = new groovy.json.JsonSlurper()
-
-
     def setupSpec() {
 
         deproxy = new Deproxy()

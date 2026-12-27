@@ -27,7 +27,6 @@ import org.rackspace.deproxy.Response
 import spock.lang.Ignore
 import spock.lang.Unroll
 
-import static jakarta.servlet.http.HttpServletResponse.SC_INTERNAL_SERVER_ERROR
 import static jakarta.servlet.http.HttpServletResponse.SC_OK
 import static org.openrepose.commons.utils.http.CommonHttpHeader.VIA
 
