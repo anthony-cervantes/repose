@@ -84,7 +84,7 @@ class HttpServletRequestWrapperTest extends FunSpec with BeforeAndAfterEach with
 
     it("tests IllegalStateException is thrown if getReader is already called") {
       val br: BufferedReader = wrappedRequest.getReader
-      val output: String = Stream.continually(br.readLine()).takeWhile(_ != null).mkString
+      val output: String = Iterator.continually(br.readLine()).takeWhile(_ != null).mkString
       output shouldBe "i like pieyummy yummy"
       an[IllegalStateException] should be thrownBy Source.fromInputStream(wrappedRequest.getInputStream).mkString
     }
@@ -99,16 +99,16 @@ class HttpServletRequestWrapperTest extends FunSpec with BeforeAndAfterEach with
   describe("the getReader method") {
     it("tests that the body matches") {
       val br: BufferedReader = wrappedRequest.getReader
-      val output: String = Stream.continually(br.readLine()).takeWhile(_ != null).mkString
+      val output: String = Iterator.continually(br.readLine()).takeWhile(_ != null).mkString
       output shouldBe "i like pieyummy yummy"
     }
 
     it("tests the body is consumed after one call to getReader") {
       val br: BufferedReader = wrappedRequest.getReader
-      val output: String = Stream.continually(br.readLine()).takeWhile(_ != null).mkString
+      val output: String = Iterator.continually(br.readLine()).takeWhile(_ != null).mkString
       output shouldBe "i like pieyummy yummy"
       val br2: BufferedReader = wrappedRequest.getReader
-      val output2: String = Stream.continually(br2.readLine()).takeWhile(_ != null).mkString
+      val output2: String = Iterator.continually(br2.readLine()).takeWhile(_ != null).mkString
       output2 shouldBe ""
     }
 

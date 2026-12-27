@@ -21,18 +21,14 @@ import com.rackspace.com.papi.components.checker.util.HeaderMap
 import net.sf.saxon.s9api.XdmValue
 import net.sf.saxon.s9api.XdmMap
 
-import collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 
 //
 //  Used to keep context about the current request
 //
 case class StepContext(uriLevel : Int = 0, requestHeaders : HeaderMap = new HeaderMap, handler: Option[ResultHandler] = None) {
   def asXdmValue : XdmValue = {
-    val headers : java.util.Map[String, java.util.List[String]] = new java.util.HashMap[String,java.util.List[String]]()
-    requestHeaders.foreach { case (k : String, l : List[String]) =>  headers.put (k, l.asJava) }
-    val jcontext : java.util.Map[String, Object] = new java.util.HashMap[String, Object]()
-    jcontext.put("uriLevel", uriLevel.asInstanceOf[Object])
-    jcontext.put("headers", headers)
-    XdmMap.makeMap(jcontext)
+    val headers = requestHeaders.iterator.map { case (name, values) => name -> values.asJava }.toMap
+    XdmMap.makeMap(Map("uriLevel" -> Int.box(uriLevel), "headers" -> headers.asJava).asJava)
   }
 }

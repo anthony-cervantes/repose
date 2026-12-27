@@ -20,122 +20,44 @@
 package org.openrepose.commons.utils.opentracing
 
 import org.junit.runner.RunWith
-import org.scalatest.funspec.{AnyFunSpec => FunSpec}
-import org.scalatest.matchers.should.Matchers
 import org.openrepose.commons.utils.servlet.http.HttpServletRequestWrapper
+import org.scalatest.funsuite.AnyFunSuite
 import org.scalatestplus.junit.JUnitRunner
-import org.scalatestplus.mockito.MockitoSugar
-import org.scalatest.{BeforeAndAfter}
 import org.springframework.mock.web.MockHttpServletRequest
 
 import scala.jdk.CollectionConverters._
 
 @RunWith(classOf[JUnitRunner])
-class HttpRequestCarrierTest extends FunSpec with Matchers with MockitoSugar with BeforeAndAfter {
-
-  describe("constructor") {
-    it("null wrapper") {
-      val tracerExtractor = new HttpRequestCarrier(null)
-
-      tracerExtractor.headers shouldBe empty
+class HttpRequestCarrierTest extends AnyFunSuite {
+  test("absent, empty and inaccessible request headers have no entries") {
+    val hidden = new MockHttpServletRequest {
+      override def getHeaderNames: java.util.Enumeration[String] = null
     }
-
-    it("empty wrapper") {
-      val servletRequest = new MockHttpServletRequest()
-      val httpServletRequestWrapper = new HttpServletRequestWrapper(servletRequest)
-      val tracerExtractor = new HttpRequestCarrier(httpServletRequestWrapper)
-
-      tracerExtractor.headers shouldBe empty
-    }
-
-    it("two unique headers in wrapper") {
-      val servletRequest = new MockHttpServletRequest()
-      servletRequest.addHeader("content-type", "application/json")
-      servletRequest.addHeader("accept", "application/json")
-      val httpServletRequestWrapper = new HttpServletRequestWrapper(servletRequest)
-      val tracerExtractor = new HttpRequestCarrier(httpServletRequestWrapper)
-
-      tracerExtractor.headers.keySet should contain only("accept", "Content-Type")
-      tracerExtractor.headers("Content-Type") should have size 1
-      tracerExtractor.headers("accept") should have size 1
-    }
-
-    it("two non-unique headers in wrapper") {
-      val servletRequest = new MockHttpServletRequest()
-      servletRequest.addHeader("accept", "application/json")
-      servletRequest.addHeader("accept", "application/xml")
-      val httpServletRequestWrapper = new HttpServletRequestWrapper(servletRequest)
-      val tracerExtractor = new HttpRequestCarrier(httpServletRequestWrapper)
-
-      tracerExtractor.headers.keySet should contain only "accept"
-      tracerExtractor.headers("accept") should have size 2
+    Seq(null, new MockHttpServletRequest, hidden).foreach { request =>
+      val carrier = new HttpRequestCarrier(request)
+      assert(carrier.headers.isEmpty)
+      assert(!carrier.iterator().hasNext)
     }
   }
 
-  describe("iterator") {
-    it("null wrapper") {
-      val tracerExtractor = new HttpRequestCarrier(null)
+  test("extraction exposes all values of each header and preserves duplicates") {
+    val request = new MockHttpServletRequest
+    request.addHeader("content-type", "application/json")
+    request.addHeader("accept", "text/plain")
+    request.addHeader("accept", "application/json")
+    request.addHeader("accept", "text/plain")
+    val carrier = new HttpRequestCarrier(new HttpServletRequestWrapper(request))
+    val expected = Map("Content-Type" -> List("application/json"), "accept" -> List("text/plain", "application/json", "text/plain"))
+    assert(carrier.headers == expected)
+    val values = carrier.iterator().asScala.toList.groupMap(_.getKey)(_.getValue)
+    assert(values == expected)
+  }
 
-      tracerExtractor.headers shouldBe empty
-
-      tracerExtractor.iterator().hasNext shouldBe false
+  test("the extraction carrier rejects header injection") {
+    val request = new MockHttpServletRequest
+    intercept[UnsupportedOperationException] {
+      new HttpRequestCarrier(request).put("X-Trace", "injected")
     }
-
-    it("empty wrapper") {
-      val servletRequest = new MockHttpServletRequest()
-      val httpServletRequestWrapper = new HttpServletRequestWrapper(servletRequest)
-      val tracerExtractor = new HttpRequestCarrier(httpServletRequestWrapper)
-
-      tracerExtractor.headers shouldBe empty
-
-      tracerExtractor.iterator().hasNext shouldBe false
-    }
-
-    it("two unique headers in wrapper") {
-      val servletRequest = new MockHttpServletRequest()
-      servletRequest.addHeader("content-type", "application/json")
-      servletRequest.addHeader("accept", "application/json")
-      val httpServletRequestWrapper = new HttpServletRequestWrapper(servletRequest)
-      val tracerExtractor = new HttpRequestCarrier(httpServletRequestWrapper)
-
-      tracerExtractor.headers.keySet should contain only("accept", "Content-Type")
-      tracerExtractor.headers("Content-Type") should have size 1
-      tracerExtractor.headers("accept") should have size 1
-
-      tracerExtractor.iterator().hasNext shouldBe true
-
-      var numberOfEntries = 0
-      for (entry <- tracerExtractor.asScala) {
-        println(s"no uniques entry: $entry")
-        numberOfEntries += 1
-      }
-
-      numberOfEntries shouldBe 2
-    }
-
-    it("two non-unique headers in wrapper") {
-      val servletRequest = new MockHttpServletRequest()
-      servletRequest.addHeader("accept", "application/json")
-      servletRequest.addHeader("accept", "application/xml")
-      val httpServletRequestWrapper = new HttpServletRequestWrapper(servletRequest)
-      val tracerExtractor = new HttpRequestCarrier(httpServletRequestWrapper)
-
-      tracerExtractor.headers.keySet should contain only "accept"
-      tracerExtractor.headers("accept") should have size 2
-
-      tracerExtractor.iterator().hasNext shouldBe true
-
-      var duplicateHeaderCounter = 0
-      var numberOfEntries = 0
-
-      for (entry <- tracerExtractor.asScala) {
-        if (entry.getKey == "accept") duplicateHeaderCounter += 1
-        println(s"non-uniques wrapper $entry")
-        numberOfEntries += 1
-      }
-
-      duplicateHeaderCounter shouldBe 2
-      numberOfEntries shouldBe 2
-    }
+    assert(request.getHeader("X-Trace") == null)
   }
 }

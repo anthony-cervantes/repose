@@ -44,13 +44,11 @@ import scala.io.Source
 @RunWith(classOf[JUnitRunner])
 class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach with Matchers with MockitoSugar {
 
-  val modePermutations: Array[(ResponseMode, ResponseMode)] =
-    for (headerMode <- ResponseMode.values(); bodyMode <- ResponseMode.values()) yield (headerMode, bodyMode)
-
-  val modePermutationsMutable: Seq[(ResponseMode, ResponseMode)] =
-  for (headerMode <- ResponseMode.values(); bodyMode <- ResponseMode.values()
-    if headerMode == ResponseMode.MUTABLE || bodyMode == ResponseMode.MUTABLE)
-      yield (headerMode, bodyMode)
+  private val modes = ResponseMode.values().toList
+  private val modePermutations = for (header <- modes; body <- modes) yield (header, body)
+  private val modePermutationsMutable = modePermutations.filter { case (header, body) =>
+    header == ResponseMode.MUTABLE || body == ResponseMode.MUTABLE
+  }
 
   var originalResponse: MockHttpServletResponse = _
   var listAppender: ListAppender = _

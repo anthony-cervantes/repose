@@ -50,21 +50,15 @@ trait HttpDelegationManager {
     * @return a [[HttpDelegationHeader]] containing each parsed component
     */
   def parseDelegationHeader(delegationHeaderValue: String): Try[HttpDelegationHeader] = {
-    // TODO: Performance concern due to negative lookahead in the message
-    val parsingRegex = """^\s*status_code=(\d\d\d)`component=(.*)`message=((?:(?!;q=).)*)(?:;q=((?:\d+(?:\.\d*)?)|(?:\.\d+)))?\s*$""".r("statusCode", "component", "message", "quality")
-
-    parsingRegex.findFirstMatchIn(delegationHeaderValue) match {
-      case Some(regexMatch) =>
-        Try(
-          new HttpDelegationHeader(
-            regexMatch.group("statusCode").toInt,
-            regexMatch.group("component"),
-            regexMatch.group("message"),
-            Option(regexMatch.group("quality")).map(_.toDouble).getOrElse(1.0)
-          )
-        )
-      case None =>
+    delegationHeaderValue match {
+      case HttpDelegationManager.Header(statusCode, component, message, quality) =>
+        Try(HttpDelegationHeader(statusCode.toInt, component, message, Option(quality).fold(1.0)(_.toDouble)))
+      case _ =>
         Failure(new ParseException("The delegation header value could not be parsed", -1))
     }
   }
+}
+
+object HttpDelegationManager {
+  private val Header = """^\s*status_code=(\d\d\d)`component=(.*)`message=((?:(?!;q=).)*)(?:;q=((?:\d+(?:\.\d*)?)|(?:\.\d+)))?\s*$""".r
 }
