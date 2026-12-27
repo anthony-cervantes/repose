@@ -19,60 +19,30 @@
  */
 package features.filters.apivalidator
 
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import spock.lang.Tag
 
 @Tag("scaffold.category.XmlParsing")
-class ValidatorConfiguratorTest extends ReposeValveTest {
-    def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-    }
-
-    def setup() {
-        cleanLogDirectory()
-        applyConfigs('common')
-        applyConfigs('features/filters/apivalidator/common')
-    }
-
-    def cleanup() {
-        repose.stop()
-    }
-
-    private void applyConfigs(String directory) {
-        repose.configurationProvider.applyConfigs(directory, properties.defaultTemplateParams)
-    }
-
+class ValidatorConfiguratorTest extends WadlPathSpec {
     def "a #path local WADL path returns #status"() {
         given:
-        applyConfigs("features/filters/apivalidator/wadlpath/$path")
-        repose.start(waitOnJmxAfterStarting: false)
-        repose.waitForNon500FromUrl(reposeEndpoint)
+        applyValidatorConfigs("wadlpath/$path")
 
-        when:
-        def chain = deproxy.makeRequest(url: "$reposeEndpoint/test", headers: ['X-Roles': 'test_user'])
-
-        then:
-        chain.receivedResponse.code == status
-        reposeLogSearch.searchByString('WADL Processing Error:').size() == errors
+        expect:
+        checkWadl(new File(configDirectory, file), status)
 
         where:
-        path   | status | errors
-        'good' | '404'  | 0
-        'bad'  | '502'  | 2
+        path   | file                  | status
+        'good' | 'generic_pass.wadl'   | '404'
+        'bad'  | 'does_not_exist.wadl' | '502'
     }
 
     def "invalid validators return 503 when #reason"() {
         given:
-        applyConfigs("features/filters/apivalidator/badconfig/$directory")
+        applyValidatorConfigs("badconfig/$directory")
         repose.start()
 
-        when:
-        def chain = deproxy.makeRequest(url: "$reposeEndpoint/test", headers: ['X-Roles': 'default'])
-
-        then:
-        chain.receivedResponse.code == '503'
+        expect:
+        requestStatus('default') == '503'
         !reposeLogSearch.searchByString("Assertion failed for schema type 'ValidatorConfiguration'. $reason").empty
 
         where:

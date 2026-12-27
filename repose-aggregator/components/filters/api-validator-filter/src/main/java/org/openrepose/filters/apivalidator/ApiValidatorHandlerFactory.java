@@ -29,9 +29,6 @@ import org.openrepose.core.services.reporting.metrics.MetricsService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.File;
-import java.net.MalformedURLException;
-import java.net.URL;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -123,22 +120,8 @@ public class ApiValidatorHandlerFactory implements UpdateListener<ValidatorConfi
         this.validators = validators;
     }
 
-    String getWadlPath(String uri) {
-        return new File(configRoot, uri).toURI().toString();
-    }
-
     public class ApiValidatorWadlListener implements UpdateListener<ConfigurationResource> {
         private volatile boolean isInitialized;
-
-        private String getNormalizedPath(String uri) {
-            String path = uri;
-            try {
-                path = new URL(uri).toString();
-            } catch (MalformedURLException ex) {
-                LOG.warn("Invalid URL: " + uri, ex);
-            }
-            return path;
-        }
 
         @Override
         public void configurationUpdated(ConfigurationResource config) {
@@ -153,7 +136,7 @@ public class ApiValidatorHandlerFactory implements UpdateListener<ValidatorConfi
 
                 for (ValidatorInfo info : validators) {
                     LOG.debug("Checking config for validator: {}", info.getName());
-                    if (info.getUri() != null && getNormalizedPath(info.getUri()).equals(config.name())) {
+                    if (config.name().equals(info.getUri())) {
                         LOG.debug("REINIT validator: {}", info.getName());
                         allReloadedWADL = info.reinitValidator() && allReloadedWADL;
                         validatorForWADLFound = true;

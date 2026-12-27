@@ -4,7 +4,7 @@
     <validator
             role="default"
             default="true"
-            wadl="file://my/wadl/file.wadl"
+            wadl="file:///my/wadl/file.wadl"
             enable-api-coverage="true"
             dot-output="/tmp/default.dot"
             check-well-formed="false"
@@ -21,7 +21,7 @@
             join-xpath-checks="false"
             validator-name="testName"
             check-headers="true"/>
-    <validator role="other" default="false" wadl="file://a/different/wadl/file.wadl"/>
+    <validator role="other" default="false" wadl="file:///a/different/wadl/file.wadl"/>
     <validator
             role="embedded"
             default="false"

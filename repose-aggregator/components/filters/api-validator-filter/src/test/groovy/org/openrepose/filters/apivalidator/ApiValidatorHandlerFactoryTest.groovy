@@ -45,6 +45,8 @@ public class ApiValidatorHandlerFactoryTest {
     public static class WhenCreatingHandlers {
         private final String wadl = "default.wadl"
         private final String dot = "default.dot"
+        private final File root = new File(getClass().classLoader.getResource('').toURI())
+        private final String wadlUri = new File(root, wadl).toURI().toString()
         private final String role = "testRole"
         private final String defaultRole = "defaultRole"
         private ConfigurationService configService
@@ -71,8 +73,7 @@ public class ApiValidatorHandlerFactoryTest {
             config.getValidator().add(defaultItem)
 
             configService = mock(ConfigurationService.class)
-            URL resource = this.getClass().getClassLoader().getResource("")
-            instance = new ApiValidatorHandlerFactory(configService, resource.getPath(), "", Optional.empty())
+            instance = new ApiValidatorHandlerFactory(configService, root.path, "", Optional.empty())
 
             instance.configurationUpdated(config)
 
@@ -91,9 +92,27 @@ public class ApiValidatorHandlerFactoryTest {
             for (ValidatorInfo validatorForRole : validatorsForRole) {
                 assertEquals("Should get validator for role", role, validatorForRole.getRoles().get(0))
             }
-            verify(configService).subscribeTo(eq("api-validator"), eq(instance.getWadlPath(wadl)),
+            verify(configService).subscribeTo(eq("api-validator"), eq(wadlUri),
                     any(ApiValidatorHandlerFactory.ApiValidatorWadlListener.class),
                     any(GenericResourceConfigurationParser.class))
+        }
+
+        @Test
+        void shouldWatchOneFileForRelativeAbsoluteAndEncodedWadlPaths() {
+            def file = new File(root, 'my api #1.wadl')
+            def paths = [file.name, file.absolutePath, file.toPath().toUri().toString()]
+            def aliases = new ValidatorConfiguration()
+            paths.each { aliases.validator.add(new ValidatorItem(wadl: it)) }
+
+            clearInvocations(configService)
+            instance.configurationUpdated(aliases)
+
+            verify(configService).subscribeTo(eq('api-validator'), eq(file.toURI().toString()),
+                    eq(instance.wadlListener), any(GenericResourceConfigurationParser))
+            instance.destroy()
+            verify(configService).unsubscribeFrom(file.toURI().toString(), instance.wadlListener)
+            verify(configService).unsubscribeFrom(wadlUri, instance.wadlListener)
+            verifyNoMoreInteractions(configService)
         }
 
         @Test
@@ -106,7 +125,7 @@ public class ApiValidatorHandlerFactoryTest {
             instance.destroy()
             instance.configurationUpdated(config)
 
-            verify(configService).unsubscribeFrom(instance.getWadlPath(wadl), instance.wadlListener)
+            verify(configService).unsubscribeFrom(wadlUri, instance.wadlListener)
             assertNull(instance.buildHandler())
             assertNull(first.getValidator())
             assertNull(second.getValidator())
@@ -134,10 +153,9 @@ public class ApiValidatorHandlerFactoryTest {
     }
 
     public static class WhenWadlChanges {
-        private final String wadl = "default.wadl"
-        private final String wadl1 = "default1.wadl"
+        private final String wadl1 = "file:/config/default1.wadl"
         private final String role1 = "role1"
-        private final String wadl2 = "default2.wadl"
+        private final String wadl2 = "file:/config/default2.wadl"
         private final String role2 = "role2"
         private ConfigurationService configService
         private ApiValidatorHandlerFactory instance
@@ -147,17 +165,16 @@ public class ApiValidatorHandlerFactoryTest {
         @Before
         public void setup() {
             configService = mock(ConfigurationService.class)
-            URL resource = this.getClass().getClassLoader().getResource(wadl)
-            instance = new ApiValidatorHandlerFactory(configService, resource.getPath(), "", null)
+            instance = new ApiValidatorHandlerFactory(configService, "/config", "", Optional.empty())
 
             List<ValidatorInfo> validators = new ArrayList<ValidatorInfo>()
             info1 = mock(ValidatorInfo.class)
-            when(info1.getUri()).thenReturn(instance.getWadlPath(wadl1))
+            when(info1.getUri()).thenReturn(wadl1)
             when(info1.getRoles()).thenReturn(Arrays.asList(role1))
             validators.add(info1)
 
             info2 = mock(ValidatorInfo.class)
-            when(info2.getUri()).thenReturn(instance.getWadlPath(wadl2))
+            when(info2.getUri()).thenReturn(wadl2)
             when(info2.getRoles()).thenReturn(Arrays.asList(role2))
             validators.add(info2)
 
@@ -167,7 +184,7 @@ public class ApiValidatorHandlerFactoryTest {
         @Test
         void shouldIgnoreQueuedUpdatesAndNotCreateValidatorsDuringDestroy() {
             def resource = mock(ConfigurationResource)
-            when(resource.name()).thenReturn(instance.getWadlPath(wadl1))
+            when(resource.name()).thenReturn(wadl1)
             instance.destroy()
             instance.wadlListener.configurationUpdated(resource)
 
@@ -180,10 +197,9 @@ public class ApiValidatorHandlerFactoryTest {
         }
 
         @Test
-        public void shouldClearMatchedValidator() throws MalformedURLException {
-            String wadl2Path = new URL(instance.getWadlPath(wadl2)).toString()
+        public void shouldClearMatchedValidator() {
             ConfigurationResource resource = mock(ConfigurationResource.class)
-            when(resource.name()).thenReturn(wadl2Path)
+            when(resource.name()).thenReturn(wadl2)
 
             instance.getWadlListener().configurationUpdated(resource)
 
@@ -192,10 +208,9 @@ public class ApiValidatorHandlerFactoryTest {
         }
 
         @Test
-        public void shouldClearAllValidatorsIfNoMatch() throws MalformedURLException {
-            String wadl2Path = new URL(instance.getWadlPath("doesn'texist.wadl")).toString()
+        public void shouldClearAllValidatorsIfNoMatch() {
             ConfigurationResource resource = mock(ConfigurationResource.class)
-            when(resource.name()).thenReturn(wadl2Path)
+            when(resource.name()).thenReturn('file:/config/unknown.wadl')
 
             instance.getWadlListener().configurationUpdated(resource)
 
