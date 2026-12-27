@@ -19,80 +19,79 @@
  */
 package org.openrepose.commons.config.parser.jaxb;
 
-import org.apache.commons.pool.ObjectPool;
-import org.apache.commons.pool.impl.SoftReferenceObjectPool;
+import jakarta.xml.bind.JAXBContext;
+import jakarta.xml.bind.JAXBElement;
+import jakarta.xml.bind.JAXBException;
 import org.openrepose.commons.config.parser.common.AbstractConfigurationObjectParser;
 import org.openrepose.commons.config.resource.ConfigurationResource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.xml.sax.SAXException;
 
-import jakarta.xml.bind.JAXBContext;
-import jakarta.xml.bind.JAXBElement;
-import jakarta.xml.bind.JAXBException;
+import javax.xml.validation.Schema;
+import javax.xml.validation.SchemaFactory;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URL;
 
-/**
- * Contains a {@link org.apache.commons.pool.PoolableObjectFactory Pool} of {@link org.openrepose.commons.config.parser.jaxb.UnmarshallerValidator
- * UnmarshallerValidator} which can be used to unmmarshal JAXB XML for a given type T.
- *
- * @param <T> The configuration class which is unmarshalled
- */
 public class JaxbConfigurationParser<T> extends AbstractConfigurationObjectParser<T> {
 
     private static final Logger LOG = LoggerFactory.getLogger(JaxbConfigurationParser.class);
-
-    private final ObjectPool<UnmarshallerValidator> objectPool;
+    private final JAXBContext context;
+    private final URL schemaUrl;
+    private Schema schema;
 
     public JaxbConfigurationParser(Class<T> configurationClass, JAXBContext jaxbContext, URL xsdStreamSource) {
         super(configurationClass);
-        if (xsdStreamSource == null) {
-            LOG.warn("Creating a JAXB Parser Pool without any schema to validate for {}", configurationClass);
+        context = jaxbContext;
+        schemaUrl = xsdStreamSource;
+        if (schemaUrl == null) {
+            LOG.warn("Creating a JAXB parser without a validation schema for {}", configurationClass);
         }
-        objectPool = new SoftReferenceObjectPool<>(new UnmarshallerPoolableObjectFactory(jaxbContext, xsdStreamSource));
     }
 
     public JaxbConfigurationParser(Class<T> configurationClass, URL xsdStreamSource, ClassLoader loader) throws JAXBException {
         this(configurationClass, JAXBContext.newInstance(configurationClass.getPackage().getName(), loader), xsdStreamSource);
     }
 
+    // Only the context and compiled schema are thread-safe. Each read gets its own parser.
+    private synchronized Schema schema() throws SAXException {
+        if (schema == null && schemaUrl != null) {
+            SchemaFactory factory = SchemaFactory.newInstance("http://www.w3.org/XML/XMLSchema/v1.1");
+            factory.setFeature("http://apache.org/xml/features/validation/cta-full-xpath-checking", true);
+            schema = factory.newSchema(schemaUrl);
+        }
+        return schema;
+    }
+
+    protected InputStream openStream(ConfigurationResource resource) throws IOException {
+        return resource.newInputStream();
+    }
+
     @Override
-    public T read(ConfigurationResource cr) {
-        Object rtn = null;
-        UnmarshallerValidator pooledObject;
-        try {
-            pooledObject = objectPool.borrowObject();
-            try {
-                final Object unmarshalledObject = pooledObject.validateUnmarshal(cr.newInputStream());
-                if (unmarshalledObject instanceof JAXBElement) {
-                    rtn = ((JAXBElement) unmarshalledObject).getValue();
-                } else {
-                    rtn = unmarshalledObject;
-                }
-            } catch (IOException ioe) {
-                objectPool.invalidateObject(pooledObject);
-                pooledObject = null;
-                LOG.warn("This *MIGHT* be important! Unable to read configuration file: {}", ioe.getMessage());
-                LOG.trace("Unable to read configuration file.", ioe);
-            } catch (Exception e) {
-                objectPool.invalidateObject(pooledObject);
-                pooledObject = null;
-                LOG.error("Failed to utilize the UnmarshallerValidator. Reason: {}", e.getLocalizedMessage());
-                LOG.trace("", e);
-            } finally {
-                if (pooledObject != null) {
-                    objectPool.returnObject(pooledObject);
-                }
-            }
-        } catch (Exception e) {
-            LOG.error("Failed to obtain an UnmarshallerValidator. Reason: {}", e.getLocalizedMessage());
-            LOG.trace("", e);
+    public T read(ConfigurationResource resource) {
+        Object parsed;
+        try (InputStream input = openStream(resource)) {
+            UnmarshallerValidator validator = new UnmarshallerValidator(context);
+            validator.setSchema(schema());
+            parsed = validator.validateUnmarshal(input);
+        } catch (Exception ex) {
+            LOG.error("Failed to read configuration {}. Reason: {}", resource.name(), ex.getLocalizedMessage());
+            ClassCastException failure = unexpectedType(null);
+            failure.initCause(ex);
+            throw failure;
         }
-        if (!configurationClass().isInstance(rtn)) {
-            throw new ClassCastException("Parsed object from XML does not match the expected configuration class. "
-                    + "Expected: " + configurationClass().getCanonicalName() + "  -  "
-                    + "Actual: " + (rtn == null ? null : rtn.getClass().getCanonicalName()));
+
+        Object value = parsed instanceof JAXBElement<?> element ? element.getValue() : parsed;
+        if (!configurationClass().isInstance(value)) {
+            throw unexpectedType(value);
         }
-        return configurationClass().cast(rtn);
+        return configurationClass().cast(value);
+    }
+
+    private ClassCastException unexpectedType(Object value) {
+        return new ClassCastException("Parsed object from XML does not match the expected configuration class. "
+                + "Expected: " + configurationClass().getCanonicalName() + "  -  "
+                + "Actual: " + (value == null ? null : value.getClass().getCanonicalName()));
     }
 }

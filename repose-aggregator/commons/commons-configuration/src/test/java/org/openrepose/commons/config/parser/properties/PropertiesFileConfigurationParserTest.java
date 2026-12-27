@@ -19,51 +19,38 @@
  */
 package org.openrepose.commons.config.parser.properties;
 
-import org.junit.Before;
 import org.junit.Test;
 import org.openrepose.commons.config.resource.ConfigurationResource;
 import org.openrepose.commons.config.resource.ResourceResolutionException;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.Properties;
 
-import static org.junit.Assert.assertEquals;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
+import static org.junit.Assert.*;
+import static org.mockito.Mockito.*;
 
 public class PropertiesFileConfigurationParserTest {
 
-    private PropertiesFileConfigurationParser instance;
-    private ConfigurationResource cr;
-    private ConfigurationResource badCr;
-    private Properties props;
+    private final PropertiesFileConfigurationParser parser = new PropertiesFileConfigurationParser();
+    private final ConfigurationResource resource = mock(ConfigurationResource.class);
 
-    @Before
-    public void setUp() throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        instance = new PropertiesFileConfigurationParser();
-
-        props = new Properties();
-        props.setProperty("key", "value");
-        props.setProperty("key2", "some other value");
-        props.store(out, "TEST");
-        cr = mock(ConfigurationResource.class);
-        when(cr.newInputStream()).thenReturn(new ByteArrayInputStream(out.toByteArray()));
-        badCr = mock(ConfigurationResource.class);
-        when(badCr.newInputStream()).thenThrow(new IOException());
+    @Test
+    public void shouldReadAndCloseThePropertiesFile() throws IOException {
+        InputStream input = spy(new ByteArrayInputStream("key=value\nkey2=some other value".getBytes(ISO_8859_1)));
+        when(resource.newInputStream()).thenReturn(input);
+        Properties actual = parser.read(resource);
+        assertEquals("value", actual.getProperty("key"));
+        assertEquals("some other value", actual.getProperty("key2"));
+        verify(input).close();
     }
 
     @Test
-    public void shouldReturnValidPropertiesFile() {
-        Properties actual = instance.read(cr);
-        assertEquals("Should get properties file", props, actual);
+    public void shouldRetainTheCauseOfAnUnreadableFile() throws IOException {
+        IOException cause = new IOException("missing");
+        when(resource.newInputStream()).thenThrow(cause);
+        assertSame(cause, assertThrows(ResourceResolutionException.class, () -> parser.read(resource)).getCause());
     }
-
-    @Test(expected = ResourceResolutionException.class)
-    public void testRead() {
-        instance.read(badCr);
-    }
-
 }

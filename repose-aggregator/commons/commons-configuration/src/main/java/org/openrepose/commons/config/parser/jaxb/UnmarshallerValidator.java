@@ -19,8 +19,6 @@
  */
 package org.openrepose.commons.config.parser.jaxb;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.w3c.dom.Document;
 import org.xml.sax.SAXException;
 
@@ -35,28 +33,17 @@ import javax.xml.validation.Schema;
 import java.io.IOException;
 import java.io.InputStream;
 
-/**
- * This object executes Schema 1.1 validation (if schema provided) & JAXB unmarshalling for a JAXBContext & XML Schema.
- * <p>
- * This object was created because JAXB unmarshalling was throwing invalid errors when initialized with certain 1.1
- * schemas.
- */
+/** Validate the DOM separately because JAXB cannot process all XSD 1.1 constraints. */
 public class UnmarshallerValidator {
 
-    //The transformer we'll use for translating our configuration xmls
-    public static final String XALAN_FACTORY_NAME = "org.apache.xalan.processor.TransformerFactoryImpl";
-    private static final Logger LOG = LoggerFactory.getLogger(UnmarshallerValidator.class);
+    private final Unmarshaller unmarshaller;
+    private final DocumentBuilder builder;
     private Schema schema;
-    private Unmarshaller unmarshaller;
-    private DocumentBuilder db;
 
     public UnmarshallerValidator(JAXBContext context) throws JAXBException, ParserConfigurationException {
-
-        DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
-        dbf.setNamespaceAware(true);
-
-        db = dbf.newDocumentBuilder();
-
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        builder = factory.newDocumentBuilder();
         unmarshaller = context.createUnmarshaller();
     }
 
@@ -64,38 +51,21 @@ public class UnmarshallerValidator {
         this.schema = schema;
     }
 
-    /**
-     * Had to expose this for testing :(
-     * The actual solution is to create, either a validator factory for the schemas, or something else that is
-     * focused around validation so we can test validation separate from the marshalling.
-     * <p>
-     * TODO: refactor this configuration garbage to be less bad.
-     *
-     * @param doc
-     * @return The translated document to be unmarshalled instead!
-     */
-    public DOMSource validate(Document doc) throws IOException, SAXException {
+    public DOMSource validate(Document document) throws IOException, SAXException {
+        DOMSource source = new DOMSource(document);
         if (schema != null) {
-            schema.newValidator().validate(new DOMSource(doc));
-        } else {
-            LOG.debug("Validate method called, but not given any schema");
+            schema.newValidator().validate(source);
         }
-        return new DOMSource(doc);
+        return source;
     }
 
-
-    public Object validateUnmarshal(InputStream inputstream) throws JAXBException, IOException, SAXException {
-
-        Document doc;
-
+    public Object validateUnmarshal(InputStream input) throws JAXBException, IOException, SAXException {
+        Document document;
         try {
-            doc = db.parse(inputstream);
+            document = builder.parse(input);
         } finally {
-            db.reset();
+            builder.reset();
         }
-        //We will either get back a DOMSource for the same document, or a new
-        DOMSource source = validate(doc);
-        return unmarshaller.unmarshal(source);
-
+        return unmarshaller.unmarshal(validate(document));
     }
 }
