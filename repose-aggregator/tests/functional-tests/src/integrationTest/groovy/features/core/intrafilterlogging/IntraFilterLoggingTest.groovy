@@ -27,6 +27,7 @@ import org.openrepose.framework.test.mocks.MockIdentityV3Service
 import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
+import spock.lang.Shared
 import spock.lang.Unroll
 
 import jakarta.ws.rs.core.HttpHeaders
@@ -35,15 +36,14 @@ import static jakarta.servlet.http.HttpServletResponse.SC_OK
 
 @Tag("scaffold.category.Core")
 class IntraFilterLoggingTest extends ReposeValveTest {
-    def static originEndpoint
-    def static keystoneV2Endpoint
-    def static openstackV3Endpoint
-    static MockIdentityV2Service fakeIdentityService
-    static MockIdentityV3Service fakeOpenstackService
-    static String content = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. Morbi pretium non mi ac malesuada. Integer nec est turpis duis.'
-    def static logPreStringRequest = 'TRACE intrafilter-logging.*Intrafilter Request Log.*"currentFilter":"'
-    def static logPreStringResponse = 'TRACE intrafilter-logging.*Intrafilter Response Log.*"currentFilter":"'
-    def static configuredFilters = [
+    @Shared
+    MockIdentityV2Service fakeIdentityService
+    @Shared
+    MockIdentityV3Service fakeOpenstackService
+    private static final String content = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. Morbi pretium non mi ac malesuada. Integer nec est turpis duis.'
+    private static final String logPreStringRequest = 'TRACE intrafilter-logging.*Intrafilter Request Log.*"currentFilter":"'
+    private static final String logPreStringResponse = 'TRACE intrafilter-logging.*Intrafilter Response Log.*"currentFilter":"'
+    private static final List<String> configuredFilters = [
         'keystone-v2-basic-auth',
         'add-header',
         'keystone-v2',
@@ -65,7 +65,7 @@ class IntraFilterLoggingTest extends ReposeValveTest {
         'herp',
         'derp',
     ]
-    def static logPostStringAny = '".*'
+    private static final String logPostStringAny = '".*'
 
     def setup() {
         reposeLogSearch.cleanLog()
@@ -81,12 +81,12 @@ class IntraFilterLoggingTest extends ReposeValveTest {
 
         repose.start()
 
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
+        deproxy.addEndpoint(properties.targetPort, 'origin service')
         fakeIdentityService = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
         fakeIdentityService.checkTokenValid = true
-        keystoneV2Endpoint = deproxy.addEndpoint(properties.identityPort, 'identity v2 service', null, fakeIdentityService.handler)
+        deproxy.addEndpoint(properties.identityPort, 'identity v2 service', null, fakeIdentityService.handler)
         fakeOpenstackService = new MockIdentityV3Service(properties.identityPort2, properties.targetPort)
-        openstackV3Endpoint = deproxy.addEndpoint(properties.identityPort2, 'identity v3 service', null, fakeOpenstackService.handler)
+        deproxy.addEndpoint(properties.identityPort2, 'identity v3 service', null, fakeOpenstackService.handler)
 
         repose.waitForNon500FromUrl(reposeEndpoint)
     }
@@ -114,50 +114,40 @@ class IntraFilterLoggingTest extends ReposeValveTest {
         mc.handlings.size() == 1
 
         and: "log at every filter on the request"
-        configuredFilters.each { filterName ->
-            def logSearch = reposeLogSearch.searchByString("$logPreStringRequest$filterName$logPostStringAny")
-            assert logSearch.size() == size
-            if (size > 0) {
-                def json = convertToJson(logSearch[0])
-                assertHeadersExists(['X-Auth-Token', 'X-Trans-ID'], json)
-                assertKeyValueMatch([
-                    'currentFilter': filterName,
-                    'httpMethod'   : 'GET',
-                    'requestURI'   : '/test',
-                    'requestBody'  : '',
-                ], json)
-            }
+        eachFilterLog(logPreStringRequest, size) { filterName, json ->
+            def headersSeen = new TreeSet<String>(String.CASE_INSENSITIVE_ORDER)
+            headersSeen.addAll(json.headers.keySet())
+            assert headersSeen.contains('X-Trans-ID')
+            // The /test path uses the catch-all rule, which strips the token before the next filter.
+            assert headersSeen.contains('X-Auth-Token') ==
+                (configuredFilters.indexOf(filterName) <= configuredFilters.indexOf('header-normalization'))
+            assertKeyValueMatch([
+                'currentFilter': filterName,
+                'httpMethod'   : 'GET',
+                'requestURI'   : '/test',
+                'requestBody'  : '',
+            ], json)
         }
 
         and: "log at every filter on the response"
-        configuredFilters.each { filterName ->
-            def logSearch = reposeLogSearch.searchByString("$logPreStringResponse$filterName$logPostStringAny")
-            assert logSearch.size() == size
-            if (size > 0) {
-                def json = convertToJson(logSearch[0])
-                assertKeyValueMatch([
-                    'currentFilter'   : filterName,
-                    'responseBody'    : '',
-                    'httpResponseCode': SC_OK as String,
-                ], json)
-            }
+        eachFilterLog(logPreStringResponse, size) { filterName, json ->
+            assertKeyValueMatch([
+                'currentFilter'   : filterName,
+                'responseBody'    : '',
+                'httpResponseCode': SC_OK as String,
+            ], json)
         }
         and: "log every filter-timing"
+        def timings = reposeLogSearch.searchByString('TRACE filter-timing - Filter .* spent .*ms processing')
         configuredFilters.each { filterName ->
-            def logSearch = reposeLogSearch.searchByString("TRACE filter-timing - Filter $filterName spent .*ms processing")
-            assert logSearch.size() == size
+            assert timings.count { it.contains("Filter $filterName spent ") } == size
         }
-        and: "not log at any filter a NULL in the name"
-        configuredFilters.each { filterName ->
-            assert reposeLogSearch.searchByString("null-$filterName").size() == 0
-        }
+
+        and: "no filter name has a null prefix"
+        reposeLogSearch.searchByString("null-(${configuredFilters.join('|')})").isEmpty()
         and: "org.apache.http.wire should log"
         def wireSearch = reposeLogSearch.searchByString("org.apache.http.wire.*X-Auth-Token: $client_token")
-        if (size == 0) {
-            assert wireSearch.size() == 0
-        } else {
-            assert wireSearch.size() > 0
-        }
+        wireSearch.isEmpty() == (size == 0)
 
         where:
         addHeader                   || size
@@ -189,21 +179,16 @@ class IntraFilterLoggingTest extends ReposeValveTest {
         mc.handlings.size() == 1
 
         and: "origin service should receive the full body"
-        mc.sentRequest.body == content
+        mc.handlings.first().request.body == content
 
         and: "log at every filter on the request"
-        configuredFilters.each { filterName ->
-            def logSearch = reposeLogSearch.searchByString("$logPreStringRequest$filterName$logPostStringAny")
-            assert logSearch.size() == size
-            if (size > 0) {
-                def json = convertToJson(logSearch[0])
-                assertKeyValueMatch([
-                    'currentFilter': filterName,
-                    'httpMethod'   : 'POST',
-                    'requestURI'   : '/test',
-                    'requestBody'  : content,
-                ], json)
-            }
+        eachFilterLog(logPreStringRequest, size) { filterName, json ->
+            assertKeyValueMatch([
+                'currentFilter': filterName,
+                'httpMethod'   : 'POST',
+                'requestURI'   : '/test',
+                'requestBody'  : content,
+            ], json)
         }
 
         where:
@@ -236,17 +221,12 @@ class IntraFilterLoggingTest extends ReposeValveTest {
         mc.handlings.size() == 1
 
         and: "log at every filter on the response"
-        configuredFilters.each { filterName ->
-            def logSearch = reposeLogSearch.searchByString("$logPreStringResponse$filterName$logPostStringAny")
-            assert logSearch.size() == size
-            if (size > 0) {
-                def json = convertToJson(logSearch[0])
-                assertKeyValueMatch([
-                    'currentFilter'   : filterName,
-                    'responseBody'    : content,
-                    'httpResponseCode': SC_OK as String,
-                ], json)
-            }
+        eachFilterLog(logPreStringResponse, size) { filterName, json ->
+            assertKeyValueMatch([
+                'currentFilter'   : filterName,
+                'responseBody'    : content,
+                'httpResponseCode': SC_OK as String,
+            ], json)
         }
 
         and: "client should receive the full body"
@@ -344,17 +324,16 @@ class IntraFilterLoggingTest extends ReposeValveTest {
 
     private static convertToJson(String searchString) {
         def searchJson = searchString.substring(searchString.indexOf('{"preamble"'))
-        println searchJson
         def slurper = new JsonSlurper()
         slurper.parseText(searchJson)
     }
 
-    private static assertHeadersExists(List headers, Object jsonObject) {
-        Set<String> headerNames = new TreeSet<>(String.CASE_INSENSITIVE_ORDER)
-        headerNames.addAll(jsonObject.headers.keySet())
-        headers.each {
-            headerName ->
-                assert headerNames.contains(headerName)
+    private void eachFilterLog(String prefix, int expected, Closure check) {
+        def logs = reposeLogSearch.searchByString(prefix).collect { convertToJson(it) }.groupBy { it.currentFilter }
+        configuredFilters.each { name ->
+            def entries = logs[name] ?: []
+            assert entries.size() == expected
+            entries.each { check(name, it) }
         }
     }
 
