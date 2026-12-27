@@ -21,56 +21,20 @@ package features.filters.derp
 
 import org.joda.time.DateTime
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
-import spock.lang.Unroll
 
 import static jakarta.servlet.http.HttpServletResponse.*
 
-/**
- * Created by jamesc on 12/2/14.
- * Update on 01/27/16
- *  - replace client-auth with keystone-v2 filter
- */
 @Tag("scaffold.category.Filters")
-class DerpAndDelegableQuality extends ReposeValveTest {
-
-    def static originEndpoint
-    def static identityEndpoint
-
-    def static MockIdentityV2Service fakeIdentityService
-
+class DerpAndDelegableQuality extends DelegatedResponseSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-
-        def params = properties.defaultTemplateParams
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/derp/responsemessaging/delegableQuality", params)
-        repose.start(waitOnJmxAfterStarting: false)
-        repose.waitForNon500FromUrl(reposeEndpoint)
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityService = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort,
-            'identity service', null, fakeIdentityService.handler)
+        startWithDelegation('delegableQuality')
     }
 
-    def setup() {
-        fakeIdentityService.resetHandlers()
-    }
-
-    /*
-        This test to verify that discrete quality values for 2 delegable filters processed correctly by the
-        DeRP filter.
-    */
-    @Unroll
-    def "when req is #method to #path with roles \"#roles\" without token, then response should be #responseCode"() {
+    def "select #responseCode by quality for #method #path with roles #roles"() {
         given:
         fakeIdentityService.with {
             client_token = ""
-            tokenExpiresAt = (new DateTime()).plusDays(1)
+            tokenExpiresAt = DateTime.now().plusDays(1)
             service_admin_role = "non-admin"
         }
         Map<String, String> headers = ["X-Roles"     : roles,
@@ -78,15 +42,13 @@ class DerpAndDelegableQuality extends ReposeValveTest {
                                        "X-Auth-Token": fakeIdentityService.client_token]
 
         when: "User passes a request through repose with authN and apiValidator delegable"
-        MessageChain mc = deproxy.makeRequest(
+        def chain = deproxy.makeRequest(
             url: "$reposeEndpoint/$path",
             method: method,
             headers: headers)
 
-        then: "Origin Service should never be invoked and the Response from Repose to Client should be"
-        mc.receivedResponse.code as Integer == responseCode
-        mc.receivedResponse.message.contains(message)
-        mc.handlings.size() == 0
+        then:
+        verifyDelegation(chain, responseCode, message)
 
         where:
         method   | path           | roles                 | responseCode          | message
