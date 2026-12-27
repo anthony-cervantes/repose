@@ -33,7 +33,7 @@ import org.openrepose.commons.utils.servlet.http.HttpServletRequestWrapper
 import org.openrepose.core.services.classloader.ClassLoaderManagerService
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.services.deploy.ApplicationDeploymentEvent.APPLICATION_COLLECTION_MODIFIED
-import org.openrepose.core.services.deploy.{ApplicationDeploymentEvent, ArtifactManager}
+import org.openrepose.core.services.deploy.ApplicationDeploymentEvent
 import org.openrepose.core.services.event.PowerFilterEvent.POWER_FILTER_CONFIGURED
 import org.openrepose.core.services.event.{Event, EventListener, EventService}
 import org.openrepose.core.services.healthcheck.{HealthCheckService, Severity}
@@ -54,10 +54,9 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
                                    configurationService: ConfigurationService,
                                    eventService: EventService,
                                    healthCheckService: HealthCheckService,
-                                   artifactManager: ArtifactManager,
+                                   artifactManager: ClassLoaderManagerService,
                                    applicationContext: ApplicationContext,
-                                   configurationInformation: ConfigurationInformation,
-                                   classLoaderManagerService: ClassLoaderManagerService)
+                                   configurationInformation: ConfigurationInformation)
   extends UpdateListener[SystemModel]
     with EventListener[ApplicationDeploymentEvent, util.List[String]]
     with StrictLogging {
@@ -67,6 +66,7 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
   private var currentFilterContextRegistrar: Option[FilterContextRegistrar] = None
   @volatile private var currentServletContext: Option[ServletContext] = None
   private val configurationLock = new Object
+  private var activeConfiguration: Option[ChainConfiguration] = None
   private val registrarLock = new Object
   @volatile private var initialized: Boolean = false
 
@@ -86,6 +86,7 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
     configurationService.unsubscribeFrom("system-model.cfg.xml", this)
     configurationLock.synchronized {
       currentServletContext = None
+      activeConfiguration = None
       replaceRegistrar(None)
     }
     healthCheckServiceProxy.deregister()
@@ -115,9 +116,7 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
       healthCheckServiceProxy.reportIssue(ApplicationDeploymentHealthReport, message, Severity.BROKEN)
       logger.error(message)
     }
-    if (artifactManager.allArtifactsLoaded) {
-      configurationCheck()
-    }
+    configurationCheck()
   }
 
   def setServletContext(newServletContext: ServletContext): Unit = {
@@ -145,23 +144,25 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
     * Triggered each time the event service triggers an app deploy and when the system model is updated.
     */
   private def configurationCheck(): Unit = configurationLock.synchronized {
-    (currentSystemModel, currentServletContext, artifactManager.allArtifactsLoaded) match {
-      case (Some(systemModel), Some(servletContext), true) =>
-        updateConfiguration(systemModel, servletContext)
+    (currentSystemModel, currentServletContext) match {
+      case (Some(model), Some(context)) if artifactManager.allArtifactsLoaded =>
+        // The servlet can start with a deployment whose notification is still queued.
+        val next = ChainConfiguration(model, context, artifactManager.getLoadedApplications)
+        if (!activeConfiguration.contains(next)) updateConfiguration(next)
       case _ =>
         logger.trace("{} -- Not ready to update yet.", nodeId)
     }
   }
 
-  private def updateConfiguration(systemModel: SystemModel, servletContext: ServletContext): Unit = {
+  private def updateConfiguration(next: ChainConfiguration): Unit = {
     try {
-      val newFilterChain = Option(systemModel.getFilters) match {
-        case Some(listOfFilters: FilterList) => buildFilterContexts(servletContext, listOfFilters.getFilter.asScala.toList)
-        case _ => List.empty[FilterContext]
+      val filters = Option(next.model.getFilters)
+      val newFilterChain = filters.toList.flatMap(_.getFilter.asScala).map { filter =>
+        loadFilterContext(next.applications, filter, next.servletContext)
       }
-
-      val bypass = Option(systemModel.getFilters).flatMap(filters => Option(filters.getBypassUriRegex))
+      val bypass = filters.flatMap(list => Option(list.getBypassUriRegex))
       replaceRegistrar(Some(new FilterContextRegistrar(newFilterChain, bypass)))
+      activeConfiguration = Some(next)
 
       val filterChainInfo = newFilterChain.map(ctx => ctx.filter.getClass.getName).mkString(",")
       logger.debug("{} -- Repose filter chain: {}", nodeId, filterChainInfo)
@@ -170,43 +171,23 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
       configurationInformation.updateNodeStatus(nodeId, true)
     } catch {
       case fie: FilterInitializationException =>
+        activeConfiguration = None
         logger.error("{} -- Unable to create new filter chain.", nodeId, fie)
         configurationInformation.updateNodeStatus(nodeId, false)
     }
   }
 
   @throws[FilterInitializationException]
-  private def buildFilterContexts(servletContext: ServletContext, filtersToCreate: List[FilterConfig]): List[FilterContext] = {
-    filtersToCreate.map { filterToCreate =>
-      if (classLoaderManagerService.hasFilter(filterToCreate.getName)) {
-        loadFilterContext(classLoaderManagerService.getLoadedApplications, filterToCreate, servletContext)
-      } else {
-        val message = s"Unable to satisfy requested filter chain - none of the loaded artifacts supply a filter named ${filterToCreate.getName}"
-        logger.error(message)
-        throw new FilterInitializationException(message)
-      }
-    }
-  }
-
-  /**
-    * Load a FilterContext for a filter
-    *
-    * @param loadedApplications The list of EarClassLoaders
-    * @param filterConfig       The Jaxb filter configuration information from the system-model
-    * @param servletContext     The Servlet Context to build the new Filter Config Wrapper with
-    * @return a FilterContext containing an instance of the filter and metatadata
-    * @throws org.openrepose.powerfilter.FilterInitializationException
-    */
-  @throws[FilterInitializationException]
   private def loadFilterContext(loadedApplications: util.Collection[EarClassLoaderContext], filterConfig: FilterConfig, servletContext: ServletContext): FilterContext = {
     loadedApplications.asScala.iterator.map { classLoaderContext =>
       (classLoaderContext.getEarDescriptor.getRegisteredFilters.get(filterConfig.getName), classLoaderContext.getClassLoader)
     }.find { case (filterType, _) => filterType != null } match {
       case Some((filterType, filterClassLoader)) =>
-        // We got a Filter Type and a classloader, so do actual work
         getFilterContext(filterConfig, servletContext, filterType, filterClassLoader)
       case None =>
-        throw new FilterInitializationException(s"Requested filter, ${filterConfig.getName} can not be found.")
+        val message = s"Unable to satisfy requested filter chain - none of the loaded artifacts supply a filter named ${filterConfig.getName}"
+        logger.error(message)
+        throw new FilterInitializationException(message)
     }
   }
 
@@ -256,6 +237,7 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
 }
 
 object ReposeFilterLoader {
+  private case class ChainConfiguration(model: SystemModel, servletContext: ServletContext, applications: util.Collection[EarClassLoaderContext])
 
   case class FilterContext(filter: Filter, filterConfig: FilterConfig, shouldRun: HttpServletRequestWrapper => Boolean, appContext: AbstractApplicationContext)
 
