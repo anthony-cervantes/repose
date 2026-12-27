@@ -43,7 +43,6 @@ import org.slf4j.MDC
 
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration._
-import scala.language.postfixOps
 
 object FeedReader {
 
@@ -111,58 +110,11 @@ class FeedReader(feedURIString: String,
   override def receive: Receive = {
     case ReadFeed =>
       val requestId = java.util.UUID.randomUUID().toString
+      val previousId = Option(MDC.get(TracingKey.TRACING_KEY))
       MDC.put(TracingKey.TRACING_KEY, requestId)
+      try readFeed(requestId)
+      finally previousId.fold(MDC.remove(TracingKey.TRACING_KEY))(MDC.put(TracingKey.TRACING_KEY, _))
 
-      val scope = ScopeHelper.startActive(tracer, tracer.buildSpan(TracingOperationName).ignoreActiveSpan())
-      scope.span().setTag(ReposeTags.ReposeVersion, reposeVersion)
-
-      try {
-        val startingStream = AtomEntryStreamBuilder.build(
-          feedURI,
-          httpClientService.getClient(connectionPoolId),
-          AuthenticationRequestContextImpl(reposeVersion, requestId),
-          authenticatedRequestFactory,
-          authenticationTimeout)
-
-        if (firstReadDone) {
-          val truncatedStream = highWaterMark match {
-            case Some(mark) => startingStream.takeWhile(entry => !entry.getId.equals(mark))
-            case None => startingStream
-          }
-
-          val orderedStream = order match {
-            case EntryOrderType.READ =>
-              truncatedStream
-            case EntryOrderType.REVERSE_READ =>
-              truncatedStream.reverse
-          }
-
-          orderedStream foreach { entry =>
-            val entryString = new StringWriter()
-            entry.writeTo(entryString)
-            notifierManager ! Notify(entryString.toString)
-          }
-        }
-
-        firstReadDone = true
-        highWaterMark = startingStream.headOption.map(_.getId)
-      } catch {
-        case AuthenticationException(_) =>
-          logger.error("Authentication failed -- connection to Atom service could not be established")
-          scope.span().setTag(Tags.ERROR.getKey, true)
-        case e@(_: UnknownServiceException | _: IOException | ClientErrorException(_)) =>
-          logger.error("Connection to Atom service failed -- an invalid URI may have been provided, or " +
-            "authentication credentials may be invalid", e)
-          scope.span().setTag(Tags.ERROR.getKey, true)
-        case pe: ParseException =>
-          logger.error("Failed to parse the Atom feed", pe)
-          scope.span().setTag(Tags.ERROR.getKey, true)
-        case e: Exception =>
-          logger.error("Feed was unable to be read", e)
-          scope.span().setTag(Tags.ERROR.getKey, true)
-      } finally {
-        scope.close()
-      }
     case ScheduleReading =>
       schedule = schedule orElse {
         logger.info("Scheduled feed reader for URI: " + feedURIString)
@@ -185,5 +137,57 @@ class FeedReader(feedURIString: String,
       schedule = None
       highWaterMark = None
       firstReadDone = false
+  }
+
+  private def readFeed(requestId: String): Unit = {
+    val scope = ScopeHelper.startActive(tracer, tracer.buildSpan(TracingOperationName).ignoreActiveSpan())
+    try {
+      scope.span().setTag(ReposeTags.ReposeVersion, reposeVersion)
+      val startingStream = AtomEntryStreamBuilder.build(
+        feedURI,
+        httpClientService.getClient(connectionPoolId),
+        AuthenticationRequestContextImpl(requestId, reposeVersion),
+        authenticatedRequestFactory,
+        authenticationTimeout)
+
+      if (firstReadDone) {
+        val truncatedStream = highWaterMark match {
+          case Some(mark) => startingStream.takeWhile(entry => !entry.getId.equals(mark))
+          case None => startingStream
+        }
+
+        val orderedStream = order match {
+          case EntryOrderType.READ =>
+            truncatedStream
+          case EntryOrderType.REVERSE_READ =>
+            truncatedStream.reverse
+        }
+
+        orderedStream foreach { entry =>
+          val entryString = new StringWriter()
+          entry.writeTo(entryString)
+          notifierManager ! Notify(entryString.toString)
+        }
+      }
+
+      firstReadDone = true
+      highWaterMark = startingStream.headOption.map(_.getId)
+    } catch {
+      case AuthenticationException(_) =>
+        logger.error("Authentication failed -- connection to Atom service could not be established")
+        scope.span().setTag(Tags.ERROR.getKey, true)
+      case e@(_: UnknownServiceException | _: IOException | ClientErrorException(_)) =>
+        logger.error("Connection to Atom service failed -- an invalid URI may have been provided, or " +
+          "authentication credentials may be invalid", e)
+        scope.span().setTag(Tags.ERROR.getKey, true)
+      case pe: ParseException =>
+        logger.error("Failed to parse the Atom feed", pe)
+        scope.span().setTag(Tags.ERROR.getKey, true)
+      case e: Exception =>
+        logger.error("Feed was unable to be read", e)
+        scope.span().setTag(Tags.ERROR.getKey, true)
+    } finally {
+      scope.close()
+    }
   }
 }

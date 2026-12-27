@@ -20,169 +20,98 @@
 package org.openrepose.nodeservice.atomfeed.impl.auth
 
 import java.net.URI
-import org.scalatest.funspec.{AnyFunSpec => FunSpec}
-import org.scalatest.matchers.should.Matchers
 
-import jakarta.servlet.http.HttpServletResponse._
-import org.apache.http.HttpVersion
+import jakarta.servlet.http.HttpServletResponse.{SC_FORBIDDEN, SC_OK}
+import org.apache.http.{HttpEntityEnclosingRequest, HttpVersion}
 import org.apache.http.client.entity.EntityBuilder
 import org.apache.http.client.methods.{CloseableHttpResponse, HttpPost, HttpUriRequest}
 import org.apache.http.message.BasicHttpResponse
 import org.apache.http.protocol.HttpContext
+import org.apache.http.util.EntityUtils
 import org.junit.runner.RunWith
 import org.mockito.ArgumentCaptor
-import org.mockito.ArgumentMatchers.{any, nullable}
+import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito.{times, verify, when}
 import org.openrepose.commons.utils.http.CommonHttpHeader
-import org.openrepose.core.services.httpclient.{HttpClientService, HttpClientServiceClient}
+import org.openrepose.core.services.httpclient.{CachingHttpClientContext, HttpClientService, HttpClientServiceClient}
 import org.openrepose.docs.repose.atom_feed_service.v1.{AtomFeedConfigType, OpenStackIdentityV2AuthenticationType}
 import org.openrepose.nodeservice.atomfeed.{AuthenticationRequestException, FeedReadRequest}
+import org.scalatest.funsuite.AnyFunSuite
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
-import org.scalatest.{BeforeAndAfterEach}
+import play.api.libs.json.Json
 
 @RunWith(classOf[JUnitRunner])
-class OpenStackIdentityV2AuthenticatedRequestFactoryTest
-  extends FunSpec with BeforeAndAfterEach with MockitoSugar with Matchers {
-
-  val feedReadRequest = new FeedReadRequest(new URI("http://example.com"))
-
-  var mockHttpClientService: HttpClientService = _
-  var mockHttpClient: HttpClientServiceClient = _
-  var alsoMockHttpClient: HttpClientServiceClient = _
-  var osiarf: OpenStackIdentityV2AuthenticatedRequestFactory = _
-
-  override def beforeEach() = {
-    feedReadRequest.setURI(new URI("http://example.com"))
-    feedReadRequest.getHeaders.clear()
-
-    mockHttpClientService = mock[HttpClientService]
-    mockHttpClient = mock[HttpClientServiceClient]
+class OpenStackIdentityV2AuthenticatedRequestFactoryTest extends AnyFunSuite with MockitoSugar {
+  private class Response(code: Int, body: String) extends BasicHttpResponse(HttpVersion.HTTP_1_1, code, null)
+    with CloseableHttpResponse {
+    setEntity(EntityBuilder.create().setText(body).build())
+    var closed = false
+    override def close(): Unit = closed = true
   }
 
-  describe("authenticateRequest") {
-    def finishSetup(): Unit = {
-      when(mockHttpClientService.getClient(nullable(classOf[String]))).thenReturn(mockHttpClient)
+  private class Fixture {
+    val client = mock[HttpClientServiceClient]
+    private val service = mock[HttpClientService]
+    when(service.getClient("pool")).thenReturn(client)
+    private val feed = new AtomFeedConfigType()
+    feed.setConnectionPoolId("pool")
+    private val config = new OpenStackIdentityV2AuthenticationType()
+    config.setUri("http://identity.example")
+    config.setUsername("usr")
+    config.setPassword("pwd")
+    val factory = new OpenStackIdentityV2AuthenticatedRequestFactory(feed, config, service)
 
-      val afct = new AtomFeedConfigType
-      val osiat = new OpenStackIdentityV2AuthenticationType
-      osiat.setUsername("usr")
-      osiat.setPassword("pwd")
-
-      osiarf = new OpenStackIdentityV2AuthenticatedRequestFactory(afct, osiat, mockHttpClientService)
+    def authenticate(): String = {
+      val request = new FeedReadRequest(new URI("http://example.com/feed"))
+      factory.authenticateRequest(request, AuthenticationRequestContextImpl("requestId", "1.0"))
+      request.getHeaders.get(CommonHttpHeader.AUTH_TOKEN).get(0)
     }
+  }
 
-    it("should add a tracing header to the request to Identity") {
-      finishSetup()
+  test("posts the configured credentials and tracing header, bypasses the shared HTTP cache and closes the response") {
+    val fixture = new Fixture
+    val response = new Response(SC_OK, """{"access":{"token":{"id":"test-token"}}}""")
+    when(fixture.client.execute(any[HttpUriRequest], any[HttpContext])).thenReturn(response)
+    assert(fixture.authenticate() == "test-token")
+    val request = ArgumentCaptor.forClass(classOf[HttpUriRequest])
+    val context = ArgumentCaptor.forClass(classOf[HttpContext])
+    verify(fixture.client).execute(request.capture(), context.capture())
+    val post = request.getValue
+    assert(post.getMethod == HttpPost.METHOD_NAME)
+    assert(post.getURI.toString == "http://identity.example/v2.0/tokens")
+    assert(post.containsHeader(CommonHttpHeader.TRACE_GUID))
+    val body = Json.parse(EntityUtils.toByteArray(post.asInstanceOf[HttpEntityEnclosingRequest].getEntity))
+    assert(body == Json.obj("auth" -> Json.obj("passwordCredentials" -> Json.obj("username" -> "usr", "password" -> "pwd"))))
+    assert(CachingHttpClientContext.adapt(context.getValue).getUseCache == java.lang.Boolean.FALSE)
+    assert(response.closed)
+  }
 
-      intercept[AuthenticationRequestException] {
-        osiarf.authenticateRequest(feedReadRequest, AuthenticationRequestContextImpl("", ""))
-      }
-
-      val requestCaptor = ArgumentCaptor.forClass(classOf[HttpUriRequest])
-      verify(mockHttpClient).execute(requestCaptor.capture(), any[HttpContext])
-      requestCaptor.getValue.getMethod shouldEqual HttpPost.METHOD_NAME
-      requestCaptor.getValue.containsHeader(CommonHttpHeader.TRACE_GUID) shouldBe true
+  for ((reason, code, body) <- Seq(
+    ("non-JSON", SC_OK, "not JSON"),
+    ("missing token ID", SC_OK, """{"access":{"token":{}}}"""),
+    ("forbidden", SC_FORBIDDEN, "denied")
+  )) {
+    test(s"rejects a $reason response and closes it") {
+      val fixture = new Fixture
+      val response = new Response(code, body)
+      when(fixture.client.execute(any[HttpUriRequest], any[HttpContext])).thenReturn(response)
+      val error = intercept[AuthenticationRequestException](fixture.authenticate())
+      if (code != SC_OK) assert(error.getCause.getMessage.contains(code.toString))
+      assert(response.closed)
     }
+  }
 
-    it("should handle a non-JSON response") {
-      val responseEntity = EntityBuilder.create()
-        .setBinary("access.token.id=test-token".getBytes)
-        .build()
-      val response = new BasicHttpResponse(HttpVersion.HTTP_1_1, SC_OK, null) with CloseableHttpResponse {
-        override def close(): Unit = {}
-      }
-      response.addHeader("ContentTypes", "text/plain")
-      response.setEntity(responseEntity)
-
-      when(mockHttpClient.execute(any[HttpUriRequest], any[HttpContext]))
-        .thenReturn(response)
-      finishSetup()
-
-      val thrown = intercept[AuthenticationRequestException] {
-        osiarf.authenticateRequest(feedReadRequest, AuthenticationRequestContextImpl("", ""))
-      }
-      Option(thrown).isDefined shouldBe true
-    }
-
-    it("should handle a 4xx response") {
-      val responseEntity = EntityBuilder.create()
-        .setBinary("BODY".getBytes)
-        .build()
-      val response = new BasicHttpResponse(HttpVersion.HTTP_1_1, SC_FORBIDDEN, null) with CloseableHttpResponse {
-        override def close(): Unit = {}
-      }
-      response.addHeader("ContentTypes", "text/plain")
-      response.setEntity(responseEntity)
-
-      when(mockHttpClient.execute(any[HttpUriRequest], any[HttpContext]))
-        .thenReturn(response)
-      finishSetup()
-
-      val thrown = intercept[AuthenticationRequestException] {
-        osiarf.authenticateRequest(feedReadRequest, AuthenticationRequestContextImpl("", ""))
-      }
-      thrown.getCause.getMessage.contains(Integer.toString(SC_FORBIDDEN)) shouldBe true
-    }
-
-    it("should send a valid payload and receive a valid token for the user provided") {
-      val responseEntity = EntityBuilder.create()
-        .setBinary("""{"access":{"token":{"id":"test-token"}}}""".getBytes)
-        .build()
-      val response = new BasicHttpResponse(HttpVersion.HTTP_1_1, SC_OK, null) with CloseableHttpResponse {
-        override def close(): Unit = {}
-      }
-      response.addHeader("ContentTypes", "application/json")
-      response.setEntity(responseEntity)
-
-      when(mockHttpClient.execute(any[HttpUriRequest], any[HttpContext]))
-        .thenReturn(response)
-      finishSetup()
-
-      osiarf.authenticateRequest(feedReadRequest, AuthenticationRequestContextImpl("", ""))
-
-      feedReadRequest.getHeaders.get(CommonHttpHeader.AUTH_TOKEN) should contain only "test-token"
-    }
-
-    it("should cache a token until invalidated") {
-      def resetHttpClient = {
-        val responseEntity = EntityBuilder.create()
-          .setBinary("""{"access":{"token":{"id":"test-token"}}}""".getBytes)
-          .build()
-        val response = new BasicHttpResponse(HttpVersion.HTTP_1_1, SC_OK, null) with CloseableHttpResponse {
-          override def close(): Unit = {}
-        }
-        response.addHeader("ContentTypes", "application/json")
-        response.setEntity(responseEntity)
-
-        when(mockHttpClient.execute(any[HttpUriRequest], any[HttpContext]))
-          .thenReturn(response)
-        when(mockHttpClientService.getClient(nullable(classOf[String]))).thenReturn(mockHttpClient)
-      }
-      finishSetup()
-      resetHttpClient
-
-      osiarf.authenticateRequest(feedReadRequest, AuthenticationRequestContextImpl("", ""))
-      feedReadRequest.getHeaders.get(CommonHttpHeader.AUTH_TOKEN) should contain only "test-token"
-      verify(mockHttpClient, times(1)).execute(any[HttpUriRequest], any[HttpContext])
-      resetHttpClient
-
-      feedReadRequest.setURI(new URI("http://example.com"))
-      feedReadRequest.getHeaders.clear()
-
-      osiarf.authenticateRequest(feedReadRequest, AuthenticationRequestContextImpl("", ""))
-      feedReadRequest.getHeaders.get(CommonHttpHeader.AUTH_TOKEN) should contain only "test-token"
-      verify(mockHttpClient, times(1)).execute(any[HttpUriRequest], any[HttpContext])
-      resetHttpClient
-
-      osiarf.onInvalidCredentials()
-
-      feedReadRequest.setURI(new URI("http://example.com"))
-      feedReadRequest.getHeaders.clear()
-
-      osiarf.authenticateRequest(feedReadRequest, AuthenticationRequestContextImpl("", ""))
-      feedReadRequest.getHeaders.get(CommonHttpHeader.AUTH_TOKEN) should contain only "test-token"
-      verify(mockHttpClient, times(2)).execute(any[HttpUriRequest], any[HttpContext])
-    }
+  test("an invalidated token is replaced on the next request") {
+    val fixture = new Fixture
+    val first = new Response(SC_OK, """{"access":{"token":{"id":"first"}}}""")
+    val second = new Response(SC_OK, """{"access":{"token":{"id":"second"}}}""")
+    when(fixture.client.execute(any[HttpUriRequest], any[HttpContext])).thenReturn(first, second)
+    assert(fixture.authenticate() == "first")
+    assert(fixture.authenticate() == "first")
+    fixture.factory.onInvalidCredentials()
+    assert(fixture.authenticate() == "second")
+    verify(fixture.client, times(2)).execute(any[HttpUriRequest], any[HttpContext])
+    assert(first.closed && second.closed)
   }
 }

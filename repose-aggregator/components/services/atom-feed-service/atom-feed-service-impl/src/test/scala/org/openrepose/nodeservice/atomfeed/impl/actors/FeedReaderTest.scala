@@ -31,11 +31,13 @@ import io.opentracing.Tracer.SpanBuilder
 import io.opentracing.{Scope, Span, Tracer}
 import org.apache.abdera.Abdera
 import org.apache.abdera.model.Feed
-import org.apache.http.client.methods.{CloseableHttpResponse, HttpUriRequest}
+import org.apache.http.{HttpHost, HttpRequest}
+import org.apache.http.client.methods.CloseableHttpResponse
+import org.apache.http.protocol.HttpContext
 import org.apache.http.impl.client.{CloseableHttpClient, HttpClients}
 import org.apache.pekko.actor.ActorSystem
 import org.junit.runner.RunWith
-import org.mockito.AdditionalAnswers
+import org.mockito.{AdditionalAnswers, ArgumentCaptor}
 import org.mockito.ArgumentMatchers.{any, anyString}
 import org.mockito.Mockito.{reset, verify, when}
 import org.openrepose.commons.utils.logging.TracingKey
@@ -52,7 +54,6 @@ import org.scalatest.{BeforeAndAfterEach}
 import org.slf4j.MDC
 
 import scala.concurrent.duration._
-import scala.language.postfixOps
 
 @RunWith(classOf[JUnitRunner])
 class FeedReaderTest
@@ -66,6 +67,7 @@ class FeedReaderTest
   var actorRef: TestActorRef[FeedReader] = _
   var mockAtomFeedService: MockService = _
   var mockHttpClientService: HttpClientService = _
+  private var client: CloseableHttpClient = _
   var mockTracer: Tracer = _
   var mockSpanBuilder: SpanBuilder = _
   var mockScope: Scope = _
@@ -73,6 +75,7 @@ class FeedReaderTest
 
   override def afterEach(): Unit = {
     Option(actorRef).foreach(system.stop)
+    Option(client).foreach(_.close())
     Option(mockAtomFeedService).foreach(_.close())
     super.afterEach()
   }
@@ -80,7 +83,11 @@ class FeedReaderTest
   override def beforeEach() = {
     notifierProbe = TestProbe()
     mockHttpClientService = mock[HttpClientService]
-    when(mockHttpClientService.getClient(anyString)).thenReturn(getTestClient)
+    client = HttpClients.createDefault()
+    when(mockHttpClientService.getClient(anyString)).thenReturn(new HttpClientServiceClient(null, null, null) {
+      override protected def doExecute(target: HttpHost, request: HttpRequest, context: HttpContext): CloseableHttpResponse =
+        client.execute(target, request, context)
+    })
 
     mockTracer = mock[Tracer]
     mockSpanBuilder = mock[SpanBuilder]
@@ -168,15 +175,23 @@ class FeedReaderTest
     }
   }
 
-  test("should add the request id to slf4j MDC") {
+  test("shares the trace ID with authentication and clears it from the actor thread") {
     finishSetup()
+    var traceId: String = null
+    when(mockTracer.buildSpan(anyString())).thenAnswer { _ =>
+      traceId = MDC.get(TracingKey.TRACING_KEY)
+      mockSpanBuilder
+    }
+    val previous = MDC.get(TracingKey.TRACING_KEY)
 
     actorRef ! ReadFeed
 
-    assert(MDC.get(TracingKey.TRACING_KEY) != null)
-    notifierProbe.receiveWhile(500 milliseconds) {
-      case _ => true
-    }
+    val context = ArgumentCaptor.forClass(classOf[AuthenticationRequestContext])
+    verify(mockAuthRequestFactory).authenticateRequest(any[FeedReadRequest], context.capture())
+    assert(traceId != null)
+    assert(context.getValue.getRequestId == traceId)
+    assert(context.getValue.getReposeVersion == "1.0")
+    assert(MDC.get(TracingKey.TRACING_KEY) == previous)
   }
 
   test("should start a new trace span when reading the feed") {
@@ -187,9 +202,6 @@ class FeedReaderTest
     verify(mockSpanBuilder).ignoreActiveSpan()
     verify(mockSpanBuilder).start()
     verify(mockScope).close()
-    notifierProbe.receiveWhile(500 milliseconds) {
-      case _ => true
-    }
   }
 
   test("the notifier actor should not receive a message when an old atom entry is found") {
@@ -378,11 +390,5 @@ class FeedReaderTest
     notifierProbe.expectNoMessage()
     assert(messages(0).atomEntry.hashCode == oldEntryHash)
     assert(messages(1).atomEntry.hashCode == newEntryHash)
-  }
-
-  def getTestClient: HttpClientServiceClient = new HttpClientServiceClient(null, null, null) {
-    val client: CloseableHttpClient = HttpClients.createDefault()
-
-    override def execute(request: HttpUriRequest): CloseableHttpResponse = client.execute(request)
   }
 }
