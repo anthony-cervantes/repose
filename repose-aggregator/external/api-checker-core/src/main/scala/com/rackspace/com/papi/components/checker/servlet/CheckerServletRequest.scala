@@ -82,17 +82,9 @@ class CheckerServletRequest(val request : HttpServletRequest) extends HttpServle
     }
   }
 
-  val URISegment : Array[String] = parsedRequestURI match {
-    case (Some(u), None) => u.getPath.split("/").filterNot(e => e == "")
-    case (None, Some(e)) => Array[String]()
-    case (Some(u), Some(e)) => val ru = request.getRequestURI
-                               logger.warn (s"Very strange, was simultaneously able to parse the request uri: '{$ru}' and also got a syntax error. Assuming a bad URI.")
-                               Array[String]()
-    case (None, None) => val ru = request.getRequestURI
-                         val e = new URISyntaxException(ru, s"Unable to parse URI, don't know why???")
-                         logger.error ("Very strange, unable to parse the URI, but didn't recieve a URISyntaxException, so I'm generating one anyway", e)
-                         Array[String]()
-  }
+  val URISegment: Array[String] = parsedRequestURI._1
+    .flatMap(uri => Option(uri.getPath))
+    .fold(Array.empty[String])(_.split("/").filter(_.nonEmpty))
 
   private var clearInput = false
 
@@ -100,9 +92,8 @@ class CheckerServletRequest(val request : HttpServletRequest) extends HttpServle
     clearInput = true
   }
 
-  def pathToSegment(uriLevel : Int) : String = {
-    "/" + URISegment.slice(0, uriLevel).reduceLeft( _ + "/" +_ )
-  }
+  def pathToSegment(uriLevel: Int): String =
+    if (uriLevel <= 0) "" else URISegment.iterator.take(uriLevel).mkString("/", "/", "")
 
   def mappedRoles : MappedRoles = {
     Option(request.getAttribute(MAP_ROLES).asInstanceOf[MappedRoles]) match {

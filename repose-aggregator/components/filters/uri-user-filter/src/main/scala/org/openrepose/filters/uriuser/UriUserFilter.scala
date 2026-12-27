@@ -64,7 +64,7 @@ class UriUserFilter @Inject()(configurationService: ConfigurationService)
     } else {
       val wrappedRequest = new HttpServletRequestWrapper(servletRequest.asInstanceOf[HttpServletRequest])
 
-      config.uriRegex.toStream
+      config.uriRegex.iterator
         .map(_.matcher(wrappedRequest.getRequestURI))
         .find(m => m.find() && m.groupCount > 0)
         .map(_.group(1)) foreach { user =>

@@ -70,7 +70,7 @@ class HeaderNormalizationFilterTest extends FunSpec with BeforeAndAfterEach with
     summingMeterFactory = mock[AggregateMeterFactory]
     meter = mock[Meter]
 
-    when(filterConfig.getInitParameterNames).thenReturn(List.empty[String].toIterator.asJavaEnumeration)
+    when(filterConfig.getInitParameterNames).thenReturn(java.util.Collections.emptyEnumeration[String]())
     when(metricsService.createSummingMeterFactory(anyString())).thenReturn(summingMeterFactory)
     when(summingMeterFactory.createMeter(anyString())).thenReturn(meter)
 

@@ -21,6 +21,8 @@ package com.rackspace.com.papi.components.checker
 
 import java.util
 import com.rackspace.com.papi.components.checker.servlet.{CheckerServletRequest, HttpServletRequestMap}
+import com.rackspace.com.papi.components.checker.step.base.StepContext
+import com.rackspace.com.papi.components.checker.step.startend.URLFail
 import net.sf.saxon.s9api.XdmMap
 import org.junit.runner.RunWith
 import org.scalatest.funsuite.AnyFunSuite
@@ -71,5 +73,21 @@ class HttpServletRequestMapTest extends AnyFunSuite {
     raw.addHeader("X-Late", "ignored")
     assert(request.asXdmValue eq snapshot)
     assert(headers.get("x-late") == null)
+  }
+
+  test("path errors identify the first unmatched segment without a trailing path") {
+    val request = new CheckerServletRequest(new MockHttpServletRequest("GET", "/v1/accounts/stats"))
+    val step = new URLFail("url", "missing", 1L)
+    def failure(level: Int) = step.check(request, null, null, StepContext(uriLevel = level)).map(_.message)
+    assert(failure(0).contains("Resource not found: /{v1}"))
+    assert(failure(1).contains("Resource not found: /v1/{accounts}"))
+    assert(failure(2).contains("Resource not found: /v1/accounts/{stats}"))
+    assert(failure(3).isEmpty)
+  }
+
+  test("invalid request URIs retain the parser error without supplying path segments") {
+    val request = new CheckerServletRequest(new MockHttpServletRequest("GET", "/bad%ZZ"))
+    assert(request.parsedRequestURI._2.isDefined)
+    assert(request.URISegment.isEmpty)
   }
 }

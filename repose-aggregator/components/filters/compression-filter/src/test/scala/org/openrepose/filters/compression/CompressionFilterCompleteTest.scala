@@ -40,7 +40,6 @@ import org.scalatestplus.mockito.MockitoSugar
 import org.scalatest.{BeforeAndAfterEach}
 import org.springframework.mock.web.{MockHttpServletRequest, MockHttpServletResponse}
 
-import scala.jdk.CollectionConverters._
 
 @RunWith(classOf[JUnitRunner])
 class CompressionFilterCompleteTest extends FunSpec with BeforeAndAfterEach with Matchers with MockitoSugar {
@@ -61,7 +60,7 @@ class CompressionFilterCompleteTest extends FunSpec with BeforeAndAfterEach with
     compressingFilter = new CompressingFilter
     filterConfig = mock[FilterConfig]
 
-    when(filterConfig.getInitParameterNames).thenReturn(List.empty[String].toIterator.asJavaEnumeration)
+    when(filterConfig.getInitParameterNames).thenReturn(java.util.Collections.emptyEnumeration[String]())
     when(filterConfig.getServletContext).thenReturn(mock[ServletContext])
 
     filter = new CompressionFilter(mock[ConfigurationService], compressingFilterFactory)

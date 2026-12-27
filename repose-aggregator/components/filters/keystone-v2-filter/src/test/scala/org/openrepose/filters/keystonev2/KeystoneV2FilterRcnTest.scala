@@ -151,7 +151,7 @@ class KeystoneV2FilterRcnTest extends FunSpec
 
         val filterChainRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
         filterChainRequest shouldNot be(null)
-        filterChainRequest.getHeaders(PowerApiHeader.X_CATALOG).asScala.toTraversable shouldNot be(empty)
+        filterChainRequest.getHeaders(PowerApiHeader.X_CATALOG).asScala.toList shouldNot be(empty)
         val filterChainResponse = filterChain.getResponse.asInstanceOf[HttpServletResponse]
         filterChainResponse shouldNot be(null)
         filterChainResponse.getStatus shouldBe responseStatus
