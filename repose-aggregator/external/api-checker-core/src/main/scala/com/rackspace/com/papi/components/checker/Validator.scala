@@ -119,7 +119,7 @@ class Validator private (private val _name : String, val startStep : Step, val c
 
   private val TIMER_NAME       = "validation-timer"
   private val FAIL_METER_NAME  = "fail-meter"
-  private val FAIL_METER_EVENT = "fail"
+  private val failMeterName = MetricRegistry.name(getRegistryClassName(getClass), name, FAIL_METER_NAME, "fail")
   private val FAIL_RATE_NAME   = "fail-rate"
 
   //
@@ -175,7 +175,7 @@ class Validator private (private val _name : String, val startStep : Step, val c
   }
 
   private val timer = metricRegistry.timer(MetricRegistry.name(getRegistryClassName(getClass), name, TIMER_NAME))
-  private val failMeter = metricRegistry.meter(MetricRegistry.name(getRegistryClassName(getClass), name, FAIL_METER_NAME, FAIL_METER_EVENT))
+  private val failMeter = metricRegistry.meter(failMeterName)
   gaugeOrAdd(
     MetricRegistry.name(getRegistryClassName(getClass), name, FAIL_RATE_NAME),
     new ValidatorFailGauge(timer, failMeter)
@@ -215,7 +215,7 @@ class Validator private (private val _name : String, val startStep : Step, val c
 
     val registryClassName = getRegistryClassName(getClass)
     metricRegistry.remove(MetricRegistry.name(registryClassName, name, TIMER_NAME))
-    metricRegistry.remove(MetricRegistry.name(registryClassName, name, FAIL_METER_NAME))
+    metricRegistry.remove(failMeterName)
     metricRegistry.remove(MetricRegistry.name(registryClassName, name, FAIL_RATE_NAME))
   }
 

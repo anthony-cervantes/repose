@@ -44,11 +44,11 @@ public class ValidatorInfo {
     private final String uri;
     private final List<String> roles;
     private final Config config;
-    private final Object validatorLock = new Object();
     private final Node wadl;
     private final String systemId;
     private final String name;
     private Validator validator;
+    private boolean retired;
 
     public ValidatorInfo(List<String> roles, String wadlUri, Config config, String name) {
         this.uri = wadlUri;
@@ -80,49 +80,41 @@ public class ValidatorInfo {
         throw new IllegalArgumentException("WADL Source Not Specified");
     }
 
-    public boolean initValidator() {
-        LOG.debug("CALL TO ValidatorInfo#initValidator. Validator is {}. From thread {}", validator, Thread.currentThread().getName());
-
-        //TODO: I bet this is the cause of our thread bugs, I suspect another thread is asking for a validator,
-        // and so it's getting initialized and never cleaned up! SUPER TERRIBLE
-        //MUTABLE STATE IS REAL BAD
-        synchronized (validatorLock) {
-            if (validator != null) {
-                return true;
-            }
-
-            try {
-                LOG.debug("Calling the validator creation method for {}", name);
-                validator = Validator.apply(name + System.currentTimeMillis(), getSource(), config);
-                return true;
-            } catch (ValidatorException | WADLException e) {
-                LOG.warn("Error loading validator for WADL: " + uri, e);
-                return false;
-            }
+    public synchronized boolean initValidator() {
+        if (retired) {
+            return false;
+        }
+        if (validator != null) {
+            return true;
+        }
+        try {
+            validator = Validator.apply(name + System.currentTimeMillis(), getSource(), config);
+            return true;
+        } catch (ValidatorException | WADLException e) {
+            LOG.warn("Error loading validator for WADL: " + uri, e);
+            return false;
         }
     }
 
-    public void clearValidator() {
-        synchronized (validatorLock) {
-            if (validator != null) {
-                validator.destroy();
-                validator = null;
-            }
+    public synchronized void clearValidator() {
+        if (validator != null) {
+            validator.destroy();
+            validator = null;
         }
     }
 
-    public boolean reinitValidator() {
-        synchronized (validatorLock) {
-            if (validator != null) {
-                LOG.debug("in reInitValidator Destroying: {}", validator);
-                validator.destroy();
-                validator = null;
-            }
-        }
+    // A handler from a previous configuration must never register the validator again.
+    synchronized void retire() {
+        retired = true;
+        clearValidator();
+    }
+
+    public synchronized boolean reinitValidator() {
+        clearValidator();
         return initValidator();
     }
 
-    public Validator getValidator() {
+    public synchronized Validator getValidator() {
         initValidator();
         return validator;
     }

@@ -33,6 +33,7 @@ import org.openrepose.core.services.config.ConfigurationService
 import static org.hamcrest.Matchers.equalTo
 import static org.junit.Assert.assertEquals
 import static org.junit.Assert.assertNotNull
+import static org.junit.Assert.assertNull
 import static org.junit.Assert.assertThat
 import static org.mockito.ArgumentMatchers.any
 import static org.mockito.ArgumentMatchers.eq
@@ -90,9 +91,26 @@ public class ApiValidatorHandlerFactoryTest {
             for (ValidatorInfo validatorForRole : validatorsForRole) {
                 assertEquals("Should get validator for role", role, validatorForRole.getRoles().get(0))
             }
-            verify(configService, times(2)).subscribeTo(eq("api-validator"), eq(instance.getWadlPath(wadl)),
+            verify(configService).subscribeTo(eq("api-validator"), eq(instance.getWadlPath(wadl)),
                     any(ApiValidatorHandlerFactory.ApiValidatorWadlListener.class),
                     any(GenericResourceConfigurationParser.class))
+        }
+
+        @Test
+        void shouldRetireBothValidatorsAndUnsubscribeOnceWhenTheyShareAWadl() {
+            def handler = instance.buildHandler()
+            def first = handler.getValidatorsForRoles(roles).first()
+            def second = handler.getValidatorsForRoles([defaultRole]).first()
+
+            instance.destroy()
+            instance.destroy()
+            instance.configurationUpdated(config)
+
+            verify(configService).unsubscribeFrom(instance.getWadlPath(wadl), instance.wadlListener)
+            assertNull(instance.buildHandler())
+            assertNull(first.getValidator())
+            assertNull(second.getValidator())
+            assert !instance.initialized
         }
 
         @Test
@@ -144,6 +162,21 @@ public class ApiValidatorHandlerFactoryTest {
             validators.add(info2)
 
             instance.setValidators(validators)
+        }
+
+        @Test
+        void shouldIgnoreQueuedUpdatesAndNotCreateValidatorsDuringDestroy() {
+            def resource = mock(ConfigurationResource)
+            when(resource.name()).thenReturn(instance.getWadlPath(wadl1))
+            instance.destroy()
+            instance.wadlListener.configurationUpdated(resource)
+
+            [info1, info2].each { info ->
+                verify(configService).unsubscribeFrom(info.getUri(), instance.wadlListener)
+                verify(info).retire()
+                verify(info, never()).getValidator()
+                verify(info, never()).reinitValidator()
+            }
         }
 
         @Test
