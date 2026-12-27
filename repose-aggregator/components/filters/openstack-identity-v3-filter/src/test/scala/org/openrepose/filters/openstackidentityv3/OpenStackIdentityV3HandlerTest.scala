@@ -43,7 +43,13 @@ import org.springframework.mock.web.{MockHttpServletRequest, MockHttpServletResp
 import scala.util.{Failure, Try}
 
 @RunWith(classOf[JUnitRunner])
-class OpenStackIdentityV3HandlerTest extends FunSpec with BeforeAndAfterEach with Matchers with PrivateMethodTester with MockitoSugar {
+class OpenStackIdentityV3HandlerTest extends OpenStackIdentityV3HandlerSuite(_.setPreAuthorizedRoles(_))
+
+@RunWith(classOf[JUnitRunner])
+class OpenStackIdentityV3HandlerDeprecatedTest extends OpenStackIdentityV3HandlerSuite(_.setRolesWhichBypassProjectIdCheck(_))
+
+abstract class OpenStackIdentityV3HandlerSuite(setRoles: (OpenstackIdentityV3Config, PreAuthRolesList) => Unit)
+  extends FunSpec with BeforeAndAfterEach with Matchers with PrivateMethodTester with MockitoSugar {
 
   private final val SC_TOO_MANY_REQUESTS = 429
 
@@ -62,9 +68,14 @@ class OpenStackIdentityV3HandlerTest extends FunSpec with BeforeAndAfterEach wit
     identityConfig.setValidateProjectIdInUri(new ValidateProjectID())
     identityConfig.getValidateProjectIdInUri.setRegex("""/foo/(\d+)""")
     identityConfig.getValidateProjectIdInUri.setStripTokenProjectPrefixes("foo:/bar:")
-    identityConfig.setPreAuthorizedRoles(new PreAuthRolesList())
-    identityConfig.getPreAuthorizedRoles.getRole.add("admin")
+    configureRoles("admin")
     identityConfig.setForwardGroups(false)
+  }
+
+  private def configureRoles(names: String*): Unit = {
+    val roles = new PreAuthRolesList()
+    names.foreach(role => roles.getRole.add(role))
+    setRoles(identityConfig, roles)
   }
 
   def defaultHeaderConfig(): Unit = {
@@ -659,18 +670,14 @@ class OpenStackIdentityV3HandlerTest extends FunSpec with BeforeAndAfterEach wit
     }
 
     it("should return false if the user does not have a role which is in the bypass roles list") {
-      identityConfig.getPreAuthorizedRoles.getRole.add("a")
-      identityConfig.getPreAuthorizedRoles.getRole.add("b")
-      identityConfig.getPreAuthorizedRoles.getRole.add("c")
+      configureRoles("admin", "a", "b", "c")
       identityV3Handler = new OpenStackIdentityV3Handler(identityConfig, identityAPI)
 
       identityV3Handler invokePrivate isUserPreAuthed(ValidToken(None, None, None, null, None, None, None, List(), List(Role("d"), Role("e")))) shouldBe false
     }
 
     it("should return true if the user does have a role which is in the bypass roles list") {
-      identityConfig.getPreAuthorizedRoles.getRole.add("a")
-      identityConfig.getPreAuthorizedRoles.getRole.add("b")
-      identityConfig.getPreAuthorizedRoles.getRole.add("c")
+      configureRoles("admin", "a", "b", "c")
       identityV3Handler = new OpenStackIdentityV3Handler(identityConfig, identityAPI)
 
       identityV3Handler invokePrivate isUserPreAuthed(ValidToken(None, None, None, null, None, None, None, List(), List(Role("a"), Role("e")))) shouldBe true

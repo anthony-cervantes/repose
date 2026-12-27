@@ -92,6 +92,15 @@ with HttpDelegationManager {
   when(mockTracingHeader.isEnabled).thenReturn(true, Nil: _*)
   private val mockFilterConfig = mock[FilterConfig]
 
+  private def authenticatedGet(token: String = "glibglob"): HttpUriRequest =
+    argThat(HC.allOf[HttpUriRequest](
+      hasMethod(HttpGet.METHOD_NAME),
+      hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo(token))
+    ))
+
+  private def cachedBy(key: String): HttpContext =
+    argThat(hasAttribute(CachingHttpClientContext.CACHE_KEY, HC.equalTo(key)))
+
   override def beforeEach(): Unit = {
     reset(mockDatastore)
     reset(mockConfigurationService)
@@ -255,16 +264,7 @@ with HttpDelegationManager {
             .setText(adminAuthenticationTokenResponse())
             .build()
         ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
@@ -296,16 +296,7 @@ with HttpDelegationManager {
             .setText(adminAuthenticationTokenResponse())
             .build()
         ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
@@ -362,10 +353,7 @@ with HttpDelegationManager {
             .build()
         ))
       when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
+        authenticatedGet(),
         argThat(hasAttribute(
           CachingHttpClientContext.CACHE_KEY,
           HC.equalTo(s"${TOKEN_KEY_PREFIX}notValidToken")
@@ -432,25 +420,13 @@ with HttpDelegationManager {
               .setText(adminAuthenticationTokenResponse(token = "morty"))
               .build()
           ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(SC_UNAUTHORIZED))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(SC_UNAUTHORIZED))
       when(mockHttpClient.execute(
         argThat(HC.allOf[HttpUriRequest](
           hasMethod(HttpGet.METHOD_NAME),
           hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("morty"))
         )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
+        cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
       )).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
@@ -478,16 +454,7 @@ with HttpDelegationManager {
             .setText(adminAuthenticationTokenResponse())
             .build()
         ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(SC_UNAUTHORIZED))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(SC_UNAUTHORIZED))
 
       val response = new MockHttpServletResponse
       val filterChain = new MockFilterChain()
@@ -511,16 +478,7 @@ with HttpDelegationManager {
             .setText(adminAuthenticationTokenResponse())
             .build()
         ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(SC_FORBIDDEN))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(SC_FORBIDDEN))
 
       val response = new MockHttpServletResponse
       val filterChain = new MockFilterChain()
@@ -562,16 +520,7 @@ with HttpDelegationManager {
             .setText(adminAuthenticationTokenResponse())
             .build()
         ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenThrow(new IOException("Unable to talk to identity!"))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenThrow(new IOException("Unable to talk to identity!"))
 
       val response = new MockHttpServletResponse
       val filterChain = new MockFilterChain()
@@ -641,16 +590,7 @@ with HttpDelegationManager {
 
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponseAuthenticatedBy())
@@ -671,16 +611,7 @@ with HttpDelegationManager {
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponseAuthenticatedBy(authenticatedBy = authMethods))
@@ -701,16 +632,7 @@ with HttpDelegationManager {
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponseAuthenticatedBy(authenticatedBy = authMethods))
@@ -749,16 +671,7 @@ with HttpDelegationManager {
             .setText(adminAuthenticationTokenResponse())
             .build()
         ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
@@ -806,31 +719,13 @@ with HttpDelegationManager {
 
       //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(endpointsResponse())
@@ -868,31 +763,13 @@ with HttpDelegationManager {
 
       //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(endpointsResponse())
@@ -920,16 +797,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(), Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_NON_AUTHORITATIVE_INFORMATION,
         EntityBuilder.create()
           .setText(endpointsResponse())
@@ -956,16 +824,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
         .thenReturn(createValidToken(), Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(SC_FORBIDDEN))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(SC_FORBIDDEN))
 
       val response = new MockHttpServletResponse
       val filterChain = new MockFilterChain()
@@ -988,16 +847,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
         .thenReturn(createValidToken(), Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(
         makeResponse(
           SC_UNAUTHORIZED,
           EntityBuilder.create()
@@ -1025,16 +875,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
         .thenReturn(createValidToken(), Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenThrow(new IOException("Unable to reach identity!"))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenThrow(new IOException("Unable to reach identity!"))
 
       val response = new MockHttpServletResponse
       val filterChain = new MockFilterChain()
@@ -1058,16 +899,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
         .thenReturn(createValidToken(), Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(SC_NOT_IMPLEMENTED))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(SC_NOT_IMPLEMENTED))
 
       val response = new MockHttpServletResponse
       val filterChain = new MockFilterChain()
@@ -1089,16 +921,7 @@ with HttpDelegationManager {
 
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
         .thenReturn(createValidToken(), Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(oneEndpointResponse())
@@ -1123,31 +946,13 @@ with HttpDelegationManager {
       //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateRackerTokenResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(oneEndpointResponse())
@@ -1177,16 +982,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
         .thenReturn(createValidToken(), Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(SC_NOT_FOUND))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(SC_NOT_FOUND))
 
       val response = new MockHttpServletResponse
       val filterChain = new MockFilterChain()
@@ -1208,16 +1004,7 @@ with HttpDelegationManager {
         //Pretend like the admin token is cached all the time
         when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-        when(mockHttpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-          ))
-        )).thenReturn(makeResponse(
+        when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(validateTokenResponse())
@@ -1244,16 +1031,7 @@ with HttpDelegationManager {
         //Pretend like the admin token is cached all the time
         when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-        when(mockHttpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-          ))
-        )).thenReturn(makeResponse(
+        when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(validateTokenResponse())
@@ -1279,16 +1057,7 @@ with HttpDelegationManager {
         //Pretend like the admin token is cached all the time
         when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-        when(mockHttpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-          ))
-        )).thenReturn(makeResponse(
+        when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(validateRackerTokenResponse())
@@ -1314,16 +1083,7 @@ with HttpDelegationManager {
 
         when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-        when(mockHttpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-          ))
-        )).thenReturn(makeResponse(
+        when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
           SC_REQUEST_ENTITY_TOO_LARGE,
           EntityBuilder.create()
             .setText("Rate limited by identity!")
@@ -1352,16 +1112,7 @@ with HttpDelegationManager {
 
         when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-        when(mockHttpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-          ))
-        )).thenReturn(makeResponse(
+        when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
           SC_TOO_MANY_REQUESTS,
           EntityBuilder.create()
             .setText("Rate limited by identity!")
@@ -1410,16 +1161,7 @@ with HttpDelegationManager {
       //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
@@ -1449,16 +1191,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
         .thenReturn(createValidToken(userId = VALID_USER_ID), Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenThrow(new IOException("Unable to reach identity!"))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenThrow(new IOException("Unable to reach identity!"))
 
       val response = new MockHttpServletResponse
       val filterChain = new MockFilterChain()
@@ -1479,16 +1212,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
         .thenReturn(createValidToken(userId = VALID_USER_ID), Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(SC_UNAUTHORIZED))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(SC_UNAUTHORIZED))
 
       val response = new MockHttpServletResponse
       val filterChain = new MockFilterChain()
@@ -1509,16 +1233,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
         .thenReturn(createValidToken(userId = VALID_USER_ID), Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(SC_FORBIDDEN))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(SC_FORBIDDEN))
 
       val response = new MockHttpServletResponse
       val filterChain = new MockFilterChain()
@@ -1538,16 +1253,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
         .thenReturn(createValidToken(userId = VALID_USER_ID), Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_REQUEST_ENTITY_TOO_LARGE,
         EntityBuilder.create()
           .setText("Rate limited by identity!")
@@ -1572,16 +1278,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
         .thenReturn(createValidToken(userId = VALID_USER_ID), Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_TOO_MANY_REQUESTS,
         EntityBuilder.create()
           .setText("Rate limited by identity!")
@@ -1607,16 +1304,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
         .thenReturn(createValidToken(userId = VALID_USER_ID), Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(SC_NOT_IMPLEMENTED))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(SC_NOT_IMPLEMENTED))
 
       val response = new MockHttpServletResponse
       val filterChain = new MockFilterChain()
@@ -1637,16 +1325,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
         .thenReturn(createValidToken(userId = VALID_USER_ID, roles = Seq(Role("Racker"))), Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(SC_NOT_FOUND))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(SC_NOT_FOUND))
 
       val response = new MockHttpServletResponse
       val filterChain = new MockFilterChain()
@@ -1687,10 +1366,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
+        authenticatedGet(),
         argThat(hasAttribute(
           CachingHttpClientContext.CACHE_KEY,
           HC.equalTo(s"${TOKEN_KEY_PREFIX}INVALID_TOKEN")
@@ -1742,16 +1418,7 @@ with HttpDelegationManager {
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText("butts")
@@ -1780,10 +1447,7 @@ with HttpDelegationManager {
           hasMethod(HttpGet.METHOD_NAME),
           hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("invalid"))
         )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
+        cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
       )).thenReturn(makeResponse(SC_UNAUTHORIZED))
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
         .thenReturn(makeResponse(SC_NOT_FOUND))
@@ -1821,10 +1485,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
       when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
+        authenticatedGet(),
         argThat(hasAttribute(
           CachingHttpClientContext.CACHE_KEY,
           HC.equalTo(s"${TOKEN_KEY_PREFIX}INVALID_TOKEN")
@@ -1855,10 +1516,7 @@ with HttpDelegationManager {
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
       when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
+        authenticatedGet(),
         argThat(hasAttribute(
           CachingHttpClientContext.CACHE_KEY,
           HC.equalTo(s"${TOKEN_KEY_PREFIX}notValidToken")
@@ -1952,46 +1610,19 @@ with HttpDelegationManager {
             .setText(adminAuthenticationTokenResponse())
             .build()
         ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse(userId = userId))
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(endpointsResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$userId")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$userId"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(groupsResponse())
@@ -2028,46 +1659,19 @@ with HttpDelegationManager {
             .setText(adminAuthenticationTokenResponse())
             .build()
         ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse(userId = userId))
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(endpointsResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$userId")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$userId"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(groupsResponse())
@@ -2116,46 +1720,19 @@ with HttpDelegationManager {
             .setText(adminAuthenticationTokenResponse())
             .build()
         ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse(userId = userId))
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(endpointsResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$userId")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$userId"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(groupsResponse())
@@ -2309,16 +1886,7 @@ with HttpDelegationManager {
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponseTenantedRoles())
@@ -2365,16 +1933,7 @@ with HttpDelegationManager {
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponseTenantedRoles())
@@ -2686,31 +2245,13 @@ with HttpDelegationManager {
       //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(groupsResponse())
@@ -2735,31 +2276,13 @@ with HttpDelegationManager {
       //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(groupsResponse())
@@ -2808,31 +2331,13 @@ with HttpDelegationManager {
       //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(groupsResponse())
@@ -2855,31 +2360,13 @@ with HttpDelegationManager {
       //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateImpersonatedTokenResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(groupsResponse())
@@ -2905,31 +2392,13 @@ with HttpDelegationManager {
       //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(groupsResponse())
@@ -2950,31 +2419,13 @@ with HttpDelegationManager {
       //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(groupsResponse())
@@ -2995,31 +2446,13 @@ with HttpDelegationManager {
       //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse(expires = dateTime))
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(groupsResponse())
@@ -3042,31 +2475,13 @@ with HttpDelegationManager {
       //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(groupsResponse())
@@ -3087,31 +2502,13 @@ with HttpDelegationManager {
       //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse(expires = dateTime))
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
@@ -3135,31 +2532,13 @@ with HttpDelegationManager {
       //Pretend like the admin token is cached all the time
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
@@ -3202,31 +2581,13 @@ with HttpDelegationManager {
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
@@ -3259,16 +2620,7 @@ with HttpDelegationManager {
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponseTenantedRoles())
@@ -3318,16 +2670,7 @@ with HttpDelegationManager {
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponseTenantedRoles())
@@ -3377,16 +2720,7 @@ with HttpDelegationManager {
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponseTenantedRoles())
@@ -3438,16 +2772,7 @@ with HttpDelegationManager {
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponseTenantedRoles())
@@ -3499,16 +2824,7 @@ with HttpDelegationManager {
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponseTenantedRoles())
@@ -3568,16 +2884,7 @@ with HttpDelegationManager {
         request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
         request.addHeader(s"X-Expected-Tenant-$header", "345")
 
-        when(mockHttpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo(VALID_TOKEN))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-          ))
-        )).thenReturn(makeResponse(
+        when(mockHttpClient.execute(authenticatedGet(VALID_TOKEN), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(validateTokenResponseTenantedRoles())
@@ -3600,16 +2907,7 @@ with HttpDelegationManager {
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
       request.addHeader("X-Expected-Tenant-Bad", "345")
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo(VALID_TOKEN))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(VALID_TOKEN), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponseTenantedRoles())
@@ -3652,31 +2950,13 @@ with HttpDelegationManager {
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, "glibglob")
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(endpointsResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(groupsResponse())
@@ -3709,31 +2989,13 @@ with HttpDelegationManager {
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, "glibglob")
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(endpointsResponse())
           .build()
       ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(groupsResponse())
@@ -3776,16 +3038,7 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo(VALID_TOKEN))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(VALID_TOKEN), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(validateTokenResponse())
@@ -3804,16 +3057,7 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo(VALID_TOKEN))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(VALID_TOKEN), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_UNAUTHORIZED,
         EntityBuilder.create()
           .setText("Unauthorized from Identity!")
@@ -3837,16 +3081,7 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo(VALID_TOKEN))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(VALID_TOKEN), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_REQUEST_ENTITY_TOO_LARGE,
         EntityBuilder.create()
           .setText("Rate limited by identity!")
@@ -3871,16 +3106,7 @@ with HttpDelegationManager {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo(VALID_TOKEN))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
+      when(mockHttpClient.execute(authenticatedGet(VALID_TOKEN), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(makeResponse(
         SC_TOO_MANY_REQUESTS,
         EntityBuilder.create()
           .setText("Rate limited by identity!")
@@ -3927,16 +3153,7 @@ with HttpDelegationManager {
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(
         makeResponse(SC_UNAUTHORIZED),
         makeResponse(
           SC_OK,
@@ -3968,16 +3185,7 @@ with HttpDelegationManager {
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(), Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(
         makeResponse(SC_UNAUTHORIZED),
         makeResponse(
           SC_OK,
@@ -4010,10 +3218,7 @@ with HttpDelegationManager {
       when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(userId = "userId"), Nil: _*)
       when(mockDatastore.get(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")).thenReturn(EndpointsData("", Vector.empty[Endpoint]), Nil: _*)
       when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
+        authenticatedGet(),
         argThat(hasAttribute(
           CachingHttpClientContext.CACHE_KEY,
           HC.equalTo(s"${GROUPS_KEY_PREFIX}userId")
