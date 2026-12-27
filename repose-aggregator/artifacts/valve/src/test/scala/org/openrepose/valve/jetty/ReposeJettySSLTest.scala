@@ -19,13 +19,11 @@
  */
 package org.openrepose.valve.jetty
 
-import java.io.{File, IOException}
-import org.scalatest.funspec.{AnyFunSpec => FunSpec}
-import org.scalatest.matchers.should.Matchers
-import java.nio.file._
-import java.nio.file.attribute.BasicFileAttributes
+import java.io.IOException
+import java.nio.charset.StandardCharsets.US_ASCII
+import java.nio.file.Paths
+import javax.net.ssl.{SSLContext, SSLHandshakeException, SSLSocket}
 
-import javax.net.ssl.{SSLContext, SSLHandshakeException}
 import org.apache.http.client.methods.HttpGet
 import org.apache.http.conn.ssl.{NoopHostnameVerifier, SSLConnectionSocketFactory, TrustSelfSignedStrategy}
 import org.apache.http.impl.client.HttpClients
@@ -34,230 +32,114 @@ import org.junit.runner.RunWith
 import org.openrepose.core.container.config.{SslCipherConfiguration, SslConfiguration, SslProtocolConfiguration}
 import org.openrepose.core.spring.CoreSpringProvider
 import org.openrepose.valve.SpringContextResetter
+import org.scalatest.BeforeAndAfterAll
+import org.scalatest.funspec.AnyFunSpec
+import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.junit.JUnitRunner
-import org.scalatest.{BeforeAndAfterAll}
+
+import scala.jdk.CollectionConverters._
+import scala.util.Using
 
 @RunWith(classOf[JUnitRunner])
-class ReposeJettySSLTest extends FunSpec with Matchers with BeforeAndAfterAll {
+class ReposeJettySSLTest extends AnyFunSpec with Matchers with BeforeAndAfterAll {
+  private val provider = CoreSpringProvider.getInstance()
+  private val defaultEnabledCiphers = SSLContext.getDefault.createSSLEngine().getEnabledCipherSuites.toList
+  private val sslContext = SSLContexts.custom().loadTrustMaterial(TrustSelfSignedStrategy.INSTANCE).build()
 
-  val nodeContext = CoreSpringProvider.getInstance().getNodeContext("node")
-
-  val configDir: String = {
-    val tempDir = Files.createTempDirectory("reposeSSLTesting")
-
-    //Have to copy over the keystore
-    val keystore = new File(tempDir.toFile, "server.jks")
-    keystore.deleteOnExit()
-    Files.copy(getClass.getResourceAsStream("/valveTesting/sslTesting/server.jks"), keystore.toPath)
-
-    tempDir.toFile.deleteOnExit()
-    tempDir.toString
-  }
-
-  def deleteRecursive(path: Path) = {
-    Files.walkFileTree(path, new SimpleFileVisitor[Path]() {
-      override def visitFile(file: Path, attrs: BasicFileAttributes) = {
-        Files.delete(file)
-        FileVisitResult.CONTINUE
-      }
-
-      override def visitFileFailed(file: Path, exc: IOException) = {
-        // try to delete the file anyway, even if its attributes
-        // could not be read, since delete-only access is
-        // theoretically possible
-        Files.delete(file)
-        FileVisitResult.CONTINUE
-      }
-
-      override def postVisitDirectory(dir: Path, exc: IOException) = {
-        if (exc == null) {
-          Files.delete(dir)
-          FileVisitResult.CONTINUE
-        } else {
-          // directory iteration failed; propagate exception
-          throw exc
-        }
-      }
-    })
-  }
-
-  override def afterAll() = {
-    //Clean up my temp dir now that I'm all finished
-    deleteRecursive(Paths.get(configDir))
-  }
-
-  override def beforeAll() = {
+  override protected def beforeAll(): Unit = {
+    super.beforeAll()
     SpringContextResetter.resetContext()
-    CoreSpringProvider.getInstance().initializeCoreContext(configDir, false)
+    val keystore = Paths.get(getClass.getResource("/valveTesting/sslTesting/server.jks").toURI)
+    provider.initializeCoreContext(keystore.getParent.toString, false)
   }
 
-  //Acquire the protocols and ciphers this JVM supports
-  val (
-    defaultEnabledProtocols: List[String],
-    defaultEnabledCiphers: List[String],
-    allProtocols: List[String],
-    allCiphers: List[String]
-    ) = {
-    val sslContext = SSLContext.getDefault
-    val sslEngine = sslContext.createSSLEngine()
-    (
-      sslEngine.getEnabledProtocols.toList,
-      sslEngine.getEnabledCipherSuites.toList,
-      sslEngine.getSupportedProtocols.toList,
-      sslEngine.getSupportedCipherSuites.toList
-      )
+  override protected def afterAll(): Unit = {
+    try SpringContextResetter.resetContext()
+    finally super.afterAll()
   }
 
+  private def withServer(config: SslConfiguration)(check: Int => Unit): Unit = {
+    val node = provider.getNodeContext("node")
+    val repose = new ReposeJettyServer(node, "node", None, Some(0), Some(config), None, null, null, testMode = true)
+    try {
+      repose.start()
+      check(repose.runningHttpsPort)
+    } finally repose.shutdown()
+  }
 
-  val httpsPort = Some(10235)
-
-  //Create an SSL configuration for the jaxb thingies
-  def sslConfig(includedProtocols: List[String] = List.empty[String],
-                excludedProtocols: List[String] = List.empty[String],
-                includedCiphers: List[String] = List.empty[String],
-                excludedCiphers: List[String] = List.empty[String],
-                tlsRenegotiation: Boolean = true): Option[SslConfiguration] = {
-    val s = new SslConfiguration()
-    s.setKeyPassword("password")
-    s.setKeystoreFilename("server.jks")
-    s.setKeystorePassword("password")
-
-    implicit val listToSslCipherConfig: List[String] => SslCipherConfiguration = { list =>
-      import scala.jdk.CollectionConverters._
-      val cfg = new SslCipherConfiguration()
-      cfg.getCipher.addAll(list.asJava)
-      cfg
-    }
-    implicit val listToSslProtocolConfig: List[String] => SslProtocolConfiguration = { list =>
-      import scala.jdk.CollectionConverters._
-      val cfg = new SslProtocolConfiguration()
-      cfg.getProtocol.addAll(list.asJava)
-      cfg
+  private def sslConfig(includedProtocols: List[String] = Nil,
+                        excludedProtocols: List[String] = Nil,
+                        includedCiphers: List[String] = Nil,
+                        excludedCiphers: List[String] = Nil,
+                        tlsRenegotiation: Boolean = true): SslConfiguration = {
+    def ciphers(values: List[String]): SslCipherConfiguration = {
+      val config = new SslCipherConfiguration()
+      config.getCipher.addAll(values.asJava)
+      config
     }
 
-    s.setExcludedCiphers(excludedCiphers)
-    s.setIncludedCiphers(includedCiphers)
-    s.setExcludedProtocols(excludedProtocols)
-    s.setIncludedProtocols(includedProtocols)
-    s.setTlsRenegotiationAllowed(tlsRenegotiation)
+    def protocols(values: List[String]): SslProtocolConfiguration = {
+      val config = new SslProtocolConfiguration()
+      config.getProtocol.addAll(values.asJava)
+      config
+    }
 
-    Some(s)
+    val config = new SslConfiguration()
+    config.setKeyPassword("password")
+    config.setKeystoreFilename("server.jks")
+    config.setKeystorePassword("password")
+    config.setExcludedCiphers(ciphers(excludedCiphers))
+    config.setIncludedCiphers(ciphers(includedCiphers))
+    config.setExcludedProtocols(protocols(excludedProtocols))
+    config.setIncludedProtocols(protocols(includedProtocols))
+    config.setTlsRenegotiationAllowed(tlsRenegotiation)
+    config
   }
 
-  //For each one of these, create a jetty server, talk to it, and make sure the SSL stuff is doing what is described
-
-  def selectiveRequest(protocols: Array[String] = null, ciphers: Array[String] = null): Unit = {
-    //Protocol names come from here:
-    //http://docs.oracle.com/javase/8/docs/technotes/guides/security/StandardNames.html#SSLContext
-
-    //Explicitly using httpclient 4.4.1 because I can find an example how to exclude protocols:
-    // http://stackoverflow.com/a/26439487/423218
-    val sslContext = SSLContexts.custom().loadTrustMaterial(TrustSelfSignedStrategy.INSTANCE).build()
-
-    val sf = new SSLConnectionSocketFactory(
-      sslContext,
-      protocols,
-      ciphers,
-      NoopHostnameVerifier.INSTANCE
-    )
-
-    val client = HttpClients.custom().setSSLSocketFactory(sf).build()
-
-    val get = new HttpGet(s"https://localhost:${httpsPort.get}")
-    try client.execute(get).close()
-    finally client.close()
+  private def selectiveRequest(port: Int, protocols: Array[String] = null, ciphers: Array[String] = null): Unit = {
+    val factory = new SSLConnectionSocketFactory(sslContext, protocols, ciphers, NoopHostnameVerifier.INSTANCE)
+    Using.resource(HttpClients.custom().setSSLSocketFactory(factory).build()) { client =>
+      client.execute(new HttpGet(s"https://localhost:$port")).close()
+    }
   }
 
   it("creates a jetty server excluding a list of protocols") {
-    val repose = new ReposeJettyServer(
-      nodeContext,
-      "node",
-      None,
-      httpsPort,
-      sslConfig(excludedProtocols = List("TLSv1")),
-      None,
-      null,
-      null
-    )
-    repose.start()
-    try {
+    withServer(sslConfig(excludedProtocols = List("TLSv1"))) { port =>
       intercept[SSLHandshakeException] {
-        selectiveRequest(Array("TLSv1"))
+        selectiveRequest(port, Array("TLSv1"))
       }
-      selectiveRequest(Array("TLSv1.2"))
-    } finally {
-      repose.shutdown()
+      selectiveRequest(port, Array("TLSv1.2"))
     }
   }
 
   it("creates a jetty server including only a list of protocols") {
-    val repose = new ReposeJettyServer(
-      nodeContext,
-      "node",
-      None,
-      httpsPort,
-      sslConfig(includedProtocols = List("TLSv1.2", "TLSv1.3")),
-      None,
-      null,
-      null
-    )
-    repose.start()
-    try {
+    withServer(sslConfig(includedProtocols = List("TLSv1.2", "TLSv1.3"))) { port =>
       intercept[SSLHandshakeException] {
-        selectiveRequest(Array("TLSv1"))
+        selectiveRequest(port, Array("TLSv1"))
       }
-      selectiveRequest(Array("TLSv1.3"))
-      selectiveRequest(Array("TLSv1.2"))
-    } finally {
-      repose.shutdown()
+      selectiveRequest(port, Array("TLSv1.3"))
+      selectiveRequest(port, Array("TLSv1.2"))
     }
   }
 
   it("creates a jetty server excluding a list of ciphers") {
-    val repose = new ReposeJettyServer(
-      nodeContext,
-      "node",
-      None,
-      httpsPort,
-      sslConfig(excludedCiphers = List(defaultEnabledCiphers.head)),
-      None,
-      null,
-      null
-    )
-    repose.start()
-    try {
+    withServer(sslConfig(excludedCiphers = List(defaultEnabledCiphers.head))) { port =>
       intercept[SSLHandshakeException] {
-        selectiveRequest(ciphers = Array(defaultEnabledCiphers.head))
+        selectiveRequest(port, ciphers = Array(defaultEnabledCiphers.head))
       }
-    } finally {
-      repose.shutdown()
     }
   }
 
   it("creates a jetty server including only a list of ciphers") {
-    val repose = new ReposeJettyServer(
-      nodeContext,
-      "node",
-      None,
-      httpsPort,
-      sslConfig(includedCiphers = List(defaultEnabledCiphers.head)),
-      None,
-      null,
-      null
-    )
-    repose.start()
-    try {
+    withServer(sslConfig(includedCiphers = List(defaultEnabledCiphers.head))) { port =>
       intercept[SSLHandshakeException] {
-        selectiveRequest(ciphers = Array(defaultEnabledCiphers.tail.head))
+        selectiveRequest(port, ciphers = Array(defaultEnabledCiphers.tail.head))
       }
-    } finally {
-      repose.shutdown()
     }
   }
 
-  private def withTls12Socket(test: javax.net.ssl.SSLSocket => Unit): Unit = {
-    val sslContext = SSLContexts.custom().loadTrustMaterial(TrustSelfSignedStrategy.INSTANCE).build()
-    val socket = sslContext.getSocketFactory.createSocket("localhost", httpsPort.get).asInstanceOf[javax.net.ssl.SSLSocket]
+  private def withTls12Socket(port: Int)(test: SSLSocket => Unit): Unit = {
+    val socket = sslContext.getSocketFactory.createSocket("localhost", port).asInstanceOf[SSLSocket]
     socket.setEnabledProtocols(Array("TLSv1.2"))
     socket.setSoTimeout(5000)
     try {
@@ -266,10 +148,10 @@ class ReposeJettySSLTest extends FunSpec with Matchers with BeforeAndAfterAll {
     } finally socket.close()
   }
 
-  private def requestAfterRenegotiation(socket: javax.net.ssl.SSLSocket): Int = {
+  private def requestAfterRenegotiation(socket: SSLSocket): Int = {
     try {
       socket.startHandshake()
-      socket.getOutputStream.write("GET / HTTP/1.0\r\nHost: localhost\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII))
+      socket.getOutputStream.write("GET / HTTP/1.0\r\nHost: localhost\r\n\r\n".getBytes(US_ASCII))
       socket.getOutputStream.flush()
       socket.getInputStream.read()
     } catch {
@@ -279,90 +161,34 @@ class ReposeJettySSLTest extends FunSpec with Matchers with BeforeAndAfterAll {
   }
 
   it("creates a jetty server that does not allow TLS renegotiation") {
-    val repose = new ReposeJettyServer(
-      nodeContext,
-      "node",
-      None,
-      httpsPort,
-      sslConfig(includedProtocols = List("TLSv1.2"), tlsRenegotiation = false),
-      None,
-      null,
-      null
-    )
-    repose.start()
-
-    try {
-      withTls12Socket { socket => requestAfterRenegotiation(socket) shouldBe -1 }
-    } finally {
-      repose.shutdown()
+    withServer(sslConfig(includedProtocols = List("TLSv1.2"), tlsRenegotiation = false)) { port =>
+      withTls12Socket(port) { socket => requestAfterRenegotiation(socket) shouldBe -1 }
     }
   }
 
   it("creates a jetty server that does allow TLS renegotiation") {
-    val repose = new ReposeJettyServer(
-      nodeContext,
-      "node",
-      None,
-      httpsPort,
-      sslConfig(includedProtocols = List("TLSv1.2"), tlsRenegotiation = true),
-      None,
-      null,
-      null
-    )
-    repose.start()
-
-    try {
-      withTls12Socket { socket => requestAfterRenegotiation(socket) shouldBe 'H'.toInt }
-    } finally {
-      repose.shutdown()
+    withServer(sslConfig(includedProtocols = List("TLSv1.2"), tlsRenegotiation = true)) { port =>
+      withTls12Socket(port) { socket => requestAfterRenegotiation(socket) shouldBe 'H'.toInt }
     }
   }
 
   it("excludes ciphers via regular expression") {
-    val repose = new ReposeJettyServer(
-      nodeContext,
-      "node",
-      None,
-      httpsPort,
-      sslConfig(excludedCiphers = List(".*TLS.*128.*")),
-      None,
-      null,
-      null
-    )
-    repose.start()
-    try {
-      val excludedCiphers = defaultEnabledCiphers.filter(_.matches(".*TLS.*128.*"))
-      val includedCiphers = defaultEnabledCiphers.toSet.diff(excludedCiphers.toSet)
+    withServer(sslConfig(excludedCiphers = List(".*TLS.*128.*"))) { port =>
+      val (excludedCiphers, includedCiphers) = defaultEnabledCiphers.partition(_.matches(".*TLS.*128.*"))
       intercept[SSLHandshakeException] {
-        selectiveRequest(ciphers = excludedCiphers.toArray)
+        selectiveRequest(port, ciphers = excludedCiphers.toArray)
       }
-      selectiveRequest(ciphers = includedCiphers.toArray)
-    } finally {
-      repose.shutdown()
+      selectiveRequest(port, ciphers = includedCiphers.toArray)
     }
   }
 
   it("includes ciphers via regular expression") {
-    val repose = new ReposeJettyServer(
-      nodeContext,
-      "node",
-      None,
-      httpsPort,
-      sslConfig(includedCiphers = List(".*TLS.*128.*")),
-      None,
-      null,
-      null
-    )
-    repose.start()
-    try {
-      val includedCiphers = defaultEnabledCiphers.filter(_.matches(".*TLS.*128.*"))
-      val excludedCiphers = defaultEnabledCiphers.toSet.diff(includedCiphers.toSet)
+    withServer(sslConfig(includedCiphers = List(".*TLS.*128.*"))) { port =>
+      val (includedCiphers, excludedCiphers) = defaultEnabledCiphers.partition(_.matches(".*TLS.*128.*"))
       intercept[SSLHandshakeException] {
-        selectiveRequest(ciphers = excludedCiphers.toArray)
+        selectiveRequest(port, ciphers = excludedCiphers.toArray)
       }
-      selectiveRequest(ciphers = includedCiphers.toArray)
-    } finally {
-      repose.shutdown()
+      selectiveRequest(port, ciphers = includedCiphers.toArray)
     }
   }
 }

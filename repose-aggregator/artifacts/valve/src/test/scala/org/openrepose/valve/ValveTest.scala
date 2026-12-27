@@ -19,180 +19,53 @@
  */
 package org.openrepose.valve
 
-import java.io.{ByteArrayOutputStream, File, PrintStream}
-import org.scalatest.funspec.{AnyFunSpec => FunSpec}
-import org.scalatest.matchers.should.Matchers
-import java.util.concurrent.ConcurrentSkipListSet
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
 
 import com.typesafe.config.ConfigFactory
-import org.apache.http.HttpResponse
-import org.apache.http.client.methods.HttpGet
-import org.apache.http.impl.client.HttpClients
 import org.junit.runner.RunWith
+import org.scalatest.funsuite.AnyFunSuite
+import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.junit.JUnitRunner
-import org.scalatest.{BeforeAndAfterAll}
-import org.slf4j.LoggerFactory
-
-import scala.concurrent.{Await, Future}
-import scala.util.{Failure, Success}
 
 @RunWith(classOf[JUnitRunner])
-class ValveTest extends FunSpec with Matchers with TestUtils with BeforeAndAfterAll {
+class ValveTest extends AnyFunSuite with Matchers {
+  private val config = ConfigFactory.load("valve-config.conf")
 
-  val LOG = LoggerFactory.getLogger(this.getClass)
-
-  import scala.concurrent.ExecutionContext.Implicits.global
-  import scala.concurrent.duration._
-
-  val defaultConfig = ConfigFactory.load("valve-config.conf")
-  val myVersion = defaultConfig.getString("myVersion")
-  val jettyVersion = defaultConfig.getString("jettyVersion")
-
-  val cleanUpDirs = new ConcurrentSkipListSet[File]()
-
-  def postExecution(args: Array[String] = Array.empty[String], callback: (String, String, Int) => Unit) = {
-    val stdout = new ByteArrayOutputStream()
-    val stderr = new ByteArrayOutputStream()
-
-    //Valve doesn't care about stdin, so we'll just hook that up
-    val valve = new Valve()
-
-    val exitStatus = Console.withIn(System.in)(Console.withOut(new PrintStream(stdout))(Console.withErr(new PrintStream(stderr))(
-      valve.execute(args, defaultConfig))))
-
-    val error = new String(stderr.toByteArray)
-    val output = new String(stdout.toByteArray)
-
-    callback(output, error, exitStatus)
-
-    valve.shutdown()
-  }
-
-  def valveConfig(systemModelResource: String,
-                  containerConfigResource: String = "/valveTesting/without-keystore.cfg.xml")(testFunc: (String, File) => Unit) = {
-    val configRoot = autoCleanTempDir("valve").toString
-    val systemModelContent = resourceContent(systemModelResource)
-    //I have to parse the Container Config Content to make sure it knows about the path to the log4j file
-    val containerConfigContent = resourceContent(containerConfigResource).replaceAll("\\$\\{configRootPath\\}", configRoot)
-
-    val log4jContent = resourceContent("/valveTesting/log4j2.xml")
-
-    writeSystemModel(configRoot, systemModelContent)
-    writeContainerConfig(configRoot, containerConfigContent)
-    writeFileContent(new File(configRoot, "log4j2.xml"), log4jContent)
-
-    val tmpOutput = tempFile("fakeRepose", ".out")
-
-    //There's no config to override, or anything, we're just going to hold on to our butts
-
-    //call the test function ...
-    testFunc(configRoot, tmpOutput)
-  }
-
-  def autoCleanTempDir(prefix: String): String = {
-    val dir = tempDir(prefix).toFile
-    cleanUpDirs.add(dir)
-    dir.getAbsolutePath
-  }
-
-  describe("Command line argument parsing short circuits") {
-    it("prints out a usage message when given --help and exits 1") {
-      postExecution(Array("--help"), (output, error, exitStatus) => {
-        output should include("Usage: java -jar repose.jar [options]")
-        exitStatus shouldBe 1
-      })
-    }
-    it(s"prints out the current version when given --version and exits 1") {
-      postExecution(Array("--version"), (output, error, exitStatus) => {
-        output should include(s"Repose Valve: $myVersion on Jetty $jettyVersion")
-        exitStatus shouldBe 1
-      })
-    }
-    it("prints out the available SSL protocols and ciphers when given --show-ssl-params and exits 1") {
-      postExecution(Array("--show-ssl-params"), (output, error, exitStatus) => {
-        output should include("Default enabled SSL Protocols:")
-        output should include("Default enabled SSL Ciphers:")
-        output should include("All available SSL Protocols:")
-        output should include("All available SSL Ciphers:")
-        //NOTE: can't actually verify the ciphers and protocols, because we don't know what they'll be... JVM dependent
-        exitStatus shouldBe 1
-      })
-    }
-  }
-
-  /**
-   * Need to keep track of stuff to clean up, so this is used to clean up the mess
-   */
-  override protected def afterAll() = {
-    import scala.jdk.CollectionConverters._
-    cleanUpDirs.asScala.foreach { f =>
-      deleteRecursive(f.toPath)
-    }
-  }
-
-  ignore("for a good single node configuration") {
-    it("starts listening on the configured port") {
-      //Starts up a real jetty
-      //verify that I don't get a connection failed on that port, it should listen regardless (I hope?)
-      valveConfig("/valveTesting/1node/system-model-1.cfg.xml") { (configRoot, tmpOutput) =>
-        //TODO
-        val valve = new Valve()
-        val exitValue = Future {
-          Console.withIn(System.in)(Console.withOut(System.out)(Console.withErr(System.err)(
-            valve.execute(Array("--config-file", configRoot.toString), defaultConfig))))
-        }
-
-        exitValue onComplete {
-          case Failure(cause) =>
-            throw cause
-          case Success(exitCode) =>
-            LOG.info(s"Valve exited with code: $exitCode")
-        }
-
-        //Verify that the thing is listening on the configured port!
-        //TODO: something on 8080
-        val httpClient = HttpClients.createDefault()
-
-        val get = new HttpGet("http://localhost:8080")
-
-        var response: HttpResponse = null
-        while (response == null && !exitValue.isCompleted) {
-          try {
-            LOG.info(s"Trying an httpRequest: $get")
-            response = httpClient.execute(get)
-          } catch {
-            case e: Exception => {
-              Thread.sleep(500)
-            }
-          }
-        }
-
-        valve.shutdown() //Terminate it!
-
-        Await.result(exitValue, 1.second) shouldBe 0
+  private def shortCircuit(args: String*): String = {
+    val output = new ByteArrayOutputStream()
+    val status = Console.withOut(output) {
+      Console.withErr(output) {
+        new Valve().execute(args.toArray, config)
       }
     }
-    it("outputs to stdout the settings it's going to hand to the individual jetties") {
-      pending
+    status shouldBe 1
+    output.toString(UTF_8)
+  }
+
+  test("--help prints usage") {
+    shortCircuit("--help") should include("Usage: java -jar repose.jar [options]")
+  }
+
+  test("--version prints the Valve and Jetty versions") {
+    val version = config.getString("myVersion")
+    val jetty = config.getString("jettyVersion")
+    shortCircuit("--version") should include(s"Repose Valve: $version on Jetty $jetty")
+  }
+
+  test("--show-ssl-params lists enabled and available protocols and ciphers") {
+    val output = shortCircuit("--show-ssl-params")
+    for (scope <- Seq("Default enabled", "All available"); kind <- Seq("Protocols", "Ciphers")) {
+      output should include(s"$scope SSL $kind:")
     }
   }
 
-  describe("for a good multi-local-node configuration") {
-    it("starts listening on the configured ports") {
-      pending
-    }
+  test("--config-file rejects a missing configuration directory") {
+    val parent = Files.createTempDirectory("valve-config")
+    try {
+      val missing = parent.resolve("missing")
+      shortCircuit("--config-file", missing.toString) should include(s"Unable to read from directory: $missing")
+    } finally Files.delete(parent)
   }
-
-  describe("failing to start up, outputs a failure message and exits 1 ") {
-    it("if no local nodes found") {
-      pending
-    }
-    it("if it cannot find the config file") {
-      pending
-    }
-    it("if ssl is specified, but no keystore is given") {
-      pending
-    }
-  }
-
 }
