@@ -20,7 +20,7 @@
 package org.openrepose.filters.keystonev2
 
 import java.io.InterruptedIOException
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{ExecutionException, FutureTask, TimeUnit}
 
 import jakarta.inject.{Inject, Named}
 import jakarta.servlet._
@@ -70,6 +70,8 @@ class KeystoneV2Filter @Inject()(configurationService: ConfigurationService,
 
   // The local datastore
   private val datastore: Datastore = datastoreService.getDefaultDatastore
+  private val adminTokenLock = new Object
+  private var pendingSignIn = Option.empty[FutureTask[Try[String]]]
 
   var ignoredRoles: Set[String] = _
   var httpClient: HttpClient = _
@@ -104,6 +106,28 @@ class KeystoneV2Filter @Inject()(configurationService: ConfigurationService,
     response.commitToResponse()
   }
 
+  // The HTTP cache can expire between a datastore miss and sending the credentials.
+  // Share the whole sign-in through publication, without holding the lock during I/O.
+  private def adminToken(force: Boolean)(signIn: => Try[String]): Try[String] = {
+    val task = adminTokenLock.synchronized {
+      if (force) datastore.remove(ADMIN_TOKEN_KEY)
+      val cached = datastore.get(ADMIN_TOKEN_KEY).asInstanceOf[String]
+      if (cached != null) return Success(cached)
+
+      pendingSignIn.getOrElse {
+        val pending = new FutureTask[Try[String]](() => {
+          try signIn.cacheOnSuccess(token => datastore.put(ADMIN_TOKEN_KEY, token))
+          finally adminTokenLock.synchronized { pendingSignIn = None }
+        })
+        pendingSignIn = Some(pending)
+        pending
+      }
+    }
+    task.run()
+    try task.get()
+    catch { case e: ExecutionException => throw e.getCause }
+  }
+
   override def doAuth(request: HttpServletRequestWrapper): Try[Unit] = {
     /**
       * DECLARE COMMON VALUES
@@ -129,27 +153,10 @@ class KeystoneV2Filter @Inject()(configurationService: ConfigurationService,
       if (isSelfValidating) {
         Success(authToken)
       } else {
-        getAdminToken(configuration.getIdentityService.getUsername, configuration.getIdentityService.getPassword, force)
-      }
-    }
-
-    def getAdminToken(username: String, password: String, force: Boolean): Try[String] = {
-      logger.trace("Getting an admin token with the configured credentials")
-
-      // If force is true, clear the cache and acquire a new token
-      if (force) datastore.remove(ADMIN_TOKEN_KEY)
-
-      Option(datastore.get(ADMIN_TOKEN_KEY).asInstanceOf[String]) match {
-        case Some(cachedAdminToken) =>
-          logger.trace("Found cached admin token to use")
-          Success(cachedAdminToken)
-        case None =>
-          requestHandler.getAdminToken(username, password) match {
-            case Success(adminToken) =>
-              datastore.put(ADMIN_TOKEN_KEY, adminToken)
-              Success(adminToken)
-            case f: Failure[_] => f
-          }
+        adminToken(force) {
+          val identity = configuration.getIdentityService
+          requestHandler.getAdminToken(identity.getUsername, identity.getPassword)
+        }
       }
     }
 

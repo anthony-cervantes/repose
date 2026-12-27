@@ -22,7 +22,7 @@ package org.openrepose.filters.keystonev2
 import java.io.{ByteArrayInputStream, IOException, InputStream}
 import org.scalatest.funspec.{AnyFunSpec => FunSpec}
 import java.net.URL
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{CountDownLatch, Executors, TimeUnit}
 
 import com.rackspace.httpdelegation.{HttpDelegationHeaderNames, HttpDelegationManager}
 import jakarta.servlet.http.HttpServletResponse.{SC_UNAUTHORIZED, _}
@@ -68,7 +68,7 @@ import play.api.libs.json.Json
 
 import scala.jdk.CollectionConverters._
 import scala.language.implicitConversions
-import scala.util.Success
+import scala.util.{Success, Using}
 
 @RunWith(classOf[JUnitRunner])
 class KeystoneV2FilterTest extends FunSpec
@@ -148,7 +148,7 @@ with HttpDelegationManager {
   }
 
   describe("Configured connection pool id") {
-    it("asks the akka service client factory for an instance with the configured connection pool id") {
+    it("asks the HTTP client service for the configured connection pool") {
       def configuration = Marshaller.keystoneV2ConfigFromString(
         """<?xml version="1.0" encoding="UTF-8"?>
           |<keystone-v2 xmlns="http://docs.openrepose.org/repose/keystone-v2/v1.0">
@@ -156,9 +156,6 @@ with HttpDelegationManager {
           |</keystone-v2>
         """.stripMargin)
 
-      val mockHttpClient = mock[HttpClientServiceClient]
-      val mockHttpService = mock[HttpClientService]
-      when(mockHttpService.getClient(nullable(classOf[String]))).thenReturn(mockHttpClient)
       val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
       filter.configurationUpdated(configuration)
 
@@ -188,7 +185,6 @@ with HttpDelegationManager {
     filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
 
     it("Validates a token allowing through the filter") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -249,9 +245,43 @@ with HttpDelegationManager {
       capturedRequest.getURI.toString shouldEqual s"https://some.identity.com$TOKEN_ENDPOINT/$VALID_TOKEN"
     }
 
-    it("caches the admin token request for 10 minutes") {
-      //Can only make sure it was put into the cache with a 10 minute timeout...
-      //make a request and validate that it called the akka service client?
+    it("shares one sign-in when different tokens miss the admin cache together") {
+      // Hold the first POST until both clients have observed the same miss.
+      val misses = new CountDownLatch(2)
+      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenAnswer(new Answer[java.io.Serializable] {
+        override def answer(invocation: InvocationOnMock): java.io.Serializable = {
+          misses.countDown()
+          null
+        }
+      })
+      when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
+        .thenAnswer(new Answer[CloseableHttpResponse] {
+          override def answer(invocation: InvocationOnMock): CloseableHttpResponse = {
+            assert(misses.await(10, TimeUnit.SECONDS))
+            makeResponse(SC_OK, EntityBuilder.create().setText(adminAuthenticationTokenResponse()).build())
+          }
+        })
+      when(mockHttpClient.execute(authenticatedGet(), any[HttpContext]))
+        .thenReturn(makeResponse(SC_OK, EntityBuilder.create().setText(validateTokenResponse()).build()))
+
+      Using.resource(Executors.newFixedThreadPool(2)) { pool =>
+        val clients = Seq("client-one", "client-two").map { token =>
+          pool.submit[Boolean](() => {
+            val request = new MockHttpServletRequest()
+            request.addHeader(CommonHttpHeader.AUTH_TOKEN, token)
+            val chain = new MockFilterChain
+            filter.doFilter(request, new MockHttpServletResponse, chain)
+            chain.getRequest != null
+          })
+        }
+        clients.foreach(_.get(15, TimeUnit.SECONDS) shouldBe true)
+      }
+
+      verify(mockHttpClient).execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext])
+      verify(mockDatastore).put(ADMIN_TOKEN_KEY, "glibglob")
+    }
+
+    it("stores the admin token after a successful sign-in") {
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -282,8 +312,6 @@ with HttpDelegationManager {
     }
 
     it("caches a valid token for 10 minutes") {
-      //Can only make sure it was put into the cache with a 10 minute timeout...
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -308,7 +336,6 @@ with HttpDelegationManager {
       filter.doFilter(request, response, filterChain)
 
       verify(mockDatastore).put(ADMIN_TOKEN_KEY, "glibglob")
-      //Have to cache the result of the stuff
       verify(mockDatastore).put(mockitoEq(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"),
         any(classOf[ValidToken]),
         mockitoEq(600),
@@ -319,8 +346,6 @@ with HttpDelegationManager {
     }
 
     it("Makes no other calls if the token is already cached with a valid result") {
-      //Can only make sure it was put into the cache with a 10 minute timeout...
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -341,7 +366,6 @@ with HttpDelegationManager {
     }
 
     it("rejects with 401 an invalid token") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, "notValidToken")
 
@@ -402,7 +426,6 @@ with HttpDelegationManager {
     }
 
     it("retries authentication as the admin user if the admin token is not valid") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -443,7 +466,6 @@ with HttpDelegationManager {
     }
 
     it("rejects with 500 if the admin token is not authorized to validate tokens (401)") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -467,7 +489,6 @@ with HttpDelegationManager {
     }
 
     it("rejects with 500 if the admin token is not authorized to validate tokens (403)") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -491,7 +512,6 @@ with HttpDelegationManager {
     }
 
     it("rejects with 500 if we cannot reach identity") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -509,7 +529,6 @@ with HttpDelegationManager {
     }
 
     it("rejects with 500 if we cannot authenticate as the admin user") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -659,7 +678,6 @@ with HttpDelegationManager {
       }).when(mockServlet).service(any[ServletRequest](), any[ServletResponse]())
       val filterChain = new MockFilterChain(mockServlet)
 
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -713,7 +731,6 @@ with HttpDelegationManager {
     filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
 
     it("allows a user through if they have the endpoint configured in their endpoints list") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -789,7 +806,6 @@ with HttpDelegationManager {
     }
 
     it("handles 203 response from endpoints call") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -814,7 +830,6 @@ with HttpDelegationManager {
     }
 
     it("handles 403 response from endpoints call") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -837,7 +852,6 @@ with HttpDelegationManager {
     }
 
     it("handles 401 response from endpoints call") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -889,7 +903,6 @@ with HttpDelegationManager {
     }
 
     it("handles unexpected response from endpoints call") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -912,7 +925,6 @@ with HttpDelegationManager {
     }
 
     it("rejects with 403 if the user does not have the required endpoint") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -939,7 +951,6 @@ with HttpDelegationManager {
     }
 
     it("bypasses validation if the user has the role listed in pre-authorized-roles") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -972,7 +983,6 @@ with HttpDelegationManager {
       modifiedConfig.getIdentityService.setSetCatalogInHeader(true)
       filter.configurationUpdated(modifiedConfig)
 
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -997,8 +1007,7 @@ with HttpDelegationManager {
 
     describe("when endpoints are cached") {
       it("will reject if the user doesn't have the endpoint") {
-        //make a request and validate that it called the akka service client?
-        val request = new MockHttpServletRequest()
+          val request = new MockHttpServletRequest()
         request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
         //Pretend like the admin token is cached all the time
@@ -1024,8 +1033,7 @@ with HttpDelegationManager {
       }
 
       it("will allow through if the user has the endpoint") {
-        //make a request and validate that it called the akka service client?
-        val request = new MockHttpServletRequest()
+          val request = new MockHttpServletRequest()
         request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
         //Pretend like the admin token is cached all the time
@@ -1050,8 +1058,7 @@ with HttpDelegationManager {
       }
 
       it("will allow through if the user matches the bypass roles") {
-        //make a request and validate that it called the akka service client?
-        val request = new MockHttpServletRequest()
+          val request = new MockHttpServletRequest()
         request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
         //Pretend like the admin token is cached all the time
@@ -1154,7 +1161,6 @@ with HttpDelegationManager {
     filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
 
     it("will allow through if the user has the group cached") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -1202,7 +1208,6 @@ with HttpDelegationManager {
     }
 
     it("handles 401 response from groups call") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -1223,7 +1228,6 @@ with HttpDelegationManager {
     }
 
     it("handles 403 response from groups call") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -1294,7 +1298,6 @@ with HttpDelegationManager {
     }
 
     it("handles unexpected response from groups call") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -1315,7 +1318,6 @@ with HttpDelegationManager {
     }
 
     it("handles 404s from groups call by allowing users through with no X-PP-Groups") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
@@ -1556,8 +1558,7 @@ with HttpDelegationManager {
     val testUris = Seq("/some/path/application.wadl", "/some/other/path/application.wadl", "/some/endpoint")
     testUris foreach { uri =>
       it(s"will not perform authentication or authorization if the URI matches the whitelist: $uri") {
-        //make a request and validate that it called the akka service client?
-        val request = new MockHttpServletRequest
+          val request = new MockHttpServletRequest
         request.setRequestURI(uri)
 
         val response = new MockHttpServletResponse
@@ -2879,8 +2880,7 @@ with HttpDelegationManager {
 
     Seq("One", "Two", "Too") foreach { header =>
       it(s"will authenticate and authorize if able to extract a tenant from the header: X-Expected-Tenant-$header") {
-        //make a request and validate that it called the akka service client?
-        val request = new MockHttpServletRequest
+          val request = new MockHttpServletRequest
         request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
         request.addHeader(s"X-Expected-Tenant-$header", "345")
 
@@ -2902,7 +2902,6 @@ with HttpDelegationManager {
     }
 
     it(s"will neither authenticate nor authorize if not able to extract a tenant from the header: X-Expected-Tenant-Bad") {
-      //make a request and validate that it called the akka service client?
       val request = new MockHttpServletRequest
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
       request.addHeader("X-Expected-Tenant-Bad", "345")
