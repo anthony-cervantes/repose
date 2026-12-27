@@ -19,149 +19,106 @@
  */
 package org.openrepose.filters.keystonev2basicauth
 
-import jakarta.servlet.{FilterChain, FilterConfig}
-import org.scalatest.funspec.{AnyFunSpec => FunSpec}
-import org.scalatest.matchers.should.Matchers
-import jakarta.servlet.http.{HttpServletRequest, HttpServletResponse}
-import com.typesafe.scalalogging.StrictLogging
+import jakarta.servlet.FilterConfig
+import jakarta.servlet.http.HttpServletResponse._
 import org.apache.logging.log4j.LogManager
 import org.apache.logging.log4j.core.LoggerContext
 import org.apache.logging.log4j.core.test.appender.ListAppender
 import org.junit.runner.RunWith
-import org.mockito.ArgumentMatchers.{anyString, nullable}
-import org.mockito.Mockito.{times, verify, when}
+import org.mockito.ArgumentMatchers.nullable
+import org.mockito.Mockito.{times, verify, verifyNoInteractions, when}
 import org.openrepose.commons.utils.servlet.filter.FilterAction
 import org.openrepose.commons.utils.servlet.http.HttpServletRequestWrapper
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.services.datastore.{Datastore, DatastoreService}
 import org.openrepose.core.services.httpclient.{HttpClientService, HttpClientServiceClient}
 import org.openrepose.filters.keystonev2basicauth.config.KeystoneV2BasicAuthConfig
-import org.scalatest._
+import org.scalatest.BeforeAndAfterEach
+import org.scalatest.funspec.AnyFunSpec
+import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
-import org.springframework.mock.web.MockHttpServletRequest
+import org.springframework.http.HttpHeaders
+import org.springframework.mock.web.{MockFilterChain, MockHttpServletRequest, MockHttpServletResponse}
 
 import scala.jdk.CollectionConverters._
 
 @RunWith(classOf[JUnitRunner])
-class KeystoneV2BasicAuthFilterTest extends FunSpec with BeforeAndAfterEach with Matchers with MockitoSugar with StrictLogging {
+class KeystoneV2BasicAuthFilterTest extends AnyFunSpec with BeforeAndAfterEach with Matchers with MockitoSugar {
+  private var datastore: Datastore = _
+  private var clientService: HttpClientService = _
+  private var filter: KeystoneV2BasicAuthFilter = _
 
-  var listAppender: ListAppender = _
-  var filterChain: FilterChain = _
-  var mockDatastore: Datastore = _
-  var mockDatastoreService: DatastoreService = _
-  var mockHttpClientService: HttpClientService = _
-  var mockHttpClient: HttpClientServiceClient = _
-  var mockConfigService: ConfigurationService = _
-  var config: KeystoneV2BasicAuthConfig = _
-  var filter: KeystoneV2BasicAuthFilter = _
+  override def beforeEach(): Unit = {
+    super.beforeEach()
+    val datastoreService = mock[DatastoreService]
+    datastore = mock[Datastore]
+    when(datastoreService.getDefaultDatastore).thenReturn(datastore)
+    clientService = mock[HttpClientService]
+    val client = mock[HttpClientServiceClient]
+    when(clientService.getClient(nullable(classOf[String]))).thenReturn(client)
+    filter = new KeystoneV2BasicAuthFilter(mock[ConfigurationService], clientService, datastoreService)
+  }
 
-  override def beforeEach() = {
+  it("warns that the filter requires a downstream authentication filter") {
     val ctx = LogManager.getContext(false).asInstanceOf[LoggerContext]
-    listAppender = ctx.getConfiguration.getAppender("List0").asInstanceOf[ListAppender].clear
-    filterChain = mock[FilterChain]
-    mockDatastore = mock[Datastore]
-    mockDatastoreService = mock[DatastoreService]
-    mockHttpClientService = mock[HttpClientService]
-    mockHttpClient = mock[HttpClientServiceClient]
-    mockConfigService = mock[ConfigurationService]
-    config = new KeystoneV2BasicAuthConfig
-    filter = new KeystoneV2BasicAuthFilter(mockConfigService, mockHttpClientService, mockDatastoreService)
-
-    when(mockDatastore.get(anyString())).thenReturn(null, Nil: _*)
-    when(mockDatastoreService.getDefaultDatastore).thenReturn(mockDatastore)
-    when(mockHttpClientService.getClient(nullable(classOf[String]))).thenReturn(mockHttpClient)
+    val appender = ctx.getConfiguration.getAppender("List0").asInstanceOf[ListAppender].clear
+    filter.init(mock[FilterConfig])
+    val messages = appender.getEvents.asScala.map(_.getMessage.getFormattedMessage)
+    messages.count(_.contains("This filter cannot be used alone, it requires an AuthFilter after it.")) shouldBe 1
   }
 
-  describe("the init method") {
-    it("should be loud") {
-      //val mockServletContext = new MockServletContext()
-      val mockFilterConfig = mock[FilterConfig]
-
-      // when:
-      filter.init(mockFilterConfig)
-
-      // then:
-      val events = listAppender.getEvents.asScala.toList.map(_.getMessage.getFormattedMessage)
-      events.count(_.contains("WARNING: This filter cannot be used alone, it requires an AuthFilter after it.")) shouldBe 1
-    }
+  it("initializes and obtains a client on every configuration update") {
+    val config = new KeystoneV2BasicAuthConfig
+    filter.isInitialized shouldBe false
+    filter.configurationUpdated(config)
+    filter.isInitialized shouldBe true
+    filter.configurationUpdated(config)
+    verify(clientService, times(2)).getClient(nullable(classOf[String]))
   }
 
-  describe("the configurationUpdated method") {
-    it("should be empty if field data is not present") {
-      // when:
-      filter.configurationUpdated(config)
-
-      // then:
-      assert(filter.isInitialized)
-    }
-
-    it("should obtain a client to use") {
-      // given: two different clients will be returned on subsequent calls to the factory to create new instances
-      val firstHttpClient = mock[HttpClientServiceClient]
-      val secondHttpClient = mock[HttpClientServiceClient]
-      when(mockHttpClientService.getClient(nullable(classOf[String])))
-        .thenReturn(firstHttpClient)
-        .thenReturn(secondHttpClient)
-
-      // when: configuration is updated twice
-      filter.configurationUpdated(config)
-      filter.configurationUpdated(config)
-
-      // then: the service is used twice
-      verify(mockHttpClientService, times(2)).getClient(nullable(classOf[String]))
-    }
+  it("rejects requests until it receives a configuration") {
+    val chain = new MockFilterChain
+    val response = new MockHttpServletResponse
+    filter.doFilter(new MockHttpServletRequest, response, chain)
+    response.getStatus shouldBe SC_SERVICE_UNAVAILABLE
+    chain.getRequest shouldBe null
   }
 
-  // Due to a limitation of the current mock environment,
-  // this test was moved to a Spock functional test.
-  ignore("the doFilter method") {
-    it("should be empty if field data is not present") {
-      // given: "a mock'd ServletRequest and ServletResponse"
-      val mockServletRequest = mock[HttpServletRequest]
-      val mockServletResponse = mock[HttpServletResponse]
-      //when(mockServletResponse.getHeaderNames).thenReturn(new java.util.ArrayList[String])
-      //when(mockServletResponse.extractHeaderValues).thenReturn(new util.ArrayList[String])//util.HashMap[HeaderName, List[HeaderValue]])
+  it("passes a request without credentials through the chain and handles the response") {
+    val chain = new MockFilterChain
+    val request = new MockHttpServletRequest
+    val response = new MockHttpServletResponse
+    filter.configurationUpdated(new KeystoneV2BasicAuthConfig)
+    filter.handleRequest(new HttpServletRequestWrapper(request), response) shouldBe FilterAction.PROCESS_RESPONSE
+    response.setStatus(SC_UNAUTHORIZED)
+    filter.doFilter(request, response, chain)
 
-      // when:
-      filter.configurationUpdated(config)
-      filter.doFilter(mockServletRequest, mockServletResponse, filterChain)
-
-      // then:
-      val events = listAppender.getEvents.asScala.toList.map(_.getMessage.getFormattedMessage)
-      events.count(_.contains("TEST")) shouldBe 1
-    }
+    chain.getRequest shouldBe a[HttpServletRequestWrapper]
+    chain.getResponse shouldBe response
+    response.getHeader(HttpHeaders.WWW_AUTHENTICATE) shouldBe "Basic realm=\"RAX-KEY\""
+    verifyNoInteractions(datastore)
   }
 
-  describe("handleRequest") {
-    it("should simply pass if there is not an HTTP Basic authentication header") {
-      // given: "a mock'd ServletRequest and ServletResponse"
-      val mockServletRequest = new MockHttpServletRequest
-      val mockServletResponse = mock[HttpServletResponse]
+  Seq(SC_OK, SC_NO_CONTENT, SC_UNAUTHORIZED, SC_FORBIDDEN).foreach { status =>
+    it(s"preserves status $status and challenges cached credentials only on authentication failures") {
+      val request = new MockHttpServletRequest
+      request.addHeader(HttpHeaders.AUTHORIZATION, "Basic dXNlcjprZXk=")
+      val response = new MockHttpServletResponse
+      response.addHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer")
+      response.setStatus(status)
 
-      // when: "the filter's handleRequest() is called without an HTTP Basic authentication header"
-      val filterAction = filter.handleRequest(new HttpServletRequestWrapper(mockServletRequest), mockServletResponse)
+      filter.handleResponse(request, response)
 
-      // then: "the filter's response status code would only be processed if it were set to UNAUTHORIZED (401) by another filter/service."
-      filterAction shouldBe FilterAction.PROCESS_RESPONSE
-    }
-  }
-
-  // Due to a limitation of the current mock environment,
-  // this test was moved to a Spock functional test.
-  ignore("handleResponse") {
-    it("should pass filter") {
-      // given: "a mock'd ServletRequest and ServletResponse"
-      val mockServletRequest = mock[HttpServletRequest]
-      val mockServletResponse = mock[HttpServletResponse]
-      //when(mockServletResponse.getStatus).thenReturn(HttpServletResponse.SC_OK)
-
-      // when: "the filter's/handler's handleResponse() is called"
-      val filterAction = filter.handleResponse(mockServletRequest, mockServletResponse)
-
-      // then: "the filter's response status code should be No Content (204)"
-      filterAction should not be FilterAction.NOT_SET
-      mockServletResponse.getStatus shouldBe HttpServletResponse.SC_NO_CONTENT
+      response.getStatus shouldBe status
+      val challenges = response.getHeaders(HttpHeaders.WWW_AUTHENTICATE).asScala.toList
+      if (status == SC_UNAUTHORIZED || status == SC_FORBIDDEN) {
+        challenges shouldBe List("Bearer", "Basic realm=\"RAX-KEY\"")
+        verify(datastore).remove("TOKEN:dXNlcjprZXk=")
+      } else {
+        challenges shouldBe List("Bearer")
+        verifyNoInteractions(datastore)
+      }
     }
   }
 }

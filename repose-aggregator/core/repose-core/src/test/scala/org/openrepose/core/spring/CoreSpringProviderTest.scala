@@ -19,7 +19,6 @@
  */
 package org.openrepose.core.spring
 
-import jakarta.servlet.Filter
 import org.scalatest.funspec.{AnyFunSpec => FunSpec}
 import org.scalatest.matchers.should.Matchers
 import org.junit.runner.RunWith
@@ -33,16 +32,14 @@ import com.anycompany.spring.test.TestBean
 import org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor
 
 @RunWith(classOf[JUnitRunner])
-class CoreSpringProviderTest extends FunSpec with Matchers with TestFilterBundlerHelper {
+class CoreSpringProviderTest extends FunSpec with Matchers {
 
   val coreSpringProvider = CoreSpringProvider.getInstance()
   coreSpringProvider.initializeCoreContext("/etc/repose", false)
 
-
   describe("The Core Spring Provider") {
     it("is a singleton as the primary interface") {
       coreSpringProvider shouldBe CoreSpringProvider.getInstance()
-      //Scala won't even compile with a private constructor access, so don't test it
     }
     it("provides the core service context") {
       val coreContext = coreSpringProvider.getCoreContext
@@ -79,21 +76,13 @@ class CoreSpringProviderTest extends FunSpec with Matchers with TestFilterBundle
       coreSpringProvider.getCoreContext.getDisplayName shouldBe "ReposeCoreContext"
     }
 
-    //TODO: can't test this without an entire classloader manager service :(
-    ignore("provides a per-filter context from a given classloader") {
-      val classLoader = null
-
-      val filterBeanContext = CoreSpringProvider.getContextForFilter(coreSpringProvider.getCoreContext, classLoader, "org.openrepose.filters.core.test.TestFilter", "TestFilterContextName")
-      intercept[ClassNotFoundException] {
-        CoreSpringProvider.getContextForFilter(coreSpringProvider.getCoreContext, getClass.getClassLoader, "org.openrepose.filters.core.test.TestFilter", "TestFilterContextBaseLoader")
-      }
-      filterBeanContext.getDisplayName shouldBe "TestFilterContextName"
-
-      val actualFilter = filterBeanContext.getBean[Filter](classOf[Filter])
-
-      classOf[Filter].isAssignableFrom(actualFilter.getClass) shouldBe true
-      actualFilter.getClass.getSimpleName shouldBe "TestFilter"
+    it("exposes the requested build version in the core environment") {
+      val expected = System.getProperty("repose.expectedVersion")
+      expected should not be null
+      val key = ReposeSpringProperties.stripSpringValueStupidity(ReposeSpringProperties.CORE.REPOSE_VERSION)
+      coreSpringProvider.getCoreContext.getEnvironment.getProperty(key) shouldBe expected
     }
+
     it("provides a closeable filter context") {
       val classLoader = this.getClass.getClassLoader
       val filterBeanContext = CoreSpringProvider.getContextForFilter(coreSpringProvider.getCoreContext,
@@ -101,10 +90,8 @@ class CoreSpringProviderTest extends FunSpec with Matchers with TestFilterBundle
         "org.openrepose.core.spring.testfilter.TestFilter",
         "TestFilterContextName")
 
-      //This should compile and close the context!
       filterBeanContext.close()
 
-      //In spring 4.1 when the filter context is closed, we get an IllegalStateException
       intercept[IllegalStateException] {
         filterBeanContext.getBean("org.openrepose.core.spring.testfilter.TestFilter")
       }

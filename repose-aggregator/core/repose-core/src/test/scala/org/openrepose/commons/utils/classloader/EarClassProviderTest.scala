@@ -34,6 +34,7 @@ import org.apache.logging.log4j.core.LoggerContext
 import org.apache.logging.log4j.core.test.appender.ListAppender
 import org.apache.logging.log4j.{Level, LogManager}
 import org.junit.runner.RunWith
+import org.openrepose.core.spring.CoreSpringProvider
 import org.scalatestplus.junit.JUnitRunner
 
 import org.springframework.context.annotation.AnnotationConfigApplicationContext
@@ -174,15 +175,20 @@ class EarClassProviderTest extends FunSpec with Matchers {
     }
   }
 
-  it("provides beans to a Spring application context") {
+  it("creates a Spring filter context with the EAR loader and the core context as parent") {
     unpackedArtifact { provider =>
-      Using.resource(new AnnotationConfigApplicationContext()) { context =>
+      Using.resource(new AnnotationConfigApplicationContext()) { parent =>
+        parent.refresh()
         val loader = provider.getClassLoader()
-        context.setClassLoader(loader)
-        context.scan("org.openrepose.filters.core.test")
-        context.refresh()
         val beanClass = loader.loadClass(firstFilter).asSubclass(classOf[Filter])
-        context.getBean(beanClass) should not be null
+        Using.resource(CoreSpringProvider.getContextForFilter(parent, loader, firstFilter, "TestFilterContext")) { context =>
+          context.getParent shouldBe parent
+          context.getDisplayName shouldBe "TestFilterContext"
+          context.getBean(beanClass).getClass.getClassLoader shouldBe loader
+        }
+        intercept[ClassNotFoundException] {
+          CoreSpringProvider.getContextForFilter(parent, getClass.getClassLoader, firstFilter, "WrongLoader")
+        }
       }
     }
   }

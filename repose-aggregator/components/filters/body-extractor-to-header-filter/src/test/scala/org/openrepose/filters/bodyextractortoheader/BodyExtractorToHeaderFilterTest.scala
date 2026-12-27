@@ -237,7 +237,7 @@ class BodyExtractorToHeaderFilterTest extends FunSpec with BeforeAndAfterEach wi
 
       filter.doFilter(servletRequest, servletResponse, filterChain)
 
-      filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeaders(extractedHeader).asScala.toTraversable shouldBe empty
+      filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeaders(extractedHeader).asScala.toList shouldBe empty
     }
 
     it("should NOT add the header when the Body matches the configured JPath and a null value is NOT specified") {
@@ -277,7 +277,7 @@ class BodyExtractorToHeaderFilterTest extends FunSpec with BeforeAndAfterEach wi
 
       filter.doFilter(servletRequest, servletResponse, filterChain)
 
-      val headers = filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeaders(extractedHeader).asScala.toTraversable
+      val headers = filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeaders(extractedHeader).asScala.toList
       headers.size shouldBe 2
       headers should contain(headerValue)
       headers should contain(matchValue)
@@ -291,7 +291,7 @@ class BodyExtractorToHeaderFilterTest extends FunSpec with BeforeAndAfterEach wi
 
       filter.doFilter(servletRequest, servletResponse, filterChain)
 
-      val headers = filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeaders(extractedHeader).asScala.toTraversable
+      val headers = filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeaders(extractedHeader).asScala.toList
       headers.size shouldBe 1
       headers should contain(headerValue)
     }
@@ -304,7 +304,7 @@ class BodyExtractorToHeaderFilterTest extends FunSpec with BeforeAndAfterEach wi
 
       filter.doFilter(servletRequest, servletResponse, filterChain)
 
-      val headers = filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeaders(extractedHeader).asScala.toTraversable
+      val headers = filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeaders(extractedHeader).asScala.toList
       headers.size shouldBe 1
       headers shouldNot contain(headerValue)
       headers should contain(matchValue)
@@ -318,7 +318,7 @@ class BodyExtractorToHeaderFilterTest extends FunSpec with BeforeAndAfterEach wi
 
       filter.doFilter(servletRequest, servletResponse, filterChain)
 
-      val headers = filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeaders(extractedHeader).asScala.toTraversable
+      val headers = filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeaders(extractedHeader).asScala.toList
       headers.size shouldBe 1
       headers should contain(s"$matchValue;q=0.5")
     }
@@ -333,7 +333,7 @@ class BodyExtractorToHeaderFilterTest extends FunSpec with BeforeAndAfterEach wi
 
       filter.doFilter(servletRequest, servletResponse, filterChain)
 
-      val headers = filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeaders(extractedHeader).asScala.toTraversable
+      val headers = filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeaders(extractedHeader).asScala.toList
       headers should contain(matchValue)
       headers should contain(defaultValue)
       headers should contain(stringValue)
@@ -341,15 +341,11 @@ class BodyExtractorToHeaderFilterTest extends FunSpec with BeforeAndAfterEach wi
       headers should contain(nullValue)
     }
 
-    ignore("The JSON Path library currently doesn't support applying a REGEX capture group expression to a value before returning it.") {
-      it("should add the header with the partial JPath value when the Body matches the configured JPath containing a REGEX capture group.") {
-        config.getExtraction.add(createConfigExtractor(extractedHeader, "$.store.regex.group(^.*:(.*$))", None, None))
-        filter.configurationUpdated(config)
-
-        filter.doFilter(servletRequest, servletResponse, filterChain)
-
-        filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(extractedHeader) shouldBe "123456"
-      }
+    it("preserves colons in a string selected by a nested JSON path") {
+      config.getExtraction.add(createConfigExtractor(extractedHeader, "$.store.regex.group", None, None))
+      filter.configurationUpdated(config)
+      filter.doFilter(servletRequest, servletResponse, filterChain)
+      filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(extractedHeader) shouldBe "hybrid:123456"
     }
   }
 

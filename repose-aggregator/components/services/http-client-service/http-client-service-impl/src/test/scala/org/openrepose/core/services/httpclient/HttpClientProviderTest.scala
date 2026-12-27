@@ -29,13 +29,13 @@ import java.util.UUID
 import com.codahale.metrics.MetricRegistry
 import io.opentracing.Tracer
 import io.opentracing.mock.MockTracer
-import javax.net.ssl.SSLContext
 import org.apache.commons.io.FileUtils
 import org.apache.http.HttpHost
 import org.apache.http.client.config.RequestConfig
 import org.apache.http.config.{ConnectionConfig, MessageConstraints, SocketConfig}
 import org.apache.http.conn.ConnectionKeepAliveStrategy
-import org.apache.http.conn.ssl.{NoopHostnameVerifier, TrustAllStrategy}
+import org.apache.http.conn.ssl.TrustAllStrategy
+import org.apache.http.impl.conn.PoolingHttpClientConnectionManager
 import org.apache.http.impl.client.{CloseableHttpClient, HttpClientBuilder, HttpClients}
 import org.apache.http.ssl.{SSLContextBuilder, SSLContexts}
 import org.junit.runner.RunWith
@@ -48,10 +48,11 @@ import org.openrepose.core.services.reporting.metrics.MetricsService
 import org.openrepose.core.services.uriredaction.UriRedactionService
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
-import org.scalatest.{BeforeAndAfterEach}
+import org.scalatest.BeforeAndAfterEach
 
 import scala.jdk.CollectionConverters._
 import scala.concurrent.duration._
+import scala.util.Using
 
 @RunWith(classOf[JUnitRunner])
 class HttpClientProviderTest extends FunSpec with BeforeAndAfterEach with MockitoSugar with Matchers {
@@ -116,7 +117,7 @@ class HttpClientProviderTest extends FunSpec with BeforeAndAfterEach with Mockit
         _.setHttpSocketTimeout(soTimeout),
         _.setHttpTcpNodelay(tcpNoDelay))
 
-      httpClientProvider.createClient(clientConfig)
+      createAndClose(clientConfig)
 
       verify(socketConfigBuilder).setSoTimeout(soTimeout)
       verify(socketConfigBuilder).setTcpNoDelay(tcpNoDelay)
@@ -131,7 +132,7 @@ class HttpClientProviderTest extends FunSpec with BeforeAndAfterEach with Mockit
         _.setHttpConnectionMaxHeaderCount(maxHeaderCount),
         _.setHttpConnectionMaxLineLength(maxLineLength))
 
-      httpClientProvider.createClient(clientConfig)
+      createAndClose(clientConfig)
 
       verify(messageConstraintsBuilder).setMaxHeaderCount(maxHeaderCount)
       verify(messageConstraintsBuilder).setMaxLineLength(maxLineLength)
@@ -144,7 +145,7 @@ class HttpClientProviderTest extends FunSpec with BeforeAndAfterEach with Mockit
       val clientConfig = minimalPoolConfig(
         _.setHttpSocketBufferSize(bufferSize))
 
-      httpClientProvider.createClient(clientConfig)
+      createAndClose(clientConfig)
 
       verify(connectionConfigBuilder).setBufferSize(bufferSize)
       verify(connectionConfigBuilder).setMessageConstraints(any[MessageConstraints])
@@ -157,7 +158,7 @@ class HttpClientProviderTest extends FunSpec with BeforeAndAfterEach with Mockit
       val clientConfig = minimalPoolConfig(
         _.setHttpConnectionTimeout(connectionTimeout))
 
-      httpClientProvider.createClient(clientConfig)
+      createAndClose(clientConfig)
 
       verify(requestConfigBuilder).setConnectTimeout(connectionTimeout)
       verify(requestConfigBuilder).build
@@ -171,7 +172,7 @@ class HttpClientProviderTest extends FunSpec with BeforeAndAfterEach with Mockit
 
       val newClient = httpClientProvider.createClient(clientConfig)
 
-      newClient.getClient shouldBe a[CachingHttpClient]
+      Using.resource(newClient.getClient)(_ shouldBe a[CachingHttpClient])
       verify(httpClientProvider).getCachingHttpClient(any[CloseableHttpClient], isEq(cacheTtl.milliseconds))
     }
 
@@ -180,15 +181,16 @@ class HttpClientProviderTest extends FunSpec with BeforeAndAfterEach with Mockit
 
       val newClient = httpClientProvider.createClient(clientConfig)
 
-      newClient shouldBe an[InternalHttpClient]
-      newClient.getInstanceId shouldNot be(null)
+      Using.resource(newClient.getClient) { _ =>
+        newClient.getInstanceId shouldNot be(null)
+      }
       verify(httpClientProvider).getInternalHttpClient(any[String], any[CloseableHttpClient])
     }
 
     it("should trust all SSL connections when no keystore is provided") {
       val clientConfig = minimalPoolConfig()
 
-      httpClientProvider.createClient(clientConfig)
+      createAndClose(clientConfig)
 
       verify(sslContextBuilder).loadTrustMaterial(TrustAllStrategy.INSTANCE)
       verify(sslContextBuilder).build
@@ -200,7 +202,7 @@ class HttpClientProviderTest extends FunSpec with BeforeAndAfterEach with Mockit
         _.setKeystorePassword(KeystorePassword),
         _.setKeyPassword(KeystorePassword))
 
-      httpClientProvider.createClient(clientConfig)
+      createAndClose(clientConfig)
 
       verify(sslContextBuilder).loadKeyMaterial(FileUtils.getFile(SharedKeystore.getPath), KeystorePassword.toCharArray, KeystorePassword.toCharArray)
       verify(sslContextBuilder).loadTrustMaterial(FileUtils.getFile(SharedKeystore.getPath), KeystorePassword.toCharArray)
@@ -215,7 +217,7 @@ class HttpClientProviderTest extends FunSpec with BeforeAndAfterEach with Mockit
         _.setTruststoreFilename(ServerKeystore.getPath),
         _.setTruststorePassword(KeystorePassword))
 
-      httpClientProvider.createClient(clientConfig)
+      createAndClose(clientConfig)
 
       verify(sslContextBuilder).loadKeyMaterial(FileUtils.getFile(ClientKeystore.getPath), KeystorePassword.toCharArray, KeystorePassword.toCharArray)
       verify(sslContextBuilder).loadTrustMaterial(FileUtils.getFile(ServerKeystore.getPath), KeystorePassword.toCharArray)
@@ -232,68 +234,49 @@ class HttpClientProviderTest extends FunSpec with BeforeAndAfterEach with Mockit
         _.setKeystorePassword(KeystorePassword),
         _.setKeyPassword(KeystorePassword))
 
-      httpClientProvider.createClient(clientConfig)
+      createAndClose(clientConfig)
 
       verify(sslContextBuilder).loadKeyMaterial(FileUtils.getFile(configRoot.toFile, keystoreFilename), KeystorePassword.toCharArray, KeystorePassword.toCharArray)
       verify(sslContextBuilder).loadTrustMaterial(FileUtils.getFile(configRoot.toFile, keystoreFilename), KeystorePassword.toCharArray)
       verify(sslContextBuilder).build
     }
 
-    ignore("should map HTTP client configuration") {
-      val maxConnectionsPerRoute = 5
-      val maxConnectionsTotal = 10
-
+    it("applies pool limits to the connection manager and configures request handling") {
       val clientConfig = minimalPoolConfig(
-        _.setHttpConnManagerMaxPerRoute(maxConnectionsPerRoute),
-        _.setHttpConnManagerMaxTotal(maxConnectionsTotal),
+        _.setHttpConnManagerMaxPerRoute(5),
+        _.setHttpConnManagerMaxTotal(10),
         _.setHttpRouteDefaultProxy("http://example.com:80"))
 
-      httpClientProvider.createClient(clientConfig)
+      createAndClose(clientConfig)
 
-      // todo: cannot verify these because they are final
+      val manager = ArgumentCaptor.forClass(classOf[PoolingHttpClientConnectionManager])
+      verify(httpClientBuilder).setConnectionManager(manager.capture())
+      manager.getValue.getDefaultMaxPerRoute shouldBe 5
+      manager.getValue.getMaxTotal shouldBe 10
       verify(httpClientBuilder).disableCookieManagement()
       verify(httpClientBuilder).disableRedirectHandling()
-      verify(httpClientBuilder).setMaxConnPerRoute(maxConnectionsPerRoute)
-      verify(httpClientBuilder).setMaxConnTotal(maxConnectionsTotal)
-      verify(httpClientBuilder).setSSLContext(any[SSLContext])
-      verify(httpClientBuilder).setSSLHostnameVerifier(NoopHostnameVerifier.INSTANCE)
       verify(httpClientBuilder).setKeepAliveStrategy(any[ConnectionKeepAliveStrategy]())
-      verify(httpClientBuilder).setDefaultSocketConfig(any[SocketConfig])
-      verify(httpClientBuilder).setDefaultConnectionConfig(any[ConnectionConfig])
       verify(httpClientBuilder).setDefaultRequestConfig(any[RequestConfig])
       verify(httpClientBuilder).addInterceptorLast(any[ReposeTracingRequestInterceptor])
       verify(httpClientBuilder).addInterceptorLast(any[ReposeTracingResponseInterceptor])
-      verify(httpClientBuilder).setProxy(any[HttpHost])
-      verify(httpClientBuilder).build
+      verify(httpClientBuilder).setProxy(HttpHost.create("http://example.com:80"))
+      verify(httpClientBuilder).build()
     }
 
-    ignore("should map headers configuration") {
-      val headersCaptor = ArgumentCaptor.forClass(classOf[util.Collection[org.apache.http.Header]])
+    it("maps configured default headers to the HTTP client") {
       val headerList = new HeaderList()
-
-      val headerMap = Map(
-        "Test" -> "test",
-        "foo" -> "bar")
-
-      headerMap.map { case (hdrName, hdrValue) =>
+      val expected = Map("Test" -> "test", "foo" -> "bar")
+      expected.foreach { case (name, value) =>
         val header = new Header()
-        header.setName(hdrName)
-        header.setValue(hdrValue)
-        header
-      }.foreach {
-        headerList.getHeader.add
+        header.setName(name)
+        header.setValue(value)
+        headerList.getHeader.add(header)
       }
+      createAndClose(minimalPoolConfig(_.setHeaders(headerList)))
 
-      val clientConfig = minimalPoolConfig(
-        _.setHeaders(headerList))
-
-      httpClientProvider.createClient(clientConfig)
-
-      // todo: cannot verify these because they are final
-      verify(httpClientBuilder).setDefaultHeaders(headersCaptor.capture())
-      verify(httpClientBuilder).build
-
-      headersCaptor.getValue.asScala.map(hdr => hdr.getName -> hdr.getValue).toMap shouldEqual headerMap
+      val headers = ArgumentCaptor.forClass(classOf[util.Collection[org.apache.http.Header]])
+      verify(httpClientBuilder).setDefaultHeaders(headers.capture())
+      headers.getValue.asScala.map(h => h.getName -> h.getValue).toMap shouldBe expected
     }
 
     Seq(
@@ -306,7 +289,7 @@ class HttpClientProviderTest extends FunSpec with BeforeAndAfterEach with Mockit
         val clientConfig = minimalPoolConfig(
           _.setHttpRouteDefaultProxy(proxy))
 
-        httpClientProvider.createClient(clientConfig)
+        createAndClose(clientConfig)
       }
     }
 
@@ -317,19 +300,18 @@ class HttpClientProviderTest extends FunSpec with BeforeAndAfterEach with Mockit
         val clientConfig = minimalPoolConfig(
           _.setHttpRouteDefaultProxy(proxy))
 
-        an [IllegalArgumentException] should be thrownBy httpClientProvider.createClient(clientConfig)
+        an [IllegalArgumentException] should be thrownBy createAndClose(clientConfig)
       }
     }
   }
 
-  def minimalPoolConfig(configurations: PoolConfig => Unit*): PoolConfig = {
-    fluentPoolConfig(
-      configurations.+:((_: PoolConfig).setId(UUID.randomUUID.toString)): _*)
-  }
+  private def createAndClose(config: PoolConfig): Unit =
+    httpClientProvider.createClient(config).getClient.close()
 
-  def fluentPoolConfig(configurations: PoolConfig => Unit*): PoolConfig = {
-    val poolConfig = new PoolConfig()
-    configurations.foreach(_.apply(poolConfig))
-    poolConfig
+  private def minimalPoolConfig(configurations: PoolConfig => Unit*): PoolConfig = {
+    val config = new PoolConfig()
+    config.setId(UUID.randomUUID.toString)
+    configurations.foreach(_(config))
+    config
   }
 }

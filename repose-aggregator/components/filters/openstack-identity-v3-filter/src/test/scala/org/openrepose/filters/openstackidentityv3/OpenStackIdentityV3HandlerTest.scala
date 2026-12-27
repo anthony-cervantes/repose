@@ -40,6 +40,7 @@ import org.scalatestplus.mockito.MockitoSugar
 import org.springframework.http.HttpHeaders
 import org.springframework.mock.web.{MockHttpServletRequest, MockHttpServletResponse}
 
+import scala.jdk.CollectionConverters._
 import scala.util.{Failure, Try}
 
 @RunWith(classOf[JUnitRunner])
@@ -364,58 +365,26 @@ abstract class OpenStackIdentityV3HandlerSuite(setRoles: (OpenstackIdentityV3Con
   }
 
   describe("handleResponse") {
-    // TODO: Get this to work, or make it a system level test
-    ignore("should set the appropriate response status") {
-      val mockServletResponse = new MockHttpServletResponse()
+    val delegated = OpenStackIdentityV3Headers.X_DELEGATED
+    val keystone = "Keystone uri=http://test-uri.com"
+    Seq(
+      (SC_OK, Nil, SC_OK, Nil),
+      (SC_FORBIDDEN, List(delegated), SC_FORBIDDEN, List(keystone)),
+      (SC_UNAUTHORIZED, List(delegated, "Basic"), SC_UNAUTHORIZED, List(keystone, "Basic")),
+      (SC_UNAUTHORIZED, Nil, SC_INTERNAL_SERVER_ERROR, Nil),
+      (SC_FORBIDDEN, List("Basic"), SC_INTERNAL_SERVER_ERROR, List("Basic")),
+      (SC_NOT_IMPLEMENTED, List(delegated), SC_INTERNAL_SERVER_ERROR, List(delegated)),
+      (SC_NOT_IMPLEMENTED, Nil, SC_NOT_IMPLEMENTED, Nil)
+    ).foreach { case (status, challenges, expectedStatus, expectedChallenges) =>
+      it(s"returns $expectedStatus for a $status response with challenges $challenges") {
+        val response = new MockHttpServletResponse()
+        response.setStatus(status)
+        challenges.foreach(response.addHeader(HttpHeaders.WWW_AUTHENTICATE, _))
 
-      val responseStatus = "response-status-key"
-      val responseWwwAuthenticate = "response-www-authenticate"
-      val resultStatus = "result-status"
-      val resultWwwAuthenticate = "result-www-authenticate"
+        identityV3Handler.handleResponse(response)
 
-      List(
-        Map(
-          responseStatus -> SC_OK,
-          resultStatus -> SC_OK
-        ),
-        Map(
-          responseStatus -> SC_FORBIDDEN,
-          responseWwwAuthenticate -> OpenStackIdentityV3Headers.X_DELEGATED,
-          resultStatus -> SC_FORBIDDEN,
-          resultWwwAuthenticate -> "Keystone uri=http://test-uri.com"
-        ),
-        Map(
-          responseStatus -> SC_UNAUTHORIZED,
-          responseWwwAuthenticate -> OpenStackIdentityV3Headers.X_DELEGATED,
-          resultStatus -> SC_FORBIDDEN,
-          resultWwwAuthenticate -> "Keystone uri=http://test-uri.com"
-        ),
-        Map(
-          responseStatus -> SC_UNAUTHORIZED,
-          resultStatus -> SC_INTERNAL_SERVER_ERROR
-        ),
-        Map(
-          responseStatus -> SC_NOT_IMPLEMENTED,
-          responseWwwAuthenticate -> OpenStackIdentityV3Headers.X_DELEGATED,
-          resultStatus -> SC_INTERNAL_SERVER_ERROR
-        ),
-        Map(
-          responseStatus -> SC_NOT_IMPLEMENTED,
-          resultStatus -> SC_NOT_IMPLEMENTED
-        )
-      ) foreach { parameterMap =>
-        mockServletResponse.setStatus(parameterMap(responseStatus).asInstanceOf[Integer])
-        if (parameterMap.get(responseWwwAuthenticate).isDefined) {
-          mockServletResponse.addHeader(HttpHeaders.WWW_AUTHENTICATE, parameterMap(responseWwwAuthenticate).asInstanceOf[String])
-        }
-
-        val filterAction = identityV3Handler.handleResponse(mockServletResponse)
-
-        filterAction should not be FilterAction.NOT_SET
-        mockServletResponse.getStatus shouldBe parameterMap(resultStatus)
-        if (parameterMap.get(resultWwwAuthenticate).isDefined) {
-          mockServletResponse.getHeaders(HttpHeaders.WWW_AUTHENTICATE) should contain(parameterMap(resultWwwAuthenticate))
-        }
+        response.getStatus shouldBe expectedStatus
+        response.getHeaders(HttpHeaders.WWW_AUTHENTICATE).asScala.toList shouldBe expectedChallenges
       }
     }
   }
