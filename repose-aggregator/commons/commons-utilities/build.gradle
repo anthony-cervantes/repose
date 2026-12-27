@@ -1,3 +1,5 @@
+apply from: rootProject.file('gradle/logging-test.gradle')
+
 dependencies {
     api project(':repose-aggregator:components:services:http-client-service:http-client-service-api')
     api project(':repose-aggregator:components:services:http-logging-service:http-logging-service-api')
@@ -25,9 +27,6 @@ dependencies {
     testImplementation "org.hamcrest:hamcrest"
     testImplementation "org.apache.groovy:groovy-all"
     testImplementation "org.spockframework:spock-core"
-    testImplementation "org.apache.logging.log4j:log4j-slf4j2-impl"
-    testImplementation "org.apache.logging.log4j:log4j-core"
-    testImplementation "org.apache.logging.log4j:log4j-core-test"
     testImplementation "org.springframework:spring-test"
     testImplementation "org.springframework:spring-web"
     testImplementation "org.slf4j:jcl-over-slf4j"

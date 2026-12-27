@@ -15,9 +15,7 @@ dependencies {
     testImplementation "com.typesafe.scala-logging:scala-logging_$scalaMajDotMin"
     testImplementation "org.apache.groovy:groovy-all"
     testImplementation "org.spockframework:spock-core"
-    testImplementation "org.apache.logging.log4j:log4j-slf4j2-impl"
-    testImplementation "org.apache.logging.log4j:log4j-core"
-    testImplementation "org.apache.logging.log4j:log4j-core-test"
+    testRuntimeOnly "org.apache.logging.log4j:log4j-slf4j2-impl"
 }
 
 test {
