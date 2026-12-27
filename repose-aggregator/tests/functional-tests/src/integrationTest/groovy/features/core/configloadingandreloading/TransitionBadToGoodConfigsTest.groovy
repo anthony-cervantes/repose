@@ -22,8 +22,6 @@ package features.core.configloadingandreloading
 import spock.lang.Tag
 import spock.lang.Unroll
 
-import java.util.concurrent.TimeUnit
-
 @Tag("scaffold.category.Core")
 class TransitionBadToGoodConfigsTest extends ConfigLoadingSpec {
 
@@ -73,13 +71,7 @@ class TransitionBadToGoodConfigsTest extends ConfigLoadingSpec {
 
         and: "start repose"
         repose.start(killOthersBeforeStarting: false, waitOnJmxAfterStarting: false)
-        reposeLogSearch.awaitByString(
-            "Configuration update error. Reason: Parsed object from XML does not match the expected configuration class. " +
-                "Expected: ${errorMessageBit}",
-            1,
-            35,
-            TimeUnit.SECONDS,
-        )
+        awaitInvalidConfig(errorMessageBit)
 
         when: "starting Repose with bad configs should lead to a connection exception"
         deproxy.makeRequest(url: reposeEndpoint)

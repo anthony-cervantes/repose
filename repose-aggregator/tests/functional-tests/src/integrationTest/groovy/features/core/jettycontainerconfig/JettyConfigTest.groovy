@@ -76,6 +76,9 @@ class JettyConfigTest extends ReposeValveTest {
         repose.configurationProvider.applyConfigs("features/core/jettycontainerconfig/idleTimeoutexceedmax", params)
 
         then:
-        reposeLogSearch.awaitByString("Value '9223372036854775808' is not facet-valid with respect to maxInclusive '9223372036854775807' for type 'long'.", 1, 15).size() > 0
+        // Allow the 15-second configuration poll to finish before checking the validation error.
+        reposeLogSearch.awaitByString(
+            "Value '9223372036854775808' is not facet-valid with respect to maxInclusive '9223372036854775807' for type 'long'.",
+            1, 35)
     }
 }

@@ -24,6 +24,8 @@ import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
 import spock.lang.Shared
 
+import java.util.regex.Pattern
+
 abstract class ConfigLoadingSpec extends ReposeValveTest {
     @Shared
     private Map params
@@ -55,6 +57,13 @@ abstract class ConfigLoadingSpec extends ReposeValveTest {
         if (state) {
             applyConfig(component, state)
         }
+    }
+
+    protected void awaitInvalidConfig(String expectedClass) {
+        // The watcher can take a full 15-second poll interval before parsing the update.
+        def message = 'Configuration update error. Reason: Parsed object from XML does not match ' +
+            "the expected configuration class. Expected: $expectedClass"
+        reposeLogSearch.awaitByString(Pattern.quote(message), 1, 35)
     }
 
     protected void applyConfig(String component, String state) {

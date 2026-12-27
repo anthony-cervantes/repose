@@ -22,8 +22,6 @@ package features.core.configloadingandreloading
 import spock.lang.Tag
 import spock.lang.Unroll
 
-import java.util.concurrent.TimeUnit
-
 @Tag("scaffold.category.Core")
 class TransitionGoodToBadConfigsTest extends ConfigLoadingSpec {
 
@@ -42,13 +40,7 @@ class TransitionGoodToBadConfigsTest extends ConfigLoadingSpec {
 
         when: "the configs are changed to bad ones and we wait for Repose to pick up the change"
         applyConfig(componentLabel, 'bad')
-        reposeLogSearch.awaitByString(
-            "Configuration update error. Reason: Parsed object from XML does not match the expected configuration class. " +
-                "Expected: ${errorMessageBit}",
-            1,
-            15,
-            TimeUnit.SECONDS,
-        )
+        awaitInvalidConfig(errorMessageBit)
 
         then: "Repose should still return 200"
         deproxy.makeRequest(url: reposeEndpoint).receivedResponse.code == "200"
