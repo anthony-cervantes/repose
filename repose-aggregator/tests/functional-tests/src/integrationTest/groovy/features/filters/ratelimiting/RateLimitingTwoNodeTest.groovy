@@ -21,9 +21,6 @@ package features.filters.ratelimiting
 
 import spock.lang.Tag
 
-import java.util.concurrent.Callable
-import java.util.concurrent.Executors
-
 @Tag("scaffold.category.Filters")
 class RateLimitingTwoNodeTest extends TwoNodeRateLimitingSpec {
     def setupSpec() {
@@ -36,23 +33,17 @@ class RateLimitingTwoNodeTest extends TwoNodeRateLimitingSpec {
         int limit = 5
 
         when:
-        // Keep counts local to each client and propagate request failures to the test thread.
-        def successes = Executors.newFixedThreadPool(numClients).withCloseable { pool ->
-            def clients = (0..<numClients).collect { client ->
-                pool.submit({
-                    int accepted = 0
-                    callsPerClient.times { call ->
-                        def endpoint = (client + call) % 2 == 0 ? reposeEndpoint : secondEndpoint
-                        def status = deproxy.makeRequest(url: endpoint, headers: headers).receivedResponse.code
-                        assert status in ['200', '413']
-                        if (status == '200') accepted++
-                        Thread.sleep(1000)
-                    }
-                    accepted
-                } as Callable<Integer>)
+        def successes = runClients(numClients) { client ->
+            int accepted = 0
+            callsPerClient.times { call ->
+                def endpoint = (client + call) % 2 == 0 ? reposeEndpoint : secondEndpoint
+                def status = deproxy.makeRequest(url: endpoint, headers: headers).receivedResponse.code
+                assert status in ['200', '413']
+                if (status == '200') accepted++
+                Thread.sleep(1000)
             }
-            clients.sum { it.get() }
-        }
+            accepted
+        }.sum()
 
         then:
         successes > 0
