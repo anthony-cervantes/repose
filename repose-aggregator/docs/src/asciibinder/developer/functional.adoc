@@ -10,7 +10,7 @@ Groovy 5, Spock 2, JUnit Platform, and `spock.lang.Tag`.
 ----
 
 The default selection is `smoke`. A `--tests` class filter is applied in addition
-to the tag selection; use `-Prun=all` to select a specification outside the smoke tag.
+to the tag selection. Use `-Prun=all` to select a specification outside the smoke tag.
 
 == Tag Selection
 
@@ -18,6 +18,7 @@ to the tag selection; use `-Prun=all` to select a specification outside the smok
 |===
 | `-Prun` value | JUnit Platform selection
 | `all` | All specifications except `scaffold.category.Bug`
+| `unlicensed` | The `all` selection without the three licensed Saxon EE specifications
 | `bug` | `scaffold.category.Bug`
 | `core` | `scaffold.category.Core`
 | `filters` | `scaffold.category.Filters`
@@ -29,7 +30,7 @@ to the tag selection; use `-Prun=all` to select a specification outside the smok
 | `smoke` or omitted | `scaffold.category.Smoke`
 |===
 
-For example:
+This specification belongs to the filter category.
 
 [source,groovy]
 ----
@@ -41,15 +42,16 @@ class MyFilterTest extends ReposeValveTest {
 }
 ----
 
-Tags can be combined; the build selects the tag requested by `run`.
-`xml` selects parser-related tests but does not install a Saxon license or
-run a second licensed pass automatically.
+Set `SAXON_HOME` to your licensed Saxon EE installation for the `all` and `xml` selections.
+Use `-Prun=unlicensed` to run the rest of the suite without a license. This option
+only changes test selection. It leaves the packaged Saxon edition unchanged.
 
 == Execution and Reports
 
 The default is one fork. Set `-PintegrationTestMaxParallelForks=<count>` to
 change the fork count, and `-PshowLog` to show standard output and error.
-Test homes are created below `build/test-homes` in the functional-tests project.
+Each specification unpacks the shared EARs into its own directory under `build/test-homes`
+so another worker can shut down and clean up safely.
 HTML reports are written to `build/reports/tests/integrationTest` and XML results
 to `build/test-results/integrationTest`.
 

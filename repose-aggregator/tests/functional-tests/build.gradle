@@ -79,36 +79,15 @@ integrationTest {
 
     useJUnitPlatform {
         def runTest = project.findProperty("run") ?: 'smoke'
-        switch(runTest) {
-            case "all":
-                excludeTags "scaffold.category.Bug"
-                break
-            case "bug":
-                includeTags "scaffold.category.Bug"
-                break
-            case "core":
-                includeTags "scaffold.category.Core"
-                break
-            case "filters":
-                includeTags "scaffold.category.Filters"
-                break
-            case "identity":
-                includeTags "scaffold.category.Identity"
-                break
-            case "intense":
-                includeTags "scaffold.category.Intense"
-                break
-            case "recipe":
-                includeTags "scaffold.category.Recipe"
-                break
-            case "services":
-                includeTags "scaffold.category.Services"
-                break
-            case "xml":
-                includeTags "scaffold.category.XmlParsing"
-                break
-            default:
-                includeTags "scaffold.category.Smoke"
+        if (runTest in ['all', 'unlicensed']) {
+            excludeTags 'scaffold.category.Bug'
+            if (runTest == 'unlicensed') {
+                excludeTags 'scaffold.category.SaxonEE'
+            }
+        } else {
+            def categories = [bug: 'Bug', core: 'Core', filters: 'Filters', identity: 'Identity',
+                              intense: 'Intense', recipe: 'Recipe', services: 'Services', xml: 'XmlParsing']
+            includeTags "scaffold.category.${categories[runTest] ?: 'Smoke'}"
         }
     }
 
