@@ -19,7 +19,7 @@
  */
 package org.openrepose.filters.simplerbac
 
-import java.io.File
+import java.io.{ByteArrayInputStream, File, IOException, InputStream}
 import org.scalatest.funspec.{AnyFunSpec => FunSpec}
 import org.scalatest.matchers.should.Matchers
 import java.net.URL
@@ -79,6 +79,22 @@ class SimpleRbacFilterTest extends FunSpec with BeforeAndAfterEach with GivenWhe
 
   def resultShould: Int => String = { int => if (int == SC_OK) "should" else "should not" }
   def maskWith: Boolean => String = { boolean => if (boolean) "with" else "without" }
+
+  describe("reading an external RBAC policy") {
+    it("closes the resource after reading the rules") {
+      val input = Mockito.spy(new ByteArrayInputStream("/one GET role1\r\n/two PUT role2".getBytes))
+      filter.readResource(input) shouldBe Some("/one GET role1\n/two PUT role2")
+      Mockito.verify(input).close()
+    }
+
+    it("closes an unreadable resource and leaves the policy unset") {
+      val input = mock[InputStream]
+      Mockito.when(input.read(MockitoMatchers.any[Array[Byte]](), MockitoMatchers.anyInt(), MockitoMatchers.anyInt()))
+        .thenThrow(new IOException("unreadable policy"))
+      filter.readResource(input) shouldBe None
+      Mockito.verify(input).close()
+    }
+  }
 
   describe("when the configuration is updated") {
     it("should have a default Delegation Type") {

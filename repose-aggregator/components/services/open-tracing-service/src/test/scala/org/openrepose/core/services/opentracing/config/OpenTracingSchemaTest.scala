@@ -30,9 +30,9 @@ import scala.xml.SAXParseException
 
 @RunWith(classOf[JUnitRunner])
 class OpenTracingSchemaTest extends ConfigurationTest {
-    override val schema: URL = getClass.getResource("/META-INF/schema/config/open-tracing.xsd")
-    override val exampleConfig: URL = getClass.getResource("/META-INF/schema/examples/open-tracing.cfg.xml")
-    override val jaxbContextPath: String = classOf[ObjectFactory].getPackage.getName
+  override val schema: URL = getClass.getResource("/META-INF/schema/config/open-tracing.xsd")
+  override val exampleConfig: URL = getClass.getResource("/META-INF/schema/examples/open-tracing.cfg.xml")
+  override val jaxbContextPath: String = classOf[ObjectFactory].getPackage.getName
 
   describe("schema validation") {
     it("should validate with username and password") {

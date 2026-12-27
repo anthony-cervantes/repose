@@ -107,7 +107,7 @@ object DateUtils {
     formatter.format(date)
   }
 
-  def clearThreadLocal() {
+  def clearThreadLocal(): Unit = {
     DateFormatHolder.clearThreadLocal()
   }
 
@@ -136,7 +136,7 @@ object DateUtils {
       format
     }
 
-    def clearThreadLocal() {
+    def clearThreadLocal(): Unit = {
       THREADLOCAL_FORMATS.remove()
     }
   }

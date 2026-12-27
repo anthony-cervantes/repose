@@ -149,7 +149,7 @@ class CheckerServletRequest(val request : HttpServletRequest) extends HttpServle
 
   def popRepresentation : Unit = {
     try {
-      repStack.pop match  {
+      repStack.pop() match {
         case xml   : ParsedXML  => parsedXML  = xml
         case json  : ParsedJSON => parsedJSON = json
         case ParsedNIL  => clearParsedRepresentation

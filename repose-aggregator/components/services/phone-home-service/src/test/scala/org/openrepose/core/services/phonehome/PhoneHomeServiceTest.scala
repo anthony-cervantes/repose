@@ -418,7 +418,7 @@ class PhoneHomeServiceTest extends FunSpec with Matchers with MockitoSugar with 
       request.getMethod shouldEqual HttpPost.METHOD_NAME
       request.getURI.toString shouldEqual CollectionUri
       request.getEntity.getContentType.getValue shouldEqual ContentType.APPLICATION_JSON.toString
-      Source.fromInputStream(request.getEntity.getContent).getLines.mkString("\n") should fullyMatch regex expectedBuilder.toString()
+      Source.fromInputStream(request.getEntity.getContent).getLines().mkString("\n") should fullyMatch regex expectedBuilder.toString()
     }
 
     it("should start a new span when configuration is updated") {

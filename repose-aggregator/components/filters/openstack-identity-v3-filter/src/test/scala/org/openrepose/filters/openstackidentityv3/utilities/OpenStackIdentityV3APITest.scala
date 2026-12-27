@@ -239,7 +239,7 @@ class OpenStackIdentityV3APITest extends FunSpec with BeforeAndAfterEach with Ma
   }
 
   describe("validateSubjectToken") {
-    val validateSubjectToken = PrivateMethod[Try[_]]('validateToken)
+    val validateSubjectToken = PrivateMethod[Try[_]](Symbol("validateToken"))
 
     it("should return a Failure when x-subject-token validation fails") {
       when(mockHttpClient.execute(argThat(hasMethod(HttpGet.METHOD_NAME)), any[HttpContext]))
@@ -387,7 +387,7 @@ class OpenStackIdentityV3APITest extends FunSpec with BeforeAndAfterEach with Ma
   }
 
   describe("getGroups") {
-    val getGroups = PrivateMethod[Try[List[_]]]('getGroups)
+    val getGroups = PrivateMethod[Try[List[_]]](Symbol("getGroups"))
 
     it("should return a Failure when x-subject-token validation fails") {
       when(mockHttpClient.execute(argThat(hasMethod(HttpGet.METHOD_NAME)), any[HttpContext]))

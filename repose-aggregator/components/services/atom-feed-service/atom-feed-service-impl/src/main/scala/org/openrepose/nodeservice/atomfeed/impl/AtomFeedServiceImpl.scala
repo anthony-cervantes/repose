@@ -101,7 +101,7 @@ class AtomFeedServiceImpl @Inject()(@Value(ReposeSpringProperties.CORE.REPOSE_VE
       case Some(FeedActorTrio(manager, _, _)) =>
         manager
       case None =>
-        val manager = actorSystem.actorOf(Props[NotifierManager], name = feedId + NotifierManagerTag)
+        val manager = actorSystem.actorOf(Props[NotifierManager](), name = feedId + NotifierManagerTag)
         feedActors += (feedId -> FeedActorTrio(manager, None, None))
 
         if (isServiceEnabled) {
@@ -159,7 +159,7 @@ class AtomFeedServiceImpl @Inject()(@Value(ReposeSpringProperties.CORE.REPOSE_VE
 
           val notifierManager = feedActors.get(newFeedConfig.getId)
             .map(_.notifierManager)
-            .getOrElse(actorSystem.actorOf(Props[NotifierManager], name = newFeedConfig.getId + NotifierManagerTag))
+            .getOrElse(actorSystem.actorOf(Props[NotifierManager](), name = newFeedConfig.getId + NotifierManagerTag))
 
           def buildAuthenticatedRequestFactory(feedConfig: AtomFeedConfigType, authConfig: Any): AuthenticatedRequestFactory = {
 

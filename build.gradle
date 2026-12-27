@@ -150,7 +150,7 @@ subprojects {
 
     // Compile maintained application and checker sources against Java 27 APIs.
     tasks.withType(ScalaCompile).configureEach {
-        scalaCompileOptions.additionalParameters = ['-release:27', '-source:3.0-migration']
+        scalaCompileOptions.additionalParameters = ['-release:27', '-source:3.0']
     }
 
     sourceSets {

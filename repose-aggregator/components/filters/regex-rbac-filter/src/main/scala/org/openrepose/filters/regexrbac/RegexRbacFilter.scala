@@ -135,7 +135,7 @@ class RegexRbacFilter @Inject()(configurationService: ConfigurationService)
       case Failure(_: NoMatchingMethodsException) =>
         sendError("No Matching Methods", SC_METHOD_NOT_ALLOWED)
       case Failure(e: NoMatchingRolesException) =>
-        e.paths foreach { path: String =>
+        e.paths foreach { (path: String) =>
           logger.debug("No Matching Roles: {}", path)
         }
         sendError("Non-Matching Roles", SC_FORBIDDEN)

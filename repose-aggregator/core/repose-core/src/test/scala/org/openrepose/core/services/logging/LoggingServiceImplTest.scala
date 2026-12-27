@@ -66,7 +66,7 @@ class LoggingServiceImplTest extends FunSpec with Matchers with MockitoSugar wit
     }
   }
 
-  def cleanupLoggerContext(context: LoggerContext)() = {
+  private def cleanupLoggerContext(context: LoggerContext): Unit = {
     System.clearProperty(ConfigurationFactory.CONFIGURATION_FILE_PROPERTY)
     context.reconfigure
     StatusLogger.getLogger.reset

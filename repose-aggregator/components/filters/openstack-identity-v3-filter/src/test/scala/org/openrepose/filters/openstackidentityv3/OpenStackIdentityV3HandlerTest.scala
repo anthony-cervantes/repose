@@ -421,7 +421,7 @@ abstract class OpenStackIdentityV3HandlerSuite(setRoles: (OpenstackIdentityV3Con
   }
 
   describe("authenticate") {
-    val authenticate = PrivateMethod[Try[ValidToken]]('authenticate)
+    val authenticate = PrivateMethod[Try[ValidToken]](Symbol("authenticate"))
 
     it("should return a Failure when the x-subject-token header is not present") {
       identityV3Handler invokePrivate authenticate(None, None) shouldBe a[Failure[_]]
@@ -430,7 +430,7 @@ abstract class OpenStackIdentityV3HandlerSuite(setRoles: (OpenstackIdentityV3Con
   }
 
   describe("writeProjectHeader") {
-    val writeProjectHeader = PrivateMethod[Unit]('writeProjectHeader)
+    val writeProjectHeader = PrivateMethod[Unit](Symbol("writeProjectHeader"))
     val roles = List(Role(null, Option("12345"), null), Role(null, Option("67890"), null))
 
     it("should only provide the url project when the flag says to not write all") {
@@ -500,7 +500,7 @@ abstract class OpenStackIdentityV3HandlerSuite(setRoles: (OpenstackIdentityV3Con
   }
 
   describe("containsRequiredEndpoint") {
-    val containsRequiredEndpoint = PrivateMethod[Boolean]('containsRequiredEndpoint)
+    val containsRequiredEndpoint = PrivateMethod[Boolean](Symbol("containsRequiredEndpoint"))
 
     it("should return true when there is an endpoint that matches the url") {
       identityV3Handler invokePrivate containsRequiredEndpoint(
@@ -567,7 +567,7 @@ abstract class OpenStackIdentityV3HandlerSuite(setRoles: (OpenstackIdentityV3Con
   }
 
   describe("isAuthorized") {
-    val isAuthorized = PrivateMethod[Boolean]('isAuthorized)
+    val isAuthorized = PrivateMethod[Boolean](Symbol("isAuthorized"))
 
     it("should return true when not configured to check endpoints") {
       val config = new OpenstackIdentityV3Config()
@@ -595,7 +595,7 @@ abstract class OpenStackIdentityV3HandlerSuite(setRoles: (OpenstackIdentityV3Con
   }
 
   describe("base64Encode") {
-    val base64Encode = PrivateMethod[String]('base64Encode)
+    val base64Encode = PrivateMethod[String](Symbol("base64Encode"))
 
     it("should return a base64 encoded string") {
       identityV3Handler invokePrivate base64Encode("""{"endpoints":["endpoint":{"id":"test-id","url":"http://test-url.com/test"}]}""") should fullyMatch regex "eyJlbmRwb2ludHMiOlsiZW5kcG9pbnQiOnsiaWQiOiJ0ZXN0LWlkIiwidXJsIjoiaHR0cDovL3Rlc3QtdXJsLmNvbS90ZXN0In1dfQ=="
@@ -603,7 +603,7 @@ abstract class OpenStackIdentityV3HandlerSuite(setRoles: (OpenstackIdentityV3Con
   }
 
   describe("isProjectIdValid") {
-    val isProjectIdValid = PrivateMethod[Boolean]('isProjectIdValid)
+    val isProjectIdValid = PrivateMethod[Boolean](Symbol("isProjectIdValid"))
 
     it("should return true if no valid project id in uri config element is present") {
       val config = new OpenstackIdentityV3Config()
@@ -621,7 +621,7 @@ abstract class OpenStackIdentityV3HandlerSuite(setRoles: (OpenstackIdentityV3Con
   }
 
   describe("extractProjectIdFromUri") {
-    val extractProjectIdFromUri = PrivateMethod[Option[String]]('extractProjectIdFromUri)
+    val extractProjectIdFromUri = PrivateMethod[Option[String]](Symbol("extractProjectIdFromUri"))
 
     it("should return None if the regex does not match") {
       identityV3Handler invokePrivate extractProjectIdFromUri("""/foo/(\d+)""".r, "/bar/12345") shouldBe None
@@ -639,7 +639,7 @@ abstract class OpenStackIdentityV3HandlerSuite(setRoles: (OpenstackIdentityV3Con
   }
 
   describe("projectMatches") {
-    val projectMatches = PrivateMethod[Boolean]('projectMatches)
+    val projectMatches = PrivateMethod[Boolean](Symbol("projectMatches"))
 
     it("should return false if no project IDs match") {
       identityV3Handler invokePrivate projectMatches("12345", Some("09876"), List(Role("name", Some("09876")))) shouldBe false
@@ -663,7 +663,7 @@ abstract class OpenStackIdentityV3HandlerSuite(setRoles: (OpenstackIdentityV3Con
   }
 
   describe("isUserPreAuthed") {
-    val isUserPreAuthed = PrivateMethod[Boolean]('isUserPreAuthed)
+    val isUserPreAuthed = PrivateMethod[Boolean](Symbol("isUserPreAuthed"))
 
     it("should return true if the user had a role which bypasses validation") {
       identityV3Handler invokePrivate isUserPreAuthed(ValidToken(None, None, None, null, None, None, None, List(), List(Role("admin")))) shouldBe true

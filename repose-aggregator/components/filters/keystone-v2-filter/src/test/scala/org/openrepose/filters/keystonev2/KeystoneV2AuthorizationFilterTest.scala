@@ -133,157 +133,46 @@ class KeystoneV2AuthorizationFilterTest extends FunSpec with BeforeAndAfterEach 
   }
 
   describe("scopeTenantIdHeader") {
-    it("should add the matching tenant with the configured quality") {
-      val sendAllTenantIds = true
-      val matchedTenantQuality = 0.66
-      keystoneV2AuthorizationFilter.configuration = new KeystoneV2Config()
-        .withTenantHandling(new TenantHandlingType()
-          .withSendAllTenantIds(sendAllTenantIds)
-          .withSendTenantIdQuality(new SendTenantIdQuality()
-            .withValidatedTenantQuality(matchedTenantQuality)
-          )
-        )
+    val single = Set("matchedTenant")
+    val multiple = Set("matchedTenant1", "matchedTenant2")
+    val plain = Seq("tenant1", "tenant2")
+    val weighted = Seq("tenant1;q=0.2", "tenant2;q=0.4")
 
-      val tenantIds = Seq("tenant1", "tenant2")
-      val matchedTenantIds = Set("matchedTenant")
-      val request = new HttpServletRequestWrapper(new MockHttpServletRequest)
-      tenantIds.foreach(request.appendHeader(TENANT_ID, _))
+    def checkTenants(description: String, existing: Seq[String], matched: Set[String],
+                     sendAll: Boolean, quality: Option[Double]): Unit = {
+      it(description) {
+        val handling = new TenantHandlingType().withSendAllTenantIds(sendAll)
+        quality.foreach { value =>
+          handling.setSendTenantIdQuality(new SendTenantIdQuality().withValidatedTenantQuality(value))
+        }
+        keystoneV2AuthorizationFilter.configuration = new KeystoneV2Config().withTenantHandling(handling)
+        val request = new HttpServletRequestWrapper(new MockHttpServletRequest)
+        existing.foreach(request.appendHeader(TENANT_ID, _))
 
-      keystoneV2AuthorizationFilter.scopeTenantIdHeader(request, matchedTenantIds)
+        keystoneV2AuthorizationFilter.scopeTenantIdHeader(request, matched)
 
-      request.getSplittableHeaderScala(TENANT_ID) should contain only (tenantIds ++ matchedTenantIds.map(t => s"$t;q=$matchedTenantQuality"): _*)
+        val added = matched.map(id => quality.fold(id)(q => s"$id;q=$q"))
+        val expected = if (sendAll) existing ++ added else added.toSeq
+        request.getSplittableHeaderScala(TENANT_ID) should contain theSameElementsAs expected
+      }
     }
 
-    it("should add the matching tenant with no quality") {
-      val sendAllTenantIds = true
-      keystoneV2AuthorizationFilter.configuration = new KeystoneV2Config()
-        .withTenantHandling(new TenantHandlingType()
-          .withSendAllTenantIds(sendAllTenantIds)
-        )
-
-      val tenantIds = Seq("tenant1;q=0.2", "tenant2;q=0.4")
-      val matchedTenantIds = Set("matchedTenant")
-      val request = new HttpServletRequestWrapper(new MockHttpServletRequest)
-      tenantIds.foreach(request.appendHeader(TENANT_ID, _))
-
-      keystoneV2AuthorizationFilter.scopeTenantIdHeader(request, matchedTenantIds)
-
-      request.getSplittableHeaderScala(TENANT_ID) should contain only (tenantIds ++ matchedTenantIds: _*)
-    }
-
-    it("should replace existing tenants with the matching tenant with the configured quality") {
-      val sendAllTenantIds = false
-      val matchedTenantQuality = 0.66
-      keystoneV2AuthorizationFilter.configuration = new KeystoneV2Config()
-        .withTenantHandling(new TenantHandlingType()
-          .withSendAllTenantIds(sendAllTenantIds)
-          .withSendTenantIdQuality(new SendTenantIdQuality()
-            .withValidatedTenantQuality(matchedTenantQuality)
-          )
-        )
-
-      val tenantIds = Seq("tenant1", "tenant2")
-      val matchedTenantIds = Set("matchedTenant")
-      val request = new HttpServletRequestWrapper(new MockHttpServletRequest)
-      tenantIds.foreach(request.appendHeader(TENANT_ID, _))
-
-      keystoneV2AuthorizationFilter.scopeTenantIdHeader(request, matchedTenantIds)
-
-      request.getSplittableHeaderScala(TENANT_ID) should contain only (matchedTenantIds.map(t => s"$t;q=$matchedTenantQuality").toSeq: _*)
-    }
-
-    it("should replace existing tenants with the matching tenant with no quality") {
-      val sendAllTenantIds = false
-      keystoneV2AuthorizationFilter.configuration = new KeystoneV2Config()
-        .withTenantHandling(new TenantHandlingType()
-          .withSendAllTenantIds(sendAllTenantIds)
-        )
-
-      val tenantIds = Seq("tenant1;q=0.2", "tenant2;q=0.4")
-      val matchedTenantIds = Set("matchedTenant")
-      val request = new HttpServletRequestWrapper(new MockHttpServletRequest)
-      tenantIds.foreach(request.appendHeader(TENANT_ID, _))
-
-      keystoneV2AuthorizationFilter.scopeTenantIdHeader(request, matchedTenantIds)
-
-      request.getSplittableHeaderScala(TENANT_ID) should contain only (matchedTenantIds.toSeq: _*)
-    }
-
-    it("should append multiple matching tenants with the configured quality") {
-      val sendAllTenantIds = true
-      val matchedTenantQuality = 0.66
-      keystoneV2AuthorizationFilter.configuration = new KeystoneV2Config()
-        .withTenantHandling(new TenantHandlingType()
-          .withSendAllTenantIds(sendAllTenantIds)
-          .withSendTenantIdQuality(new SendTenantIdQuality()
-            .withValidatedTenantQuality(matchedTenantQuality)
-          )
-        )
-
-      val tenantIds = Seq("tenant1;q=0.2", "tenant2;q=0.4")
-      val matchedTenantIds = Set("matchedTenant1", "matchedTenant2")
-      val request = new HttpServletRequestWrapper(new MockHttpServletRequest)
-      tenantIds.foreach(request.appendHeader(TENANT_ID, _))
-
-      keystoneV2AuthorizationFilter.scopeTenantIdHeader(request, matchedTenantIds)
-
-      request.getSplittableHeaderScala(TENANT_ID) should contain only (tenantIds ++ matchedTenantIds.map(t => s"$t;q=$matchedTenantQuality"): _*)
-    }
-
-    it("should append multiple matching tenants with no quality") {
-      val sendAllTenantIds = true
-      keystoneV2AuthorizationFilter.configuration = new KeystoneV2Config()
-        .withTenantHandling(new TenantHandlingType()
-          .withSendAllTenantIds(sendAllTenantIds)
-        )
-
-      val tenantIds = Seq("tenant1;q=0.2", "tenant2;q=0.4")
-      val matchedTenantIds = Set("matchedTenant1", "matchedTenant2")
-      val request = new HttpServletRequestWrapper(new MockHttpServletRequest)
-      tenantIds.foreach(request.appendHeader(TENANT_ID, _))
-
-      keystoneV2AuthorizationFilter.scopeTenantIdHeader(request, matchedTenantIds)
-
-      request.getSplittableHeaderScala(TENANT_ID) should contain only (tenantIds ++ matchedTenantIds: _*)
-    }
-
-    it("should replace existing tenants with multiple matching tenants with the configured quality") {
-      val sendAllTenantIds = false
-      val matchedTenantQuality = 0.66
-      keystoneV2AuthorizationFilter.configuration = new KeystoneV2Config()
-        .withTenantHandling(new TenantHandlingType()
-          .withSendAllTenantIds(sendAllTenantIds)
-          .withSendTenantIdQuality(new SendTenantIdQuality()
-            .withValidatedTenantQuality(matchedTenantQuality)
-          )
-        )
-
-      val tenantIds = Seq("tenant1;q=0.2", "tenant2;q=0.4")
-      val matchedTenantIds = Set("matchedTenant1", "matchedTenant2")
-      val request = new HttpServletRequestWrapper(new MockHttpServletRequest)
-      tenantIds.foreach(request.appendHeader(TENANT_ID, _))
-
-      keystoneV2AuthorizationFilter.scopeTenantIdHeader(request, matchedTenantIds)
-
-      request.getSplittableHeaderScala(TENANT_ID) should contain only (matchedTenantIds.map(t => s"$t;q=$matchedTenantQuality").toSeq: _*)
-    }
-
-    it("should replace existing tenants with multiple matching tenants with no quality") {
-      val sendAllTenantIds = false
-      keystoneV2AuthorizationFilter.configuration = new KeystoneV2Config()
-        .withTenantHandling(new TenantHandlingType()
-          .withSendAllTenantIds(sendAllTenantIds)
-        )
-
-      val tenantIds = Seq("tenant1;q=0.2", "tenant2;q=0.4")
-      val matchedTenantIds = Set("matchedTenant1", "matchedTenant2")
-      val request = new HttpServletRequestWrapper(new MockHttpServletRequest)
-      tenantIds.foreach(request.appendHeader(TENANT_ID, _))
-
-      keystoneV2AuthorizationFilter.scopeTenantIdHeader(request, matchedTenantIds)
-
-      request.getSplittableHeaderScala(TENANT_ID) should contain only (matchedTenantIds.toSeq: _*)
-    }
+    checkTenants("should add the matching tenant with the configured quality",
+      plain, single, sendAll = true, quality = Some(0.66))
+    checkTenants("should add the matching tenant with no quality",
+      weighted, single, sendAll = true, quality = None)
+    checkTenants("should replace existing tenants with the matching tenant with the configured quality",
+      plain, single, sendAll = false, quality = Some(0.66))
+    checkTenants("should replace existing tenants with the matching tenant with no quality",
+      weighted, single, sendAll = false, quality = None)
+    checkTenants("should append multiple matching tenants with the configured quality",
+      weighted, multiple, sendAll = true, quality = Some(0.66))
+    checkTenants("should append multiple matching tenants with no quality",
+      weighted, multiple, sendAll = true, quality = None)
+    checkTenants("should replace existing tenants with multiple matching tenants with the configured quality",
+      weighted, multiple, sendAll = false, quality = Some(0.66))
+    checkTenants("should replace existing tenants with multiple matching tenants with no quality",
+      weighted, multiple, sendAll = false, quality = None)
   }
 
   describe("scopeRolesHeader") {
@@ -300,7 +189,7 @@ class KeystoneV2AuthorizationFilterTest extends FunSpec with BeforeAndAfterEach 
 
       keystoneV2AuthorizationFilter.scopeRolesHeader(request, tokenRoles)
 
-      request.getSplittableHeaderScala(ROLES) should contain only (requestRoles.toSeq: _*)
+      request.getSplittableHeaderScala(ROLES) should contain theSameElementsAs requestRoles
     }
 
     it(s"should set the $ROLES header to the provided roles") {
@@ -312,7 +201,7 @@ class KeystoneV2AuthorizationFilterTest extends FunSpec with BeforeAndAfterEach 
 
       keystoneV2AuthorizationFilter.scopeRolesHeader(request, tokenRoles)
 
-      request.getSplittableHeaderScala(ROLES) should contain only (tokenRoles.toSeq: _*)
+      request.getSplittableHeaderScala(ROLES) should contain theSameElementsAs tokenRoles
     }
 
     it(s"should replace existing $ROLES header values") {
@@ -326,7 +215,7 @@ class KeystoneV2AuthorizationFilterTest extends FunSpec with BeforeAndAfterEach 
 
       keystoneV2AuthorizationFilter.scopeRolesHeader(request, tokenRoles)
 
-      request.getSplittableHeaderScala(ROLES) should contain only (tokenRoles.toSeq: _*)
+      request.getSplittableHeaderScala(ROLES) should contain theSameElementsAs tokenRoles
     }
   }
 

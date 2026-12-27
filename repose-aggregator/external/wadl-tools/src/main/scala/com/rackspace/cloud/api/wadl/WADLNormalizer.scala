@@ -89,7 +89,7 @@ class WADLNormalizer(private var transformerFactory : TransformerFactory) extend
   def newTransformer(format : Format,
                      xsdVersion : Version,
                      flattenXSDs : Boolean,
-		               resource_types : ResourceType) : Transformer = {
+                               resource_types : ResourceType) : Transformer = {
     val transformer = newTransformer
 
     transformer.setParameter("format",format.toString())
@@ -180,7 +180,7 @@ class WADLNormalizer(private var transformerFactory : TransformerFactory) extend
                     format : Format,
                     xsdVersion : Version,
                     flattenXSDs : Boolean,
-		              resource_types : ResourceType,
+                              resource_types : ResourceType,
                     keepSCHReport : Boolean) : Unit = {
 
     //
@@ -261,7 +261,7 @@ class WADLNormalizer(private var transformerFactory : TransformerFactory) extend
                     format : Format,
                     xsdVersion : Version,
                     flattenXSDs : Boolean,
-		              resource_types : ResourceType) : Unit = {
+                              resource_types : ResourceType) : Unit = {
     normalize(in, out, format, xsdVersion, flattenXSDs, resource_types, false)
   }
 
@@ -273,7 +273,7 @@ class WADLNormalizer(private var transformerFactory : TransformerFactory) extend
                 format : Format,
                 xsdVersion : Version,
                 flattenXSDs : Boolean,
-		          resource_types : ResourceType,
+                          resource_types : ResourceType,
                 keepSCHReport : Boolean) : Unit = {
     normalize (new StreamSource(in._2.asInstanceOf[InputStream],in._1.asInstanceOf[String]), out,
                format, xsdVersion, flattenXSDs,
@@ -288,7 +288,7 @@ class WADLNormalizer(private var transformerFactory : TransformerFactory) extend
                 format : Format,
                 xsdVersion : Version,
                 flattenXSDs : Boolean,
-		          resource_types : ResourceType,
+                          resource_types : ResourceType,
                  keepSCHReport : Boolean) : Unit = {
     normalize (("test://test/mywadl.wadl",in), out, format, xsdVersion,
                flattenXSDs, resource_types, keepSCHReport)
@@ -302,7 +302,7 @@ class WADLNormalizer(private var transformerFactory : TransformerFactory) extend
                 format : Format,
                 xsdVersion : Version,
                 flattenXSDs : Boolean,
-		          resource_types : ResourceType,
+                          resource_types : ResourceType,
                 keepSCHReport : Boolean) : Unit = {
     normalize (new StreamSource(in), out,
                format, xsdVersion, flattenXSDs,
@@ -317,7 +317,7 @@ class WADLNormalizer(private var transformerFactory : TransformerFactory) extend
                 format : Format,
                 xsdVersion : Version,
                 flattenXSDs : Boolean,
-		          resource_types : ResourceType,
+                          resource_types : ResourceType,
                 keepSCHReport : Boolean) : Unit = {
     normalize (new StreamSource(in), out,
                format, xsdVersion, flattenXSDs,
@@ -333,7 +333,7 @@ class WADLNormalizer(private var transformerFactory : TransformerFactory) extend
                 format : Format,
                 xsdVersion : Version,
                 flattenXSDs : Boolean,
-		          resource_types : ResourceType,
+                          resource_types : ResourceType,
                 keepSCHReport : Boolean) : NodeSeq = {
     val bytesOut = new ByteArrayOutputStream()
     normalize(in, new StreamResult(bytesOut),
@@ -346,7 +346,7 @@ class WADLNormalizer(private var transformerFactory : TransformerFactory) extend
                 format : Format,
                 xsdVersion : Version,
                 flattenXSDs : Boolean,
-		          resource_types : ResourceType) : NodeSeq = {
+                          resource_types : ResourceType) : NodeSeq = {
     normalize(in, format, xsdVersion, flattenXSDs, resource_types, keepSCHReport = false)
   }
 
@@ -358,7 +358,7 @@ class WADLNormalizer(private var transformerFactory : TransformerFactory) extend
                 format : Format = DONT,
                 xsdVersion : Version = XSD11,
                 flattenXSDs : Boolean = false,
-		          resource_types : ResourceType = KEEP,
+                          resource_types : ResourceType = KEEP,
                 keepSCHReport : Boolean = false) : NodeSeq = {
     normalize(("test://test/mywadl.wadl", in), format, xsdVersion, flattenXSDs, resource_types, keepSCHReport)
   }

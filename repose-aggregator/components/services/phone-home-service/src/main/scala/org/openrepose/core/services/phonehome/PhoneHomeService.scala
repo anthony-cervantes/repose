@@ -202,7 +202,7 @@ class PhoneHomeService @Inject()(@Value(ReposeSpringProperties.CORE.REPOSE_VERSI
       } catch {
         case e: Exception =>
           logger.error("Could not send an update to the collection service", e)
-          scope.span.setTag(Tags.ERROR.getKey, true)
+          scope.span().setTag(Tags.ERROR.getKey, true)
       }
     }
   }
@@ -220,7 +220,7 @@ class PhoneHomeService @Inject()(@Value(ReposeSpringProperties.CORE.REPOSE_VERSI
 
         sendUpdate(scope)
       } catch {
-        case e: Exception => scope.span.setTag(Tags.ERROR.getKey, true)
+        case e: Exception => scope.span().setTag(Tags.ERROR.getKey, true)
       } finally {
         scope.close()
       }

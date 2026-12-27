@@ -32,7 +32,7 @@ class CacheTest extends FunSpec with BeforeAndAfterEach with Matchers with Mocki
 
   var mockDatastore: Datastore = _
 
-  override def beforeEach() {
+  override def beforeEach(): Unit = {
     mockDatastore = mock[Datastore]
   }
 

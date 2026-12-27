@@ -34,7 +34,7 @@ class UriStripperSchemaTest extends ConfigurationTest {
 
   describe("schema validation") {
     val methods = Set("GET", "DELETE", "POST", "PUT", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE", "ALL")
-    methods.subsets.filter(_.nonEmpty).map(_.mkString(" ")) foreach { httpMethods =>
+    methods.subsets().filter(_.nonEmpty).map(_.mkString(" ")) foreach { httpMethods =>
       it(s"should successfully validate if the HTTP Methods list is not empty ($httpMethods)") {
         val config =
           s"""<uri-stripper xmlns="http://docs.openrepose.org/repose/uri-stripper/v1.0" rewrite-location="true" token-index="1">
