@@ -24,14 +24,5 @@ shadowJar {
 
 build.dependsOn shadowJar
 
-// The CLI JAR remains available to developers, but has no native package.
-publishing {
-    publications {
-        nebula(MavenPublication) {
-            artifact shadowJar
-        }
-    }
-}
-
 // Coverage for the developer CLI is advisory.
 jacocoTestCoverageVerification.violationRules.failOnViolation = false
