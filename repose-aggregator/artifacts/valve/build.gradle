@@ -59,17 +59,6 @@ artifacts {
 
 build.dependsOn shadowJar
 
-// Preserve the local development publication; deployment is through GHCR.
-publishing {
-    publications {
-        nebula(MavenPublication) {
-            artifact(shadowJar) {
-                classifier = 'all'
-            }
-        }
-    }
-}
-
 tasks.named('test') {
     doFirst {
         systemProperty 'repose.main.classpath', sourceSets.main.runtimeClasspath.asPath
