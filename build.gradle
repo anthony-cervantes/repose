@@ -11,7 +11,7 @@ buildscript {
         classpath 'com.gradleup.shadow:shadow-gradle-plugin:9.6.1'
         classpath 'com.github.alisiikh:gradle-scalastyle-plugin:3.5.0'
         classpath 'gradle.plugin.com.hierynomus.gradle.plugins:license-gradle-plugin:0.16.1'
-        classpath 'com.netflix.nebula:nebula-publishing-plugin:23.2.0'
+        classpath 'com.netflix.nebula:nebula-publishing-plugin:24.1.0'
         classpath 'org.owasp:dependency-check-gradle:13.1.0'
     }
 }
@@ -318,6 +318,23 @@ subprojects {
                 }
             }
         }
+    }
+
+    // Shadow contributes the shaded JAR through the Java component.
+    pluginManager.withPlugin('com.gradleup.shadow') {
+        def publication = publishing.publications.named('nebula', MavenPublication)
+        def shadedJar = tasks.named('shadowJar').flatMap { it.archiveFile }
+        def verifyShadowPublication = tasks.register('verifyShadowPublication') {
+            group = 'verification'
+            description = 'Check that the Maven publication contains exactly one shaded JAR.'
+            doLast {
+                def jars = publication.get().artifacts.findAll { it.extension == 'jar' && it.classifier == 'all' }
+                if (jars.size() != 1 || jars.first().file != shadedJar.get().asFile) {
+                    throw new GradleException("Expected one shadowJar with classifier 'all' in the nebula publication")
+                }
+            }
+        }
+        tasks.named('check') { dependsOn verifyShadowPublication }
     }
 
     // Give bundle consumers just the EAR. The Java plugin also produces a descriptor JAR.
