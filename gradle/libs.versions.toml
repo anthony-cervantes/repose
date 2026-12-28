@@ -5,7 +5,7 @@
 jacksonVersion = "2.23.1"
 jerseyVersion = "4.0.3"
 jaxbVersion = "4.0.10"
-pekkoVersion = "2.0.0"
+pekkoVersion = "2.1.0"
 metricsVersion = "4.2.40"
 gatlingVersion = "3.17.0"
 opentracingVersion = "0.33.0"
@@ -122,7 +122,7 @@ org-springframework-spring-context = { module = "org.springframework:spring-cont
 org-springframework-spring-core = { module = "org.springframework:spring-core", version.ref = "springVersion" }
 org-springframework-spring-test = { module = "org.springframework:spring-test", version.ref = "springVersion" }
 org-springframework-spring-web = { module = "org.springframework:spring-web", version.ref = "springVersion" }
-org-xmlunit-xmlunit-matchers = { module = "org.xmlunit:xmlunit-matchers", version = "2.14.0" }
+org-xmlunit-xmlunit-matchers = { module = "org.xmlunit:xmlunit-matchers", version = "2.14.1" }
 xalan-xalan = { module = "xalan:xalan", version = "2.7.3" }
 # Apache Xerces' XSD 1.1 build, republished on Maven Central by eXist-db.
 # The xml-schema-1.1 classifier is required; the default JAR is XSD 1.0 only.
