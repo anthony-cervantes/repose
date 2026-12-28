@@ -13,7 +13,7 @@ cleanup() {
 trap cleanup EXIT
 
 # Verify the staged runtime contract as the image's non-root user.
-docker run --rm --entrypoint /bin/sh "$image" -ec '
+docker run --rm --entrypoint /bin/sh "$image" -exc '
     test "$(id -un)" = repose
     test ! -w /usr/share/repose
     test ! -w /usr/share/repose/filters
