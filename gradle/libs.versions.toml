@@ -5,7 +5,7 @@
 jacksonVersion = "2.23.1"
 jerseyVersion = "4.0.3"
 jaxbVersion = "4.0.10"
-pekkoVersion = "2.0.0"
+pekkoVersion = "2.1.0"
 metricsVersion = "4.2.40"
 gatlingVersion = "3.17.0"
 groovyVersion = "6.0.2"
@@ -41,7 +41,7 @@ com-typesafe-config = { module = "com.typesafe:config", version = "1.4.10" }
 org-apache-pekko-pekko-actor-3 = { module = "org.apache.pekko:pekko-actor_3", version.ref = "pekkoVersion" }
 org-apache-pekko-pekko-testkit-3 = { module = "org.apache.pekko:pekko-testkit_3", version.ref = "pekkoVersion" }
 org-playframework-play-json-3 = { module = "org.playframework:play-json_3", version = "3.0.6" }
-com-typesafe-scala-logging-scala-logging-3 = { module = "com.typesafe.scala-logging:scala-logging_3", version = "3.9.6" }
+com-typesafe-scala-logging-scala-logging-3 = { module = "com.typesafe.scala-logging:scala-logging_3", version = "4.0.0" }
 com-jayway-jsonpath-json-path = { module = "com.jayway.jsonpath:json-path", version = "3.0.0" }
 # Forces the version used by jaeger
 com-squareup-okhttp3-okhttp = { module = "com.squareup.okhttp3:okhttp", version = "5.5.1" }
@@ -123,7 +123,7 @@ org-springframework-spring-context = { module = "org.springframework:spring-cont
 org-springframework-spring-core = { module = "org.springframework:spring-core", version.ref = "springVersion" }
 org-springframework-spring-test = { module = "org.springframework:spring-test", version.ref = "springVersion" }
 org-springframework-spring-web = { module = "org.springframework:spring-web", version.ref = "springVersion" }
-org-xmlunit-xmlunit-matchers = { module = "org.xmlunit:xmlunit-matchers", version = "2.14.0" }
+org-xmlunit-xmlunit-matchers = { module = "org.xmlunit:xmlunit-matchers", version = "2.14.1" }
 xalan-xalan = { module = "xalan:xalan", version = "2.7.3" }
 # Apache Xerces' XSD 1.1 build, republished on Maven Central by eXist-db.
 # The xml-schema-1.1 classifier is required; the default JAR is XSD 1.0 only.
