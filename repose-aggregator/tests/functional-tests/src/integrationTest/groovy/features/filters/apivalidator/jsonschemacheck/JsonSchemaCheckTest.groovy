@@ -26,9 +26,6 @@ import spock.lang.Unroll
 
 import static jakarta.servlet.http.HttpServletResponse.*
 
-/**
- * Created by jennyvo on 10/2/15.
- */
 @Tag("scaffold.category.XmlParsing")
 class JsonSchemaCheckTest extends ReposeValveTest {
 
@@ -43,148 +40,50 @@ class JsonSchemaCheckTest extends ReposeValveTest {
         repose.waitForNon500FromUrl(reposeEndpoint)
     }
 
-    def "PUT to /path/to/test Json checking should get 200"() {
-        setup: "declare headers and body"
-        def headers = [
-            "Accept"      : "application/json",
-            "Content-Type": "application/json",
-            "Host"        : "localhost",
-            "User-Agent"  : "gdeproxy",
-            "x-roles"     : "group1"
-        ]
-
-        def reqBody = """{
-            "firstName" : "Test",
-            "lastName" : "Repose",
-            "age" : 100
-            }"""
-
-        when:
-        def messageChain = deproxy.makeRequest(
-            url: reposeEndpoint + "/path/to/test",
-            method: 'PUT', headers: headers,
-            requestBody: reqBody
-        )
-
-        then: "result should be 200"
-        messageChain.receivedResponse.code as Integer == SC_OK
-    }
-
-    def "PUT to /path/to/something invalid path Json checking should get 404"() {
-        setup: "declare messageChain to be of type MessageChain"
-        def headers = [
-            "Accept"      : "application/json",
-            "Content-Type": "application/json",
-            "Host"        : "localhost",
-            "User-Agent"  : "gdeproxy",
-            "x-roles"     : "group1"
-        ]
-        def reqBody = """{
-            "firstName" : "Test",
-            "lastName" : "Repose",
-            "age" : 100
-            }"""
-
-        when:
-        def messageChain = deproxy.makeRequest(
-            url: reposeEndpoint + "/path/to/something",
-            method: 'PUT', headers: headers,
-            requestBody: reqBody
-        )
-
-        then: "result should be 404"
-        messageChain.receivedResponse.code as Integer == SC_NOT_FOUND
-    }
-
-    def "PUT to /path/to/test Json checking Invalid Json should get 400"() {
-        setup: "declare messageChain to be of type MessageChain"
-        def headers = [
-            "Accept"      : "application/json",
-            "Content-Type": "application/json",
-            "Host"        : "localhost",
-            "User-Agent"  : "gdeproxy",
-            "x-roles"     : "group1"
-        ]
-
-        def reqBody = """{
-            "firstname" : "Test",
-            "lastName" : "Repose",
-            "age" : 100
-            }"""
-
-        when:
-        def messageChain = deproxy.makeRequest(
-            url: reposeEndpoint + "/path/to/test",
-            method: 'PUT', headers: headers,
-            requestBody: reqBody
-        )
-
-        then: "result should be 400"
-        messageChain.receivedResponse.code as Integer == SC_BAD_REQUEST
-        // @TODO: Bring this back in when the RMS replacement is in use.
-        //messageChain.receivedResponse.body.toString().contains('Message Bad Content: object has missing required properties (["firstName"]')
-        // Until then, the info is in the Message.
-        messageChain.receivedResponse.message.contains('Bad Content: object has missing required properties (["firstName"]')
-    }
-
-    def "POST to /path/to/post by pass Json checking should get 200"() {
-        setup: "declare messageChain to be of type MessageChain"
-        def headers = [
-            "Accept"      : "application/json",
-            "Content-Type": "application/json",
-            "Host"        : "localhost",
-            "User-Agent"  : "gdeproxy",
-            "x-roles"     : "group1"
-        ]
-
-        def reqBody = """{
-            "name" : "Test Repose",
-            "age" : 100
-            }"""
-
-        when:
-        def messageChain = deproxy.makeRequest(
-            url: reposeEndpoint + "/path/to/post",
-            method: 'POST', headers: headers,
-            requestBody: reqBody
-        )
-
-        then: "result should be 200"
-        messageChain.receivedResponse.code as Integer == SC_OK
-    }
+    private static final String VALID_JSON = '{"firstName":"Test","lastName":"Repose","age":100}'
 
     @Unroll
-    def "#method to #path not allow resp 405"() {
-        setup: "declare messageChain to be of type MessageChain"
-        def headers = [
-            "Accept"      : "application/json",
-            "Content-Type": "application/json",
-            "Host"        : "localhost",
-            "User-Agent"  : "gdeproxy",
-            "x-roles"     : "group1"
-        ]
-
-        def reqBody = """{
-            "firstName" : "Test",
-            "lastName" : "Repose",
-            "age" : 100
-            }"""
-
+    def "#method #path returns #status"() {
         when:
-        def messageChain = deproxy.makeRequest(
-            url: reposeEndpoint + path,
-            method: method, headers: headers,
-            requestBody: reqBody
-        )
+        def chain = request(method, path, json)
 
-        then: "result should be 405"
-        messageChain.receivedResponse.code as Integer == SC_METHOD_NOT_ALLOWED
+        then:
+        chain.receivedResponse.code as Integer == status
+        chain.handlings.size() == (status == SC_OK ? 1 : 0)
 
         where:
-        method | path
-        "PUT"  | "/path/to/post"
-        "POST" | "/path/to/test"
-        "GET"  | "/path/to/post"
-        "GET"  | "/path/to/test"
+        method | path                 | json                                | status
+        'PUT'  | '/path/to/test'      | VALID_JSON                          | SC_OK
+        'PUT'  | '/path/to/something' | VALID_JSON                          | SC_NOT_FOUND
+        'POST' | '/path/to/post'      | '{"name":"Test Repose","age":100}' | SC_OK
+        'PUT'  | '/path/to/post'      | VALID_JSON                          | SC_METHOD_NOT_ALLOWED
+        'POST' | '/path/to/test'      | VALID_JSON                          | SC_METHOD_NOT_ALLOWED
+        'GET'  | '/path/to/post'      | VALID_JSON                          | SC_METHOD_NOT_ALLOWED
+        'GET'  | '/path/to/test'      | VALID_JSON                          | SC_METHOD_NOT_ALLOWED
+    }
+
+    def "an incorrectly cased firstName is rejected before reaching the origin"() {
+        when:
+        def chain = request('PUT', '/path/to/test', '{"firstname":"Test","lastName":"Repose","age":100}')
+
+        then:
+        chain.receivedResponse.code as Integer == SC_BAD_REQUEST
+        chain.handlings.empty
+        chain.receivedResponse.body.toString() == 'Bad Content: object has missing required properties (["firstName"])'
+    }
+
+    private def request(String method, String path, String body) {
+        deproxy.makeRequest(
+            url: reposeEndpoint + path,
+            method: method,
+            headers: [
+                'Accept'      : 'application/json',
+                'Content-Type': 'application/json',
+                'Host'        : 'localhost',
+                'User-Agent'  : 'gdeproxy',
+                'x-roles'     : 'group1'
+            ],
+            requestBody: body
+        )
     }
 }

@@ -19,7 +19,6 @@ import java.io.ByteArrayInputStream
 
 import java.nio.charset.StandardCharsets
 
-import jakarta.servlet.FilterChain
 import javax.xml.parsers.DocumentBuilder
 
 import com.rackspace.com.papi.components.checker.servlet._

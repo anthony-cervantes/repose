@@ -18,12 +18,15 @@
 #=_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_=_
 #
 
-- name: Check list of Node.js apps running
-  shell: /opt/mocks/node_modules/.bin/forever list
-  register: forever_list
-  changed_when: false
+- name: Install the mock service template
+  copy:
+    src: repose-mock@.service
+    dest: /etc/systemd/system/repose-mock@.service
+    mode: "0644"
 
-- name: Start mock Node.js apps
-  shell: /opt/mocks/node_modules/.bin/forever start --sourceDir /opt/mocks {{ item | basename }}
-  when: ('/opt/mocks/' + (item | basename)) not in forever_list.stdout
-  with_items: "{{ mock.backends }}"
+- name: Run the selected mock servers
+  systemd:
+    name: "repose-mock@{{ item | basename }}.service"
+    state: restarted
+    daemon_reload: yes
+  loop: "{{ mock.backends }}"

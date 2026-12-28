@@ -1,14 +1,9 @@
 dependencies {
-    api "org.scala-lang:scala-library"
     api project(":repose-aggregator:external:http-delegation")
     api "com.typesafe.scala-logging:scala-logging_$scalaMajDotMin"
 
     compileOnly "jakarta.servlet:jakarta.servlet-api"
     compileOnly "jakarta.ws.rs:jakarta.ws.rs-api"
 
-    testImplementation "junit:junit"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
-    testImplementation "org.mockito:mockito-core"
+    testImplementation libs.bundles.scalaTest
 }

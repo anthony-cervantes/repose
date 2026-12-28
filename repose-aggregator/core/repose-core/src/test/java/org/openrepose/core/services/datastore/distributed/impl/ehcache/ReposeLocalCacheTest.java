@@ -19,84 +19,58 @@
  */
 package org.openrepose.core.services.datastore.distributed.impl.ehcache;
 
-import com.codahale.metrics.MetricRegistry;
-import com.codahale.metrics.Timer;
-import org.junit.Before;
+import org.junit.After;
 import org.junit.Test;
 import org.openrepose.core.services.datastore.Datastore;
 import org.openrepose.core.services.datastore.DatastoreService;
 import org.openrepose.core.services.datastore.impl.DatastoreServiceImpl;
-import org.openrepose.core.services.reporting.metrics.MetricsService;
 
-import java.util.Optional;
-
-import static org.hamcrest.Matchers.instanceOf;
-import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.*;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.*;
 
 public class ReposeLocalCacheTest {
+    private final DatastoreService service = new DatastoreServiceImpl();
+    private final Datastore datastore = service.getDefaultDatastore();
+    private final ReposeLocalCache cache = new ReposeLocalCache(service);
 
-    MetricsService metricsService = mock(MetricsService.class);
-    MetricRegistry metricRegistry = mock(MetricRegistry.class);
-    Timer timer = mock(Timer.class);
-    Timer.Context timerContext = mock(Timer.Context.class);
-
-    String tenantId, token, userId;
-    ReposeLocalCache reposeLocalCacheMock;
-    ReposeLocalCache reposeLocalCacheReal;
-    DatastoreService datastoreService;
-    Datastore datastore;
-
-    @Before
-    public void setUp() {
-        tenantId = "tenantId";
-        token = "token";
-        userId = "userId";
-        reposeLocalCacheMock = mock(ReposeLocalCache.class);
-
-        reset(metricsService);
-        reset(metricRegistry);
-        reset(timer);
-        reset(timerContext);
-
-        when(metricsService.getRegistry()).thenReturn(metricRegistry);
-        when(metricRegistry.timer(anyString())).thenReturn(timer);
-        when(timer.time()).thenReturn(timerContext);
-
-        datastoreService = new DatastoreServiceImpl(Optional.of(metricsService));
+    @After
+    public void tearDown() {
+        service.shutdown();
     }
 
     @Test
-    public void shouldReturnBooleanWhenRemovingTokensAndRoles() {
-        assertThat(reposeLocalCacheMock.removeTokenAndRoles(tenantId, token), is(instanceOf(Boolean.class)));
+    public void removesOnlyTheRequestedTenantsToken() {
+        datastore.put("openstack.identity.token.tenant:token", "first");
+        datastore.put("openstack.identity.token.other:token", "second");
+
+        assertTrue(cache.removeTokenAndRoles("tenant", "token"));
+        assertFalse(cache.removeTokenAndRoles("tenant", "token"));
+        assertEquals("second", datastore.get("openstack.identity.token.other:token"));
     }
 
     @Test
-    public void shouldReturnBooleanWhenRemovingGroups() {
-        assertThat(reposeLocalCacheMock.removeGroups(tenantId, token), is(instanceOf(Boolean.class)));
+    public void removesGroupsWithoutATenant() {
+        datastore.put("openstack.identity.group.token", "groups");
+
+        assertTrue(cache.removeGroups("", "token"));
+        assertFalse(cache.removeGroups(null, "token"));
     }
 
     @Test
-    public void shouldReturnBooleanWhenRemovingLimits() {
-        assertThat(reposeLocalCacheMock.removeLimits(userId), is(instanceOf(Boolean.class)));
+    public void removesLimitsForTheSpecifiedUser() {
+        datastore.put("user", "limit");
+
+        assertTrue(cache.removeLimits("user"));
+        assertFalse(cache.removeLimits("user"));
     }
 
     @Test
-    public void shouldRemoveCacheData() {
-        reposeLocalCacheReal = new ReposeLocalCache(datastoreService);
+    public void removesAllEntries() {
+        datastore.put("a", "one");
+        datastore.put("b", "two");
 
-        final String key = "my element";
-        String value = "1, 2, 3";
+        cache.removeAllCacheData();
 
-        datastore = datastoreService.getDefaultDatastore();
-        datastore.put(key, value);
-
-        assertNotNull(datastoreService.getDefaultDatastore().get(key));
-
-        reposeLocalCacheReal.removeAllCacheData();
-
-        assertNull(datastoreService.getDefaultDatastore().get(key));
+        assertNull(datastore.get("a"));
+        assertNull(datastore.get("b"));
     }
 }

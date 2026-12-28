@@ -19,7 +19,7 @@
  */
 package org.openrepose.filters.headernormalization
 
-import java.util.Optional
+import java.util.{Locale, Optional}
 
 import com.codahale.metrics.MetricRegistry
 import com.typesafe.scalalogging.StrictLogging
@@ -33,7 +33,7 @@ import org.openrepose.core.filter.AbstractConfiguredFilter
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.services.reporting.metrics.{MetricNameUtility, MetricsService}
 import org.openrepose.filters.headernormalization.HeaderNormalizationFilter._
-import org.openrepose.filters.headernormalization.config.{HeaderNormalizationConfig, HttpHeaderList, HttpMethod, Target => ConfigTarget}
+import org.openrepose.filters.headernormalization.config.{HeaderNormalizationConfig, HttpHeaderList, HttpMethod, RequestResponse, Target => ConfigTarget}
 
 import scala.jdk.CollectionConverters._
 
@@ -44,121 +44,72 @@ class HeaderNormalizationFilter @Inject()(configurationService: ConfigurationSer
   override val DEFAULT_CONFIG: String = "header-normalization.cfg.xml"
   override val SCHEMA_LOCATION: String = "/META-INF/schema/config/header-normalization-configuration.xsd"
 
-  private var configRequest: Seq[Target] = _
-  private var configResponse: Seq[Target] = _
+  @volatile private var rules: Rules = _
   private val metricsService = Option(optMetricsService.orElse(null))
 
   override def doWork(servletRequest: HttpServletRequest, servletResponse: HttpServletResponse, filterChain: FilterChain): Unit = {
-    val wrappedRequest = new HttpServletRequestWrapper(servletRequest.asInstanceOf[HttpServletRequest])
+    // A reload during the filter chain must not mix request and response rules.
+    val current = rules
+    val request = new HttpServletRequestWrapper(servletRequest)
 
-    configRequest filter { target =>
-      target.url =~ wrappedRequest.getRequestURI &&
-        (target.methods.contains(wrappedRequest.getMethod) || target.methods.contains(AllHttpMethods))
-    } foreach { target =>
-      // figure out which headers to remove, and remove them
-      (target.access match {
-        case WhiteList => wrappedRequest.getHeaderNamesScala.filterNot(name => target.headers.contains(name.toLowerCase(java.util.Locale.ROOT)))
-        case BlackList => target.headers
-      }).foreach(wrappedRequest.removeHeader)
-
-      metricsService foreach {
-        _.createSummingMeterFactory(RequestNormalizationMetricPrefix)
-          .createMeter(MetricRegistry.name(
-            wrappedRequest.getMethod,
-            MetricNameUtility.safeReportingName(target.url.pattern.toString)))
-          .mark()
+    def normalize(targets: Seq[Target], prefix: String, names: => Set[String], remove: String => Unit): Unit = {
+      targets.foreach { target =>
+        if (target.matches(request)) {
+          val toRemove = target.access match {
+            case WhiteList => names.filterNot(name => target.headers.contains(name.toLowerCase(Locale.ROOT)))
+            case BlackList => target.headers
+          }
+          toRemove.foreach(remove)
+          metricsService.foreach { service =>
+            val metric = MetricRegistry.name(request.getMethod, MetricNameUtility.safeReportingName(target.url.pattern.toString))
+            service.createSummingMeterFactory(prefix).createMeter(metric).mark()
+          }
+        }
       }
     }
 
-    val wrappedResponse = if (configResponse.isEmpty) None else Option(
-      new HttpServletResponseWrapper(servletResponse.asInstanceOf[HttpServletResponse], MUTABLE, PASSTHROUGH))
-
-    filterChain.doFilter(wrappedRequest, wrappedResponse.getOrElse(servletResponse.asInstanceOf[HttpServletResponse]))
-
-    var responseHeaders: Option[Set[String]] = None
-
-    def getResponseHeaders: Set[String] = {
-      if (responseHeaders.isEmpty) {
-        responseHeaders = Option(wrappedResponse.get.getHeaderNames.asScala.map(_.toLowerCase(java.util.Locale.ROOT)).toSet)
-      }
-      responseHeaders.get
+    normalize(current.request, RequestNormalizationMetricPrefix, request.getHeaderNamesScala, request.removeHeader)
+    if (current.response.isEmpty) {
+      filterChain.doFilter(request, servletResponse)
+    } else {
+      val response = new HttpServletResponseWrapper(servletResponse, MUTABLE, PASSTHROUGH)
+      filterChain.doFilter(request, response)
+      lazy val names = response.getHeaderNames.asScala.toSet
+      normalize(current.response, ResponseNormalizationMetricPrefix, names, response.removeHeader)
+      response.commitToResponse()
     }
-
-    configResponse filter { target =>
-      target.url =~ wrappedRequest.getRequestURI &&
-        (target.methods.contains(wrappedRequest.getMethod) || target.methods.contains(AllHttpMethods))
-    } foreach { target =>
-      // figure out which headers to remove, and remove them
-      (target.access match {
-        case WhiteList => getResponseHeaders.diff(target.headers)
-        case BlackList => target.headers
-      }).foreach(wrappedResponse.get.removeHeader)
-
-      metricsService foreach {
-        _.createSummingMeterFactory(ResponseNormalizationMetricPrefix)
-          .createMeter(MetricRegistry.name(
-            wrappedRequest.getMethod,
-            MetricNameUtility.safeReportingName(target.url.pattern.toString)))
-          .mark()
-      }
-    }
-
-    if (wrappedResponse.isDefined) wrappedResponse.get.commitToResponse()
   }
 
   override def doConfigurationUpdated(config: HeaderNormalizationConfig): HeaderNormalizationConfig = {
-    def getTarget(target: ConfigTarget, accessList: AccessList, headers: HttpHeaderList): Option[Target] = {
-      Option(Target(
-        new RegexString(Option(target.getUriRegex).getOrElse(".*")), // if not configured, default is ".*"
-        target.getHttpMethods.asScala.map(_.toString).padTo(1, AllHttpMethods).toSet, // default is "ALL"
-        accessList,
-        headers.getHeader.asScala.map(_.getId.toLowerCase(java.util.Locale.ROOT)).toSet))
-    }
-
-    val targets = (Option(config.getHeaderFilters) map { hdrFilter =>
-      logger.warn("Your Header Normalization configuration will not be compatible with v10.0.0.0.")
-      logger.warn("Please refer to the documentation to update your Header Normalization configuration accordingly.")
-      hdrFilter.getTarget
-    }).getOrElse(config.getTarget).asScala.toList
-
-    this.configRequest = targets flatMap { target =>
-      if (Option(target.getRequest).isDefined) {
-        val targetRequest = target.getRequest
-        if (Option(targetRequest.getBlacklist).isDefined) {
-          getTarget(target, BlackList, targetRequest.getBlacklist)
-        } else if (Option(targetRequest.getWhitelist).isDefined) {
-          getTarget(target, WhiteList, targetRequest.getWhitelist)
-        } else {
-          None
-        }
-      } else {
-        logger.warn("Your Header Normalization configuration will not be compatible with v10.0.0.0.")
-        logger.warn("Please refer to the documentation to update your Header Normalization configuration accordingly.")
-        if (!target.getBlacklist.isEmpty) {
-          getTarget(target, BlackList, target.getBlacklist.get(0))
-        } else if (!target.getWhitelist.isEmpty) {
-          getTarget(target, WhiteList, target.getWhitelist.get(0))
-        } else {
-          None
-        }
+    def rule(target: ConfigTarget, blacklist: Option[HttpHeaderList], whitelist: Option[HttpHeaderList]): Option[Target] = {
+      blacklist.map(BlackList -> _).orElse(whitelist.map(WhiteList -> _)).map { case (access, headers) =>
+        Target(
+          new RegexString(Option(target.getUriRegex).getOrElse(".*")),
+          target.getHttpMethods.asScala.map(_.toString).padTo(1, AllHttpMethods).toSet,
+          access,
+          headers.getHeader.asScala.map(_.getId.toLowerCase(Locale.ROOT)).toSet)
       }
     }
 
-    this.configResponse = targets flatMap { target =>
-      if (Option(target.getResponse).isDefined) {
-        val targetResponse = target.getResponse
-        if (Option(targetResponse.getBlacklist).isDefined) {
-          getTarget(target, BlackList, targetResponse.getBlacklist)
-        } else if (Option(targetResponse.getWhitelist).isDefined) {
-          getTarget(target, WhiteList, targetResponse.getWhitelist)
-        } else {
-          None
-        }
-      } else {
-        None
-      }
+    def direction(target: ConfigTarget, lists: RequestResponse): Option[Target] =
+      rule(target, Option(lists.getBlacklist), Option(lists.getWhitelist))
+
+    val legacy = Option(config.getHeaderFilters)
+    val targets = legacy.map(_.getTarget).getOrElse(config.getTarget).asScala.toList
+    if (legacy.isDefined || targets.exists(t => !t.getBlacklist.isEmpty || !t.getWhitelist.isEmpty)) {
+      logger.warn("Deprecated header normalization rules. Place targets directly under header-normalization and lists inside request.")
     }
 
+    val request = targets.flatMap { target =>
+      Option(target.getRequest) match {
+        case Some(lists) => direction(target, lists)
+        case None =>
+          // Legacy targets applied only the first list to requests.
+          rule(target, target.getBlacklist.asScala.headOption, target.getWhitelist.asScala.headOption)
+      }
+    }
+    val response = targets.flatMap(target => Option(target.getResponse).flatMap(direction(target, _)))
+    rules = Rules(request, response)
     config
   }
 }
@@ -177,6 +128,10 @@ object HeaderNormalizationFilter {
 
   object BlackList extends AccessList
 
-  case class Target(url: RegexString, methods: Set[String], access: AccessList, headers: Set[String])
+  private case class Rules(request: Seq[Target], response: Seq[Target])
 
+  case class Target(url: RegexString, methods: Set[String], access: AccessList, headers: Set[String]) {
+    def matches(request: HttpServletRequest): Boolean =
+      url =~ request.getRequestURI && (methods.contains(request.getMethod) || methods.contains(AllHttpMethods))
+  }
 }

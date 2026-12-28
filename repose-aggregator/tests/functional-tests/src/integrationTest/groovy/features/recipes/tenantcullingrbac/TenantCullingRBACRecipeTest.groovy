@@ -22,9 +22,12 @@ package features.recipes.tenantcullingrbac
 import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.rackspace.deproxy.*
+import org.rackspace.deproxy.Deproxy
+import org.rackspace.deproxy.Header
+import org.rackspace.deproxy.MessageChain
+import org.rackspace.deproxy.Request
+import org.rackspace.deproxy.Response
 import spock.lang.Shared
-import spock.lang.Unroll
 
 import static jakarta.servlet.http.HttpServletResponse.SC_OK
 import static jakarta.ws.rs.core.HttpHeaders.CONTENT_TYPE
@@ -49,214 +52,115 @@ class TenantCullingRBACRecipeTest extends ReposeValveTest {
     }
 
     def setup() {
-        // Reset the mock Identity service
         fakeIdentityService.resetDefaultParameters()
         fakeIdentityService.resetCounts()
         fakeIdentityService.resetHandlers()
         fakeIdentityService.tokenExpiresAt = null
         fakeIdentityService.checkTokenValid = false
 
-        // Change the client token for each test so that the cached data in the Akka Client is not used.
+        // Each case must bypass the token cache.
         fakeIdentityService.client_token = UUID.randomUUID().toString()
     }
 
-    def "happy path: a user makes a valid request that has tenants culled"() {
+    private MessageChain send(String method, String path, List<Header> extra = []) {
+        def token = new Header('X-Auth-Token', fakeIdentityService.client_token)
+        deproxy.makeRequest(url: reposeEndpoint, method: method, path: path, headers: [token] + extra)
+    }
+
+    private static void verifyAccess(MessageChain chain, int status) {
+        assert chain.receivedResponse.code as int == status
+        assert chain.handlings.size() == (status == SC_OK ? 1 : 0)
+    }
+
+    private static List<String> values(MessageChain chain, String name) {
+        // Key set iteration order can vary. Sorting still catches missing and duplicate values.
+        chain.handlings[0].request.headers.findAll(name).collectMany { it.split(',').toList() }.sort()
+    }
+
+    def "only the tenant for the role granting access is forwarded"() {
         given:
         fakeIdentityService.validateTokenHandler = createValidateTokenHandler(
             roles: [[name: 'an:admin', tenantId: 'admin-tenant-id'], [name: 'a:chump', tenantId: 'chump-id']]
         )
 
         when:
-        MessageChain messageChain = deproxy.makeRequest(
-            url: reposeEndpoint,
-            method: 'POST',
-            path: "/realistic/${fakeIdentityService.client_tenantid}",
-            headers: [
-                'X-Auth-Token': fakeIdentityService.client_token
-            ]
-        )
+        def chain = send('POST', "/realistic/${fakeIdentityService.client_tenantid}")
 
-        then: 'the user to origin service interaction is successful'
-        messageChain.handlings.size() == 1
-        messageChain.receivedResponse.code as Integer == 200
-
-        and: "only the role that granted access to the resource will be present in the X-Relevant-Roles header"
-        messageChain.handlings[0].request.headers.findAll('X-Relevant-Roles') == ['an:admin']
-
-        and: "only the tenant-id associated with the admin role will be present in the X-Tenant-Id header"
-        messageChain.handlings[0].request.headers.findAll('X-Tenant-Id') == ['admin-tenant-id']
-
-        and: "only the default tenant name will be present in the X-Tenant-Name header"
-        messageChain.handlings[0].request.headers.findAll('X-Tenant-Name') == [fakeIdentityService.client_tenantid]
-
-        when: "the x-roles header is parsed at the origin service"
-        def roles = messageChain.handlings[0].request.headers.findAll('X-Roles').collect { it.split(',') }.flatten()
-
-        then: "all of the user roles will be present in the X-Roles header"
-        roles.size() == 2
-        roles.containsAll(['an:admin', 'a:chump'])
+        then:
+        verifyAccess(chain, SC_OK)
+        values(chain, 'X-Relevant-Roles') == ['an:admin']
+        values(chain, 'X-Tenant-Id') == ['admin-tenant-id']
+        values(chain, 'X-Tenant-Name') == [fakeIdentityService.client_tenantid]
+        values(chain, 'X-Roles') == ['a:chump', 'an:admin']
     }
 
-    @Unroll
-    def "access granted is #accessGranted when a user with roles #userRoles makes a request"() {
+    def "#method #path with the #role role returns #expectedStatus"() {
         given:
-        fakeIdentityService.validateTokenHandler = createValidateTokenHandler(
-            roles: userRoles
-        )
+        fakeIdentityService.validateTokenHandler = createValidateTokenHandler(roles: [[name: role]])
 
         when:
-        MessageChain messageChain = deproxy.makeRequest(
-            url: reposeEndpoint,
-            method: method,
-            path: path,
-            headers: [
-                'X-Auth-Token': fakeIdentityService.client_token
-            ]
-        )
+        def chain = send(method, path)
 
-        then: 'the user to origin service interaction is as expected'
-        messageChain.handlings.size() == (accessGranted ? 1 : 0)
-        messageChain.receivedResponse.code as Integer == expectedStatus
+        then:
+        verifyAccess(chain, expectedStatus)
 
         where:
-        accessGranted | userRoles        | method   | path          | expectedStatus
-        true          | [[name: 'get']]  | 'GET'    | '/access'     | 200
-        false         | [[name: 'get']]  | 'POST'   | '/access'     | 403
-        false         | [[name: 'get']]  | 'DELETE' | '/access'     | 405
-        false         | [[name: 'post']] | 'GET'    | '/access'     | 403
-        true          | [[name: 'post']] | 'POST'   | '/access'     | 200
-        false         | [[name: 'post']] | 'DELETE' | '/access'     | 405
-        false         | [[name: 'get']]  | 'GET'    | '/access/dne' | 404
-        false         | [[name: 'get']]  | 'POST'   | '/access/dne' | 404
-        false         | [[name: 'get']]  | 'DELETE' | '/access/dne' | 404
-        false         | [[name: 'post']] | 'GET'    | '/access/dne' | 404
-        false         | [[name: 'post']] | 'POST'   | '/access/dne' | 404
-        false         | [[name: 'post']] | 'DELETE' | '/access/dne' | 404
+        role   | method   | path          | expectedStatus
+        'get'  | 'GET'    | '/access'     | 200
+        'get'  | 'POST'   | '/access'     | 403
+        'get'  | 'DELETE' | '/access'     | 405
+        'post' | 'GET'    | '/access'     | 403
+        'post' | 'POST'   | '/access'     | 200
+        'post' | 'DELETE' | '/access'     | 405
+        'get'  | 'GET'    | '/access/dne' | 404
+        'get'  | 'POST'   | '/access/dne' | 404
+        'get'  | 'DELETE' | '/access/dne' | 404
+        'post' | 'GET'    | '/access/dne' | 404
+        'post' | 'POST'   | '/access/dne' | 404
+        'post' | 'DELETE' | '/access/dne' | 404
     }
 
-    @Unroll
-    def "tenants are culled when a user with roles #userRoles and default tenant #defaultTenantId makes a request"() {
+    private static List roleVariants(String name) {
+        [[], [[name: name]], [[name: name, tenantId: name + '-ten-id']]]
+    }
+
+    private static List cullingCases() {
+        // Both get and admin grant access. The extra foo role never does.
+        [roleVariants('get'), roleVariants('admin'), roleVariants('foo'), [null, 'def-ten-id']].combinations()
+            .findAll { get, admin, other, tenant -> get || admin }
+            .collect { get, admin, other, tenant -> [get + admin + other, tenant, get + admin] }
+    }
+
+    def "tenant culling with roles #userRoles and default tenant #defaultTenantId"() {
         given:
-        fakeIdentityService.validateTokenHandler = createValidateTokenHandler(
-            tenantId: defaultTenantId,
-            roles: userRoles
-        )
+        fakeIdentityService.validateTokenHandler = createValidateTokenHandler(tenantId: defaultTenantId, roles: userRoles)
 
         when:
-        MessageChain messageChain = deproxy.makeRequest(
-            url: reposeEndpoint,
-            method: 'GET',
-            path: '/culling',
-            headers: [
-                'X-Auth-Token': fakeIdentityService.client_token
-            ]
-        )
+        def chain = send('GET', '/culling')
 
-        then: "the user to origin service interaction is successful"
-        messageChain.handlings.size() == 1
-        messageChain.receivedResponse.code as Integer == SC_OK
-
-        and: "all of the user roles will be present in the X-Roles header"
-
-        and: "only any tenant ID associated with a relevant role will be present in the X-Tenant-Id header"
-        messageChain.handlings[0].request.headers.findAll('X-Tenant-Id').collect({it.split(',')}).flatten() == relevantRoles.collect {
-            it.tenantId
-        } - null
-
-        and: "only the default tenant name will be present in the X-Tenant-Name header"
-        messageChain.handlings[0].request.headers.findAll('X-Tenant-Name') == [defaultTenantId] - null
-
-        when: "the x-relevant-roles header is parsed at the origin service"
-        def relRoles = messageChain.handlings[0].request.headers.findAll('X-Relevant-Roles').collect { it.split(',') }.flatten()
-
-        then: "all of the user roles will be present in the X-Roles header"
-        relRoles.size() == relevantRoles.size()
-        relRoles.containsAll(relevantRoles.collect { it.name })
-
-        when: "the x-roles header is parsed at the origin service"
-        def roles = messageChain.handlings[0].request.headers.findAll('X-Roles').collect { it.split(',') }.flatten()
-
-        then: "all of the user roles will be present in the X-Roles header"
-        roles.size() == userRoles.size()
-        roles.containsAll(userRoles.collect { it.name })
+        then:
+        verifyAccess(chain, SC_OK)
+        values(chain, 'X-Tenant-Id') == (relevantRoles*.tenantId - null).sort()
+        values(chain, 'X-Tenant-Name') == [defaultTenantId] - null
+        values(chain, 'X-Relevant-Roles') == relevantRoles*.name.sort()
+        values(chain, 'X-Roles') == userRoles*.name.sort()
 
         where:
-        userRoles                                                                                                                 | defaultTenantId | relevantRoles
-        [[name: 'get']]                                                                                                           | null            | [[name: 'get']]
-        [[name: 'get']]                                                                                                           | 'def-ten-id'    | [[name: 'get']]
-        [[name: 'get', tenantId: 'get-ten-id']]                                                                                   | null            | [[name: 'get', tenantId: 'get-ten-id']]
-        [[name: 'get', tenantId: 'get-ten-id']]                                                                                   | 'def-ten-id'    | [[name: 'get', tenantId: 'get-ten-id']]
-        [[name: 'admin']]                                                                                                         | null            | [[name: 'admin']]
-        [[name: 'admin']]                                                                                                         | 'def-ten-id'    | [[name: 'admin']]
-        [[name: 'admin', tenantId: 'admin-ten-id']]                                                                               | null            | [[name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'admin', tenantId: 'admin-ten-id']]                                                                               | 'def-ten-id'    | [[name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'get'], [name: 'admin']]                                                                                          | null            | [[name: 'get'], [name: 'admin']]
-        [[name: 'get'], [name: 'admin']]                                                                                          | 'def-ten-id'    | [[name: 'get'], [name: 'admin']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin']]                                                                  | null            | [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin']]                                                                  | 'def-ten-id'    | [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin']]
-        [[name: 'get'], [name: 'admin', tenantId: 'admin-ten-id']]                                                                | null            | [[name: 'get'], [name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'get'], [name: 'admin', tenantId: 'admin-ten-id']]                                                                | 'def-ten-id'    | [[name: 'get'], [name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin', tenantId: 'admin-ten-id']]                                        | null            | [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin', tenantId: 'admin-ten-id']]                                        | 'def-ten-id'    | [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'get'], [name: 'foo']]                                                                                            | null            | [[name: 'get']]
-        [[name: 'get'], [name: 'foo']]                                                                                            | 'def-ten-id'    | [[name: 'get']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'foo']]                                                                    | null            | [[name: 'get', tenantId: 'get-ten-id']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'foo']]                                                                    | 'def-ten-id'    | [[name: 'get', tenantId: 'get-ten-id']]
-        [[name: 'admin'], [name: 'foo']]                                                                                          | null            | [[name: 'admin']]
-        [[name: 'admin'], [name: 'foo']]                                                                                          | 'def-ten-id'    | [[name: 'admin']]
-        [[name: 'admin', tenantId: 'admin-ten-id'], [name: 'foo']]                                                                | null            | [[name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'admin', tenantId: 'admin-ten-id'], [name: 'foo']]                                                                | 'def-ten-id'    | [[name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'get'], [name: 'admin'], [name: 'foo']]                                                                           | null            | [[name: 'get'], [name: 'admin']]
-        [[name: 'get'], [name: 'admin'], [name: 'foo']]                                                                           | 'def-ten-id'    | [[name: 'get'], [name: 'admin']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin'], [name: 'foo']]                                                   | null            | [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin'], [name: 'foo']]                                                   | 'def-ten-id'    | [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin']]
-        [[name: 'get'], [name: 'admin', tenantId: 'admin-ten-id'], [name: 'foo']]                                                 | null            | [[name: 'get'], [name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'get'], [name: 'admin', tenantId: 'admin-ten-id'], [name: 'foo']]                                                 | 'def-ten-id'    | [[name: 'get'], [name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin', tenantId: 'admin-ten-id'], [name: 'foo']]                         | null            | [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin', tenantId: 'admin-ten-id'], [name: 'foo']]                         | 'def-ten-id'    | [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'get'], [name: 'foo', tenantId: 'foo-ten-id']]                                                                    | null            | [[name: 'get']]
-        [[name: 'get'], [name: 'foo', tenantId: 'foo-ten-id']]                                                                    | 'def-ten-id'    | [[name: 'get']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'foo', tenantId: 'foo-ten-id']]                                            | null            | [[name: 'get', tenantId: 'get-ten-id']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'foo', tenantId: 'foo-ten-id']]                                            | 'def-ten-id'    | [[name: 'get', tenantId: 'get-ten-id']]
-        [[name: 'admin'], [name: 'foo', tenantId: 'foo-ten-id']]                                                                  | null            | [[name: 'admin']]
-        [[name: 'admin'], [name: 'foo', tenantId: 'foo-ten-id']]                                                                  | 'def-ten-id'    | [[name: 'admin']]
-        [[name: 'admin', tenantId: 'admin-ten-id'], [name: 'foo', tenantId: 'foo-ten-id']]                                        | null            | [[name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'admin', tenantId: 'admin-ten-id'], [name: 'foo', tenantId: 'foo-ten-id']]                                        | 'def-ten-id'    | [[name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'get'], [name: 'admin'], [name: 'foo', tenantId: 'foo-ten-id']]                                                   | null            | [[name: 'get'], [name: 'admin']]
-        [[name: 'get'], [name: 'admin'], [name: 'foo', tenantId: 'foo-ten-id']]                                                   | 'def-ten-id'    | [[name: 'get'], [name: 'admin']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin'], [name: 'foo', tenantId: 'foo-ten-id']]                           | null            | [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin'], [name: 'foo', tenantId: 'foo-ten-id']]                           | 'def-ten-id'    | [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin']]
-        [[name: 'get'], [name: 'admin', tenantId: 'admin-ten-id'], [name: 'foo', tenantId: 'foo-ten-id']]                         | null            | [[name: 'get'], [name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'get'], [name: 'admin', tenantId: 'admin-ten-id'], [name: 'foo', tenantId: 'foo-ten-id']]                         | 'def-ten-id'    | [[name: 'get'], [name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin', tenantId: 'admin-ten-id'], [name: 'foo', tenantId: 'foo-ten-id']] | null            | [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin', tenantId: 'admin-ten-id']]
-        [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin', tenantId: 'admin-ten-id'], [name: 'foo', tenantId: 'foo-ten-id']] | 'def-ten-id'    | [[name: 'get', tenantId: 'get-ten-id'], [name: 'admin', tenantId: 'admin-ten-id']]
+        [userRoles, defaultTenantId, relevantRoles] << cullingCases()
     }
 
-    @Unroll
-    def "#headerName should be #behavior from the request to the origin service when provided by the user on the request"() {
+    def "client header #headerName is #behavior before reaching the origin"() {
         given:
         fakeIdentityService.validateTokenHandler = createValidateTokenHandler(
-            tenantId: null,
-            roles: [[name: 'test-role']],
-            region: 'test-region'
+            tenantId: null, roles: [[name: 'test-role']], region: 'test-region'
         )
 
         when:
-        MessageChain messageChain = deproxy.makeRequest(
-            url: reposeEndpoint,
-            method: 'GET',
-            path: '/open',
-            headers: [
-                new Header('X-Auth-Token', fakeIdentityService.client_token),
-            ] + providedValues.collect { new Header(headerName, it) }
-        )
+        def chain = send('GET', '/open', providedValues.collect { new Header(headerName, it) })
 
-        then: 'the user to origin service interaction is successful'
-        messageChain.handlings.size() == 1
-        messageChain.receivedResponse.code as Integer == SC_OK
-
-        and: 'the header in question has the expected values'
-        messageChain.handlings[0].request.headers.findAll(headerName) == expectedValues
+        then:
+        verifyAccess(chain, SC_OK)
+        chain.handlings[0].request.headers.findAll(headerName) == expectedValues
 
         where:
         headerName             | behavior   | providedValues  | expectedValues
@@ -279,46 +183,20 @@ class TenantCullingRBACRecipeTest extends ReposeValveTest {
         'X-Relevant-Roles'     | 'removed'  | ['Cranberry']   | []
     }
 
-    def "the X-Auth-Token-Key request header is overridden and sent to the origin service"() {
+    def "the client value of #headerName is overridden at the origin"() {
         when:
-        MessageChain messageChain = deproxy.makeRequest(
-            url: reposeEndpoint,
-            method: 'GET',
-            path: '/open',
-            headers: [
-                'X-Auth-Token'    : fakeIdentityService.client_token,
-                'X-Auth-Token-Key': 'Tangerine'
-            ]
-        )
+        def chain = send('GET', '/open', [new Header(headerName, 'untrusted')])
 
-        then: 'the user to origin service interaction is successful'
-        messageChain.handlings.size() == 1
-        messageChain.receivedResponse.code as Integer == SC_OK
+        then:
+        verifyAccess(chain, SC_OK)
+        def forwarded = chain.handlings[0].request.headers.findAll(headerName)
+        forwarded.size() == 1
+        forwarded.first() ==~ pattern
 
-        and: 'the header in question has the expected values'
-        messageChain.handlings[0].request.headers.findAll('X-Auth-Token-Key').size() == 1
-        messageChain.handlings[0].request.headers.findAll('X-Auth-Token-Key').find { it ==~ 'IDENTITY:V2:TOKEN:.+' }
-    }
-
-    def "the X-Token-Expires request header is overridden and sent to the origin service"() {
-        when:
-        MessageChain messageChain = deproxy.makeRequest(
-            url: reposeEndpoint,
-            method: 'GET',
-            path: '/open',
-            headers: [
-                'X-Auth-Token'    : fakeIdentityService.client_token,
-                'X-Auth-Token-Key': 'Fig'
-            ]
-        )
-
-        then: 'the user to origin service interaction is successful'
-        messageChain.handlings.size() == 1
-        messageChain.receivedResponse.code as Integer == SC_OK
-
-        and: 'the header in question has the expected values'
-        messageChain.handlings[0].request.headers.findAll('X-Token-Expires').size() == 1
-        messageChain.handlings[0].request.headers.findAll('X-Token-Expires').find { it ==~ '\\w+, \\d.*' }
+        where:
+        headerName         | pattern
+        'X-Auth-Token-Key' | /IDENTITY:V2:TOKEN:.+/
+        'X-Token-Expires'  | /\w+, \d.*/
     }
 
     Closure<Response> createValidateTokenHandler(Map params = [:]) {

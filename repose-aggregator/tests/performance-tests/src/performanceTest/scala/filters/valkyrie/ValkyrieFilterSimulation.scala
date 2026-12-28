@@ -31,55 +31,23 @@ import scala.util.Random
   * Valkyrie filter performance simulation.
   */
 class ValkyrieFilterSimulation extends AbstractReposeSimulation {
-  import ValkyrieFilterSimulation._
-
   val feeder = Iterator.continually(Map(
-    "tenantId" -> s"hybrid:${Random.numeric.take(8).mkString}",
+    "tenantId" -> s"hybrid:${randomId()}",
     "authToken" -> Random.alphanumeric.take(10).mkString,
-    "authUser" -> Random.numeric.take(8).mkString,
-    "contactId" -> Random.numeric.take(8).mkString
+    "authUser" -> randomId(),
+    "contactId" -> randomId()
   ))
 
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .feed(feeder)
-    .forever {
-      exec(getResourceWithDeviceId)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("Valkyrie Filter Test")
-    .feed(feeder)
-    .forever {
-      exec(getResourceWithDeviceId)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("Valkyrie Filter Test")(_.feed(feeder).forever(getResourceWithDeviceId))
 
   def getResourceWithDeviceId: HttpRequestBuilder = {
-    def deviceId = Random.numeric.take(8).mkString
-
     http(session => session.scenario)
-      .get(_ => s"/resource/$deviceId")
+      .get(_ => s"/resource/${randomId()}")
       .header(HttpHeaderNames.Accept, HttpHeaderValues.ApplicationJson)
       .header("x-tenant-id", "#{tenantId}")
       .header("x-auth-token", "#{authToken}")
       .header("x-auth-user", "#{authUser}")
       .header("x-contact-id", "#{contactId}")
       .check(status.is(200))
-  }
-}
-
-object ValkyrieFilterSimulation {
-  implicit class RandomStreams(val rand: Random) {
-    def numeric: Stream[Char] = {
-      def nextNum: Char = {
-        val chars = "0123456789"
-        chars charAt (rand nextInt chars.length)
-      }
-
-      Stream continually nextNum
-    }
   }
 }

@@ -23,7 +23,7 @@ import java.time.Duration
 import java.util
 
 import jakarta.servlet.http.{HttpServletRequest, HttpServletResponse}
-import org.openrepose.commons.utils.http.{CommonHttpHeader, OpenStackServiceHeader}
+import org.openrepose.commons.utils.http.CommonHttpHeader
 import org.openrepose.commons.utils.logging.TracingHeaderHelper
 
 import scala.jdk.CollectionConverters._
@@ -74,11 +74,9 @@ object HttpLoggingContextMap {
   )
 
   def from(httpLoggingContext: HttpLoggingContext): Map[String, AnyRef] = {
-    // Removes mappings where a value could not be generated.
-    Generators
-      .mapValues(generator => Try(generator(httpLoggingContext)))
-      .mapValues(tryValue => tryValue.map(Option.apply).getOrElse(None))
-      .collect({ case (key, Some(value: AnyRef)) => key -> value }).toMap
+    Generators.flatMap { case (key, generate) =>
+      Try(generate(httpLoggingContext)).toOption.collect { case value: AnyRef => key -> value }
+    }
   }
 
   private def headerMap(request: HttpServletRequest): util.Map[String, _ <: util.List[String]] = {

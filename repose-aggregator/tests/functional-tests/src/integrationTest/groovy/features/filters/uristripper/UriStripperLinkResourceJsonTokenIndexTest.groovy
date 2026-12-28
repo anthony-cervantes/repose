@@ -19,37 +19,14 @@
  */
 package features.filters.uristripper
 
-import groovy.json.JsonBuilder
-import groovy.json.JsonSlurper
 import spock.lang.Tag
-import org.openrepose.commons.utils.http.media.MimeType
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.Response
 import spock.lang.Unroll
 
 @Tag("scaffold.category.Filters")
-class UriStripperLinkResourceJsonTokenIndexTest extends ReposeValveTest {
-
-    def static String tenantId = "94828347"
-    def static jsonSlurper = new JsonSlurper()
-    def static responseHeaders = ["Content-Type": MimeType.APPLICATION_JSON.toString()]
-    def jsonBuilder
-
+class UriStripperLinkResourceJsonTokenIndexTest extends UriStripperJsonSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/linkresource/json/tokenindex", params)
-        repose.start()
-        waitUntilReadyToServiceRequests()
-    }
-
-    def setup() {
-        jsonBuilder = new JsonBuilder()
+        startUriStripper('linkresource/json/tokenindex')
     }
 
     @Unroll
@@ -59,7 +36,7 @@ class UriStripperLinkResourceJsonTokenIndexTest extends ReposeValveTest {
         jsonBuilder {
             "$jsonPath" responseBodyLink
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, jsonBuilder.toString()) }
+        def responseHandler = { request -> new Response(200, null, jsonHeaders, jsonBuilder.toString()) }
 
         when: "a request is made and the JSON response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -87,7 +64,7 @@ class UriStripperLinkResourceJsonTokenIndexTest extends ReposeValveTest {
             "link-b" responseBodyLink
             "link-c" responseBodyLink
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, jsonBuilder.toString()) }
+        def responseHandler = { request -> new Response(200, null, jsonHeaders, jsonBuilder.toString()) }
 
         when: "a request is made and the JSON response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -110,7 +87,7 @@ class UriStripperLinkResourceJsonTokenIndexTest extends ReposeValveTest {
                 }
             }
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, jsonBuilder.toString()) }
+        def responseHandler = { request -> new Response(200, null, jsonHeaders, jsonBuilder.toString()) }
 
         when: "a request is made and the JSON response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)

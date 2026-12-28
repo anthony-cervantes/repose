@@ -19,42 +19,105 @@
  */
 package org.openrepose.core.services.deploy
 
-import org.apache.commons.io.FileUtils
-import org.junit.Before
-import org.junit.Rule
-import org.junit.Test
-import org.junit.rules.TemporaryFolder
-import org.mockito.Mockito
 import org.openrepose.core.services.event.EventService
+import spock.lang.Specification
+import spock.lang.TempDir
 
-import static org.junit.Assert.assertFalse
-import static org.junit.Assert.assertTrue
+import static org.openrepose.core.services.deploy.ApplicationArtifactEvent.*
 
-class ArtifactDirectoryWatcherTest {
-    @Rule
-    public TemporaryFolder tempFolder = new TemporaryFolder()
+class ArtifactDirectoryWatcherTest extends Specification {
+    @TempDir File root
+    EventService events = Mock()
+    ArtifactDirectoryWatcher watcher = new ArtifactDirectoryWatcher(events)
 
-    File artifactDir
-
-    EventService mockEventService = Mockito.mock(EventService.class)
-    ArtifactDirectoryWatcher artifactDirectoryWatcher = new ArtifactDirectoryWatcher(mockEventService)
-
-    @Before
-    void setup() {
-        artifactDir = tempFolder.newFolder()
-        FileUtils.cleanDirectory(artifactDir)
-        artifactDirectoryWatcher.updateArtifactDirectoryLocation(artifactDir)
+    def setup() {
+        watcher.updateArtifactDirectoryLocation(root)
     }
 
-    @Test
-    void "checkArtifacts should return true if an artifact is changed"() {
-        File newEar = new File(artifactDir, "empty.ear")
-        FileUtils.writeStringToFile(newEar, "fake data")
-        assertTrue(artifactDirectoryWatcher.checkArtifacts())
+    def "only send an event when EAR files change"() {
+        given:
+        def ear = new File(root, 'filter.ear')
+        new File(root, 'notes.txt').text = 'ignore'
+
+        expect:
+        !watcher.checkArtifacts()
+
+        when:
+        ear.text = 'initial'
+        assert watcher.checkArtifacts()
+
+        then:
+        1 * events.newEvent(ARTIFACTS_MODIFIED, { it*.event == [NEW] && it*.path == [ear.absolutePath] })
+        !watcher.checkArtifacts()
+
+        when:
+        assert ear.setLastModified(ear.lastModified() + 60000)
+        assert watcher.checkArtifacts()
+
+        then:
+        1 * events.newEvent(ARTIFACTS_MODIFIED, { it*.event == [UPDATED] })
+        !watcher.checkArtifacts()
+
+        when:
+        assert ear.delete()
+        assert watcher.checkArtifacts()
+
+        then:
+        1 * events.newEvent(ARTIFACTS_MODIFIED, { it*.event == [DELETED] && it*.path == [ear.absolutePath] })
+        !watcher.checkArtifacts()
     }
 
-    @Test
-    void "checkArtifacts should return false if no artifact is changed"() {
-        assertFalse(artifactDirectoryWatcher.checkArtifacts())
+    def "wait for queued changes before reporting that the loaded artifacts are current"() {
+        given:
+        new File(root, 'one.ear').text = 'one'
+        assert watcher.checkArtifacts()
+        new File(root, 'two.EAR').text = 'two'
+        assert watcher.checkArtifacts()
+
+        expect:
+        !watcher.current
+
+        when:
+        watcher.batchProcessed()
+
+        then:
+        !watcher.current
+
+        when:
+        watcher.batchProcessed()
+
+        then:
+        watcher.current
+    }
+
+    def "give a configuration error if the artifact directory cannot be listed"() {
+        when:
+        watcher.updateArtifactDirectoryLocation(new File(root, 'missing'))
+        watcher.checkArtifacts()
+
+        then:
+        thrown(DeploymentDirectoryNotFoundException)
+    }
+
+    def "switching directories detects a replacement with the same name and timestamp"() {
+        given:
+        def first = new File(root, 'bundle.ear')
+        def folder = new File(root, 'next')
+        folder.mkdir()
+        def second = new File(folder, first.name)
+        first.text = 'old'
+        second.text = 'new'
+        assert first.setLastModified(1500000000000L)
+        assert second.setLastModified(first.lastModified())
+        watcher.checkArtifacts()
+
+        when:
+        watcher.updateArtifactDirectoryLocation(folder)
+        assert watcher.checkArtifacts()
+
+        then:
+        1 * events.newEvent(ARTIFACTS_MODIFIED, { changes ->
+            changes.collectEntries { [(it.path): it.event] } == [(first.absolutePath): DELETED, (second.absolutePath): NEW]
+        })
     }
 }

@@ -20,12 +20,13 @@
 package org.openrepose.nodeservice.test
 
 import jakarta.inject.Named
+import org.mockito.Mockito
 import org.openrepose.core.services.httplogging.{HttpLoggingContext, HttpLoggingService}
 
 @Named
 class FakeHttpLoggingService extends HttpLoggingService {
 
-  override def open(): HttpLoggingContext = ???
+  override def open(): HttpLoggingContext = Mockito.mock(classOf[HttpLoggingContext])
 
-  override def close(interactionId: HttpLoggingContext): Unit = ???
+  override def close(interactionId: HttpLoggingContext): Unit = ()
 }

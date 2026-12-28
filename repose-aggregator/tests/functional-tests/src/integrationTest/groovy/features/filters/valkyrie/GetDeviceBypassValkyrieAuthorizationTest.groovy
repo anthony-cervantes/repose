@@ -20,60 +20,25 @@
 package features.filters.valkyrie
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.openrepose.framework.test.mocks.MockValkyrie
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import spock.lang.Unroll
 
-/**
- * Created by jennyvo on 9/11/15.
- *  Bypass the calls to Valkyrie if configured roles exist.
- *    This also means we will not do culling, device authorization or role translation
- */
 @Tag("scaffold.category.Filters")
-class GetDeviceBypassValkyrieAuthorizationTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static valkyrieEndpoint
-
-    def static MockIdentityV2Service fakeIdentityV2Service
-    def static MockValkyrie fakeValkyrie
-    def static Map params = [:]
-
-    def static random = new Random()
-
+class GetDeviceBypassValkyrieAuthorizationTest extends ValkyrieSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-
-        params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie/bypassvalkyrie", params);
-
-        repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityV2Service = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service', null, fakeIdentityV2Service.handler)
-        fakeIdentityV2Service.checkTokenValid = true
-
-        fakeValkyrie = new MockValkyrie(properties.valkyriePort)
-        valkyrieEndpoint = deproxy.addEndpoint(properties.valkyriePort, 'valkyrie service', null, fakeValkyrie.handler)
+        startValkyrie('valkyrie', 'valkyrie/bypassvalkyrie')
     }
 
     def setup () {
-        fakeIdentityV2Service.resetHandlers()
-        fakeIdentityV2Service.resetDefaultParameters()
+        fakeIdentityService.resetHandlers()
+        fakeIdentityService.resetDefaultParameters()
     }
 
     @Unroll("permission: #permission for #method with tenant: #tenantID and deviceID: #deviceID should return a #responseCode")
     def "Test fine grain access of resources based on Valkyrie permissions (no rbac)"() {
         given: "A device ID with a particular permission level defined in Valkyrie"
 
-        fakeIdentityV2Service.with {
+        fakeIdentityService.with {
             client_apikey = UUID.randomUUID().toString()
             client_token = UUID.randomUUID().toString()
             client_tenantid = tenantID
@@ -88,7 +53,7 @@ class GetDeviceBypassValkyrieAuthorizationTest extends ReposeValveTest {
         MessageChain mc = deproxy.makeRequest(url: reposeEndpoint + "/resource/" + deviceID, method: method,
                 headers: [
                         'content-type': 'application/json',
-                        'X-Auth-Token': fakeIdentityV2Service.client_token,
+                        'X-Auth-Token': fakeIdentityService.client_token,
                 ]
         )
 
@@ -104,7 +69,6 @@ class GetDeviceBypassValkyrieAuthorizationTest extends ReposeValveTest {
         // include request make to valkyrie
         assert mc.orphanedHandlings[3].request.path =~ "/account/(|-)\\d*/permissions/contacts/any/by_contact/(|-)\\d*/effective"
 
-
         where:
         method | tenantID       | deviceID | permission     | responseCode
         "GET"  | randomTenant() | "520707" | "view_product" | "200"
@@ -114,7 +78,7 @@ class GetDeviceBypassValkyrieAuthorizationTest extends ReposeValveTest {
     @Unroll
     def "Bypass valkyrie test"() {
         given: "token without tenantid associated with"
-        fakeIdentityV2Service.with {
+        fakeIdentityService.with {
             client_token = "rackerSSO"
             service_admin_role = "racker"
             client_userid = "rackerSSOUsername"
@@ -129,7 +93,7 @@ class GetDeviceBypassValkyrieAuthorizationTest extends ReposeValveTest {
         MessageChain mc = deproxy.makeRequest(url: reposeEndpoint + "/resource/" + deviceID, method: method,
                 headers: [
                         'content-type': 'application/json',
-                        'X-Auth-Token': fakeIdentityV2Service.client_token,
+                        'X-Auth-Token': fakeIdentityService.client_token,
                 ]
         )
 
@@ -153,9 +117,5 @@ class GetDeviceBypassValkyrieAuthorizationTest extends ReposeValveTest {
         "PATCH"  | "520707" | "view_product"
         "GET"    | "520707" | "admin_product"
         "HEAD"   | "520707" | "admin_product"
-    }
-
-    def String randomTenant() {
-        "hybrid:" + random.nextInt()
     }
 }

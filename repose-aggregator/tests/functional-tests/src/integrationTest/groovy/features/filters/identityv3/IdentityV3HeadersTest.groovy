@@ -26,16 +26,13 @@ import org.openrepose.framework.test.mocks.MockIdentityV3Service
 import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
-import spock.lang.Ignore
+import spock.lang.Shared
 
-/**
- * Created by jennyvo on 8/26/14.
- */
 @Tag("scaffold.category.Filters")
 class IdentityV3HeadersTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static MockIdentityV3Service fakeIdentityV3Service
+    @Shared def originEndpoint
+    @Shared def identityEndpoint
+    @Shared MockIdentityV3Service fakeIdentityV3Service
 
     def setupSpec() {
         deproxy = new Deproxy()
@@ -56,9 +53,13 @@ class IdentityV3HeadersTest extends ReposeValveTest {
         fakeIdentityV3Service.resetParameters()
     }
 
-    def "When token is validated, set of headers should be generated"() {
-        when: "I send a GET request to Repose with an X-Auth-Token header"
+    def "validated tokens with #lifetime expiry supply the same region on a cache hit"() {
+        given:
+        fakeIdentityV3Service.client_token = UUID.randomUUID().toString()
+        fakeIdentityV3Service.tokenExpiresAt = expiration
         fakeIdentityV3Service.default_region = "DFW"
+
+        when:
         MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: ['X-Subject-Token': fakeIdentityV3Service.client_token])
 
         then: "Repose should validate the token and path the user's default region as the X-Default_Region header to the origin service"
@@ -95,9 +96,14 @@ class IdentityV3HeadersTest extends ReposeValveTest {
         def request2 = mc.handlings[0].request
         request2.headers.contains("X-Default-Region")
         request2.headers.getFirstValue("X-Default-Region") == "DFW"
+
+        where:
+        lifetime                         | expiration
+        'normal'                         | DateTime.now().plusDays(1)
+        'more than Int.MaxValue seconds' | DateTime.now().plusYears(70)
     }
 
-    def "when client failed to authenticate, the XXX-Authentication header should be expected"() {
+    def "failed authentication returns the Keystone WWW-Authenticate challenge"() {
         given:
         fakeIdentityV3Service.with {
             client_domainid = 11111
@@ -166,36 +172,28 @@ class IdentityV3HeadersTest extends ReposeValveTest {
         (mc.handlings[0].request.headers.findAll("x-pp-user").toString()).contains("username;q=1.0")
     }
 
-    @Ignore ("We can turn on when impersonator role to header merge in to branch")
-    def "Verify with impersonation, repose should add x-impersonator-roles headers"() {
+    def "an impersonated token supplies the identity service's impersonator name and ID"() {
         given:
         fakeIdentityV3Service.with {
             client_token = UUID.randomUUID().toString()
             tokenExpiresAt = DateTime.now().plusDays(1)
             client_domainid = 12345
             client_userid = 123456
-            impersonate_name = "impersonator_name"
-            impersonate_id = "567"
+            impersonate_name = 'impersonator_name'
+            impersonate_id = '567'
         }
 
-        when: "User passes a request with impersonation through repose"
-        MessageChain mc = deproxy.makeRequest(
-                url: "$reposeEndpoint/servers/12345/",
-                method: 'GET',
-                headers: [
-                        'content-type'        : 'application/json',
-                        'X-Subject-Token'     : fakeIdentityV3Service.client_token,
-                        'x-impersonator-roles': 'repose-test'
-                ]
+        when:
+        def chain = deproxy.makeRequest(
+            url: "$reposeEndpoint/servers/12345/",
+            headers: ['X-Subject-Token': fakeIdentityV3Service.client_token,
+                      'X-Impersonator-Name': 'untrusted', 'X-Impersonator-Id': 'untrusted']
         )
 
-        then: "repose should add X-Impersonator-Name and X-Impersonator-Id"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-        mc.handlings[0].request.headers.getFirstValue("X-Impersonator-Name") == fakeIdentityV3Service.impersonate_name
-        mc.handlings[0].request.headers.getFirstValue("X-Impersonator-Id") == fakeIdentityV3Service.impersonate_id
-        (mc.handlings[0].request.headers.findAll("x-impersonator-roles").toString()).contains("Racker")
-        (mc.handlings[0].request.headers.findAll("x-impersonator-roles").toString()).contains("object-store:admin")
-        (mc.handlings[0].request.headers.findAll("x-impersonator-roles").toString()).contains("repose-test")
+        then:
+        chain.receivedResponse.code == '200'
+        chain.handlings.size() == 1
+        chain.handlings[0].request.headers.findAll('X-Impersonator-Name') == [fakeIdentityV3Service.impersonate_name]
+        chain.handlings[0].request.headers.findAll('X-Impersonator-Id') == [fakeIdentityV3Service.impersonate_id]
     }
 }

@@ -94,7 +94,7 @@ class UriNormalizationMediaTypeTest extends ReposeValveTest {
     // the media extension matches a configuerd media extension even if the accept header does not
     // the media extension in the path is not at the end of the path
     @Unroll
-    def "matching media variant on a #method request for #path with accept set to #accept"() {
+    def "matching media variant on a GET request for #path with accept set to #accept"() {
         when:
         MessageChain messageChain = deproxy.makeRequest(
             method: "GET",

@@ -24,7 +24,7 @@ import com.rackspace.com.papi.components.checker.step.base.{Step, StepContext}
 import com.rackspace.com.papi.components.checker.step.results.Result
 import org.w3c.dom.{Document, NodeList}
 
-class MethodLabelHandler extends ResultHandler  {
+class MethodLabelHandler extends ResultHandler {
   val MethodLabelHeaderName: String = "X-METHOD-LABEL"
 
   var methodMap : Map[String, String] = Map()

@@ -22,10 +22,6 @@ package features.filters.valkyrie
 import org.joda.time.DateTime
 import spock.lang.Tag
 import org.openrepose.commons.utils.http.HttpDate
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.openrepose.framework.test.mocks.MockValkyrie
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
 import spock.lang.Unroll
@@ -36,34 +32,9 @@ import static org.openrepose.commons.utils.http.normal.ExtendedStatusCodes.SC_TO
 import static org.springframework.http.HttpHeaders.RETRY_AFTER
 
 @Tag("scaffold.category.Filters")
-class BasicValkyrieTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static valkyrieEndpoint
-
-    def static MockIdentityV2Service fakeIdentityService
-    def static MockValkyrie fakeValkyrie
-    def static Map params = [:]
-
-    def static random = new Random()
-
+class BasicValkyrieTest extends ValkyrieSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-
-        params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie", params);
-
-        repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityService = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service', null, fakeIdentityService.handler)
-        fakeIdentityService.checkTokenValid = true
-
-        fakeValkyrie = new MockValkyrie(properties.valkyriePort)
-        valkyrieEndpoint = deproxy.addEndpoint(properties.valkyriePort, 'valkyrie service', null, fakeValkyrie.handler)
+        startValkyrie('valkyrie')
     }
 
     def setup() {
@@ -107,7 +78,6 @@ class BasicValkyrieTest extends ReposeValveTest {
         mc.orphanedHandlings.each {
             e -> assert e.request.headers.contains("x-trans-id")
         }
-
 
         where:
         method   | tenantID                   | deviceID | permission      | responseCode
@@ -172,34 +142,34 @@ class BasicValkyrieTest extends ReposeValveTest {
 
         where:
         method   | tenantID                        | deviceID | permission      | responseCode
-        "GET"    | random.nextInt()                | "520707" | "view_product"  | "403"
-        "HEAD"   | random.nextInt()                | "520707" | "view_product"  | "403"
-        "GET"    | random.nextInt()                | "520707" | "admin_product" | "403"
-        "HEAD"   | random.nextInt()                | "520707" | "admin_product" | "403"
-        "PUT"    | random.nextInt()                | "520707" | "admin_product" | "403"
-        "POST"   | random.nextInt()                | "520707" | "admin_product" | "403"
-        "PATCH"  | random.nextInt()                | "520707" | "admin_product" | "403"
-        "DELETE" | random.nextInt()                | "520707" | "admin_product" | "403"
-        "GET"    | random.nextInt()                | "520707" | "edit_product"  | "403"
-        "HEAD"   | random.nextInt()                | "520707" | "edit_product"  | "403"
-        "PUT"    | random.nextInt()                | "520707" | "edit_product"  | "403"
-        "POST"   | random.nextInt()                | "520707" | "edit_product"  | "403"
-        "PATCH"  | random.nextInt()                | "520707" | "edit_product"  | "403"
-        "DELETE" | "dedicated:" + random.nextInt() | "520707" | "edit_product"  | "403"
-        "GET"    | "dedicated:" + random.nextInt() | "520707" | "view_product"  | "403"
-        "HEAD"   | "dedicated:" + random.nextInt() | "520707" | "view_product"  | "403"
-        "GET"    | "dedicated:" + random.nextInt() | "520707" | "admin_product" | "403"
-        "HEAD"   | "dedicated:" + random.nextInt() | "520707" | "admin_product" | "403"
-        "PUT"    | "dedicated:" + random.nextInt() | "520707" | "admin_product" | "403"
-        "POST"   | "dedicated:" + random.nextInt() | "520707" | "admin_product" | "403"
-        "PATCH"  | "dedicated:" + random.nextInt() | "520707" | "admin_product" | "403"
-        "DELETE" | "dedicated:" + random.nextInt() | "520707" | "admin_product" | "403"
-        "GET"    | "dedicated:" + random.nextInt() | "520707" | "edit_product"  | "403"
-        "HEAD"   | "dedicated:" + random.nextInt() | "520707" | "edit_product"  | "403"
-        "PUT"    | "dedicated:" + random.nextInt() | "520707" | "edit_product"  | "403"
-        "POST"   | "dedicated:" + random.nextInt() | "520707" | "edit_product"  | "403"
-        "PATCH"  | "dedicated:" + random.nextInt() | "520707" | "edit_product"  | "403"
-        "DELETE" | "dedicated:" + random.nextInt() | "520707" | "edit_product"  | "403"
+        "GET"    | randomAccount()                | "520707" | "view_product"  | "403"
+        "HEAD"   | randomAccount()                | "520707" | "view_product"  | "403"
+        "GET"    | randomAccount()                | "520707" | "admin_product" | "403"
+        "HEAD"   | randomAccount()                | "520707" | "admin_product" | "403"
+        "PUT"    | randomAccount()                | "520707" | "admin_product" | "403"
+        "POST"   | randomAccount()                | "520707" | "admin_product" | "403"
+        "PATCH"  | randomAccount()                | "520707" | "admin_product" | "403"
+        "DELETE" | randomAccount()                | "520707" | "admin_product" | "403"
+        "GET"    | randomAccount()                | "520707" | "edit_product"  | "403"
+        "HEAD"   | randomAccount()                | "520707" | "edit_product"  | "403"
+        "PUT"    | randomAccount()                | "520707" | "edit_product"  | "403"
+        "POST"   | randomAccount()                | "520707" | "edit_product"  | "403"
+        "PATCH"  | randomAccount()                | "520707" | "edit_product"  | "403"
+        "DELETE" | "dedicated:" + randomAccount() | "520707" | "edit_product"  | "403"
+        "GET"    | "dedicated:" + randomAccount() | "520707" | "view_product"  | "403"
+        "HEAD"   | "dedicated:" + randomAccount() | "520707" | "view_product"  | "403"
+        "GET"    | "dedicated:" + randomAccount() | "520707" | "admin_product" | "403"
+        "HEAD"   | "dedicated:" + randomAccount() | "520707" | "admin_product" | "403"
+        "PUT"    | "dedicated:" + randomAccount() | "520707" | "admin_product" | "403"
+        "POST"   | "dedicated:" + randomAccount() | "520707" | "admin_product" | "403"
+        "PATCH"  | "dedicated:" + randomAccount() | "520707" | "admin_product" | "403"
+        "DELETE" | "dedicated:" + randomAccount() | "520707" | "admin_product" | "403"
+        "GET"    | "dedicated:" + randomAccount() | "520707" | "edit_product"  | "403"
+        "HEAD"   | "dedicated:" + randomAccount() | "520707" | "edit_product"  | "403"
+        "PUT"    | "dedicated:" + randomAccount() | "520707" | "edit_product"  | "403"
+        "POST"   | "dedicated:" + randomAccount() | "520707" | "edit_product"  | "403"
+        "PATCH"  | "dedicated:" + randomAccount() | "520707" | "edit_product"  | "403"
+        "DELETE" | "dedicated:" + randomAccount() | "520707" | "edit_product"  | "403"
     }
 
     @Unroll("Without tenantId - permission: #permission for #method and deviceID: #deviceID should return a #responseCode")
@@ -375,9 +345,5 @@ class BasicValkyrieTest extends ReposeValveTest {
         "rEtRy-AfTeR"             | SC_REQUEST_ENTITY_TOO_LARGE
         "rEtRy-AfTeR"             | SC_TOO_MANY_REQUESTS
         "rEtRy-AfTeR"             | SC_SERVICE_UNAVAILABLE
-    }
-
-    def String randomTenant() {
-        "hybrid:" + random.nextInt()
     }
 }

@@ -5,8 +5,9 @@ rate limiting, access control, logging and other request processing.
 
 This fork publishes one versioned Linux amd64 image to
 [GitHub Container Registry](https://github.com/anthony-cervantes/repose/pkgs/container/repose).
-The image uses Ubuntu 24.04 and the pinned Temurin 27 runtime; its JAR, filter
-EARs, configuration and license notices are staged directly from Gradle.
+The development image uses Ubuntu 26.04 and the pinned Temurin 27 runtime.
+The build stages the JAR, filter EARs, configuration and license notices
+directly from Gradle.
 
 ## Run
 

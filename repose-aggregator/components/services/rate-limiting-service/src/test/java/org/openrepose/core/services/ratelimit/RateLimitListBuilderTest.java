@@ -19,71 +19,64 @@
  */
 package org.openrepose.core.services.ratelimit;
 
-import org.hamcrest.Matchers;
-import org.junit.Before;
 import org.junit.Test;
 import org.openrepose.core.services.ratelimit.cache.CachedRateLimit;
 import org.openrepose.core.services.ratelimit.config.*;
 
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.LinkedList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
-import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotSame;
 
-/**
- * @author zinic
- */
 public class RateLimitListBuilderTest extends RateLimitServiceTestContext {
-    private Map<String, CachedRateLimit> cacheMap;
-    private ConfiguredLimitGroup configuredLimitGroup;
+    @Test
+    public void shouldConstructLiveLimits() {
+        List<HttpMethod> methods = List.of(HttpMethod.GET, HttpMethod.PUT, HttpMethod.POST, HttpMethod.DELETE);
+        ConfiguredLimitGroup group = new ConfiguredLimitGroup();
+        group.getLimit().add(newLimitConfig(SIMPLE_ID, SIMPLE_URI, SIMPLE_URI_REGEX, methods, List.of()));
+        group.getLimit().add(newLimitConfig(COMPLEX_ID, COMPLEX_URI, COMPLEX_URI_REGEX, methods, List.of()));
+        group.getLimit().add(newLimitConfig("empty", "/methods/empty/*", "/methods/empty/.*", List.of(), List.of()));
+        group.getLimit().add(newLimitConfig("all", "/methods/all/*", "/methods/all/.*", List.of(HttpMethod.ALL), List.of()));
 
-    @Before
-    public void standUp() {
-        LinkedList<HttpMethod> methods = new LinkedList<HttpMethod>();
-        methods.add(HttpMethod.GET);
-        methods.add(HttpMethod.PUT);
-        methods.add(HttpMethod.POST);
-        methods.add(HttpMethod.DELETE);
+        Map<String, CachedRateLimit> cache = new LinkedHashMap<>();
+        for (ConfiguredRatelimit config : group.getLimit()) {
+            int count = config.getHttpMethods().size() == 4 ? 1 : 5;
+            cache.put(config.getId(), new CachedRateLimit(config, count));
+        }
 
-        cacheMap = new HashMap<>();
-        configuredLimitGroup = new ConfiguredLimitGroup();
-
-        configuredLimitGroup.setDefault(Boolean.TRUE);
-        configuredLimitGroup.setId("configured-limit-group");
-        configuredLimitGroup.getGroups().add("user");
-
-        cacheMap.put(SIMPLE_ID, new CachedRateLimit(newLimitConfig(SIMPLE_ID, SIMPLE_URI, SIMPLE_URI_REGEX, methods, new LinkedList<>()), 1));
-        configuredLimitGroup.getLimit().add(newLimitConfig(SIMPLE_ID, SIMPLE_URI, SIMPLE_URI_REGEX, methods, new LinkedList<>()));
-
-        cacheMap.put(COMPLEX_ID, new CachedRateLimit(newLimitConfig(COMPLEX_ID, COMPLEX_URI, COMPLEX_URI_REGEX, methods, new LinkedList<>()), 1));
-        configuredLimitGroup.getLimit().add(newLimitConfig(COMPLEX_ID, COMPLEX_URI, COMPLEX_URI_REGEX, methods, new LinkedList<>()));
-
-        cacheMap.put("methods-test-empty", new CachedRateLimit(newLimitConfig("methods-test-empty", "/methods/empty/*", "/methods/empty/.*", Collections.emptyList(), new LinkedList<>()), 5));
-        configuredLimitGroup.getLimit().add(newLimitConfig("methods-test-empty", "/methods/empty/*", "/methods/empty/.*", Collections.emptyList(), new LinkedList<>()));
-
-        cacheMap.put("methods-test-all", new CachedRateLimit(newLimitConfig("methods-test-all", "/methods/all/*", "/methods/all/.*", Collections.singletonList(HttpMethod.ALL), new LinkedList<>()), 5));
-        configuredLimitGroup.getLimit().add(newLimitConfig("methods-test-all", "/methods/all/*", "/methods/all/.*", Collections.singletonList(HttpMethod.ALL), new LinkedList<>()));
+        RateLimitList result = new RateLimitListBuilder(cache, group).toRateLimitList();
+        assertEquals(4, result.getRate().size());
+        for (ResourceRateLimits resource : result.getRate()) {
+            boolean all = resource.getUri().startsWith("/methods/");
+            assertEquals(all ? List.of(HttpMethod.ALL) : methods, resource.getLimit().stream().map(RateLimit::getVerb).toList());
+            for (RateLimit limit : resource.getLimit()) {
+                assertEquals(all ? 15 : 19, limit.getRemaining());
+            }
+        }
     }
 
     @Test
-    public void shouldConstructLiveLimits() {
-        final RateLimitList rll = new RateLimitListBuilder(cacheMap, configuredLimitGroup).toRateLimitList();
+    public void repeatedQueriesUseTheFirstMatchingCaptureAndReturnIndependentSnapshots() {
+        ConfiguredRatelimit config = newLimitConfig(SIMPLE_ID, SIMPLE_URI, SIMPLE_URI_REGEX, List.of(), List.of());
+        ConfiguredLimitGroup group = new ConfiguredLimitGroup();
+        group.getLimit().add(config);
+        Map<String, CachedRateLimit> cache = new LinkedHashMap<>();
+        RateLimitListBuilder builder = new RateLimitListBuilder(cache, List.of(group));
+        ResourceRateLimits initial = builder.toRateLimitList().getRate().getFirst();
 
-        final Limits limits = new Limits();
-        limits.setRates(rll);
+        CachedRateLimit first = new CachedRateLimit(config, 2);
+        cache.put("capture-a", first);
+        cache.put("capture-b", new CachedRateLimit(config, 9));
+        ResourceRateLimits updated = builder.toRateLimitList().getRate().getFirst();
 
-        assertEquals(4, rll.getRate().size());
-        for (ResourceRateLimits resourceRateLimit : rll.getRate()) {
-            assertThat(resourceRateLimit.getLimit().size(),
-                Matchers.either(Matchers.is(4)).or(Matchers.is(1)));
-
-            for (RateLimit rateLimit : resourceRateLimit.getLimit()) {
-                assertThat(rateLimit.getRemaining(),
-                    Matchers.either(Matchers.is(19)).or(Matchers.is(15)));
-            }
-        }
+        assertNotSame(initial, updated);
+        assertEquals(1, initial.getLimit().size());
+        assertEquals(20, initial.getLimit().getFirst().getRemaining());
+        assertEquals(1, updated.getLimit().size());
+        RateLimit limit = updated.getLimit().getFirst();
+        assertEquals(18, limit.getRemaining());
+        assertEquals(first.getNextExpirationTime(), limit.getNextAvailable().toGregorianCalendar().getTimeInMillis());
     }
 }

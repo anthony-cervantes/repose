@@ -19,102 +19,35 @@
  */
 package features.services.datastore
 
-import org.apache.commons.lang3.RandomStringUtils
 import spock.lang.Tag
-import org.openrepose.commons.utils.io.ObjectSerializer
-import org.openrepose.framework.test.PortFinder
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
-
-import static jakarta.servlet.http.HttpServletResponse.*
 
 @Tag("scaffold.category.Services")
-class DistDatastoreServiceGetTest extends ReposeValveTest {
-
-    //Since we're serializing objects here for the dist datastore, we must have the dist datastore objects in our classpath
-    final ObjectSerializer objectSerializer = new ObjectSerializer(this.getClass().getClassLoader())
-
-    def DD_URI
-    def DD_HEADERS = ['X-TTL': '10']
-    def KEY
-    def DD_PATH = "/powerapi/dist-datastore/objects/"
-    static def distDatastoreEndpoint
-
-    def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-        int dataStorePort1 = PortFinder.instance.getNextOpenPort()
-        int dataStorePort2 = PortFinder.instance.getNextOpenPort()
-
-        distDatastoreEndpoint = "http://localhost:${dataStorePort1}"
-
-        def params = properties.getDefaultTemplateParams()
-        params += [
-            'datastorePort1': dataStorePort1,
-            'datastorePort2': dataStorePort2
-        ]
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/datastore/", params)
-        repose.start([clusterId: 'repose', nodeId: 'nofilters'])
-        repose.waitForNon500FromUrl(reposeEndpoint, 120)
-    }
-
-    def setup() {
-        DD_URI = distDatastoreEndpoint + DD_PATH
-        KEY = UUID.randomUUID().toString()
-    }
-
-    def "GET with no key returns 404 NOT FOUND"() {
+class DistDatastoreServiceGetTest extends DistDatastoreSpec {
+    def "GET with no key returns the datastore's invalid key response"() {
         when:
-        MessageChain mc = deproxy.makeRequest([method: 'GET', url: DD_URI, headers: DD_HEADERS])
+        def response = request('GET', '')
 
         then:
-        mc.receivedResponse.code as Integer == SC_NOT_FOUND
-        mc.receivedResponse.body.toString().contains("Cache key specified is invalid")
+        response.code == '404'
+        response.body.toString().contains('Cache key specified is invalid')
     }
 
-    def "GET of invalid key fails with 404 NOT FOUND"() {
-        given:
-        def badKey = "////////" + UUID.randomUUID().toString()
-
-        when: "I attempt to get the value from cache"
-        MessageChain mc = deproxy.makeRequest([method: 'GET', url: distDatastoreEndpoint, path: DD_PATH + badKey, headers: DD_HEADERS])
-
-        then:
-        mc.receivedResponse.code as Integer == SC_NOT_FOUND
-    }
-
-    def "GET with a really large key returns a 414"() {
-        given:
-        def tooLargeKey = RandomStringUtils.random(2097139, ('A'..'Z') as char[])
-
-        when: "I attempt to get the value from cache"
-        MessageChain mc = deproxy.makeRequest([method: 'GET', url: distDatastoreEndpoint, path: DD_PATH + tooLargeKey, headers: DD_HEADERS])
-
-        then:
-        mc.receivedResponse.code as Integer == SC_REQUEST_URI_TOO_LONG
-    }
-
-    def "GET of key after time to live has expired should return a 404"() {
-        given:
-        def body = objectSerializer.writeObject('foo')
-        MessageChain mc = deproxy.makeRequest([method: 'PUT', url: DD_URI + KEY, headers: ['X-TTL': '2'], requestBody: body])
-
+    def "GET rejects an ambiguous path before it reaches the cache"() {
         when:
-        mc = deproxy.makeRequest([method: 'GET', url: DD_URI + KEY, headers: DD_HEADERS])
+        def response = request('GET', '////////' + key)
 
         then:
-        mc.receivedResponse.code as Integer == SC_OK
-        mc.receivedResponse.body == body
+        response.code == '400'
+        response.body.toString().contains('Ambiguous URI empty segment')
+    }
 
-        when: "I wait long enough for the TTL of the item to expire"
-        Thread.sleep(3000)
+    def "GET with an oversized key returns 414"() {
+        expect:
+        request('GET', 'A' * 2_097_139).code == '414'
+    }
 
-        and: "I get the key again"
-        mc = deproxy.makeRequest([method: 'GET', url: DD_URI + KEY, headers: DD_HEADERS])
-
-        then:
-        mc.receivedResponse.code as Integer == SC_NOT_FOUND
+    def "GET returns 404 when the time to live expires"() {
+        expect:
+        verifyExpiration(serializer.writeObject('foo'), 2)
     }
 }

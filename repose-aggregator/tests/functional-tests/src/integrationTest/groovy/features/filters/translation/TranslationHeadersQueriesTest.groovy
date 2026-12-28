@@ -29,23 +29,12 @@ import org.rackspace.deproxy.Response
 class TranslationHeadersQueriesTest extends ReposeValveTest {
 
     def static String xmlPayLoad = "<a>test</a>"
-    def static String rssPayload = "<a>test body</a>"
-    def
-    static String xmlPayloadWithEntities = "<?xml version=\"1.0\" standalone=\"no\" ?> <!DOCTYPE a [   <!ENTITY c SYSTEM  \"/etc/passwd\"> ]>  <a><remove-me>test</remove-me>&quot;somebody&c;</a>"
     def static String jsonPayload = "{\"a\":\"1\",\"b\":\"2\"}"
-    def static String invalidXml = "<a><remove-me>test</remove-me>somebody"
-    def static String invalidJson = "{{'field1': \"value1\", \"field2\": \"value2\"]}"
-
 
     def static Map acceptXML = ["accept": "application/xml"]
     def static Map contentXML = ["content-type": "application/xml"]
     def static Map contentJSON = ["content-type": "application/json"]
-    def static Map contentXMLHTML = ["content-type": "application/xhtml+xml"]
-    def static Map contentOther = ["content-type": "application/other"]
-    def static Map contentRss = ["content-type": "application/rss+xml"]
 
-    def
-    static String xmlJSON = ["<json:string name=\"field1\">value1</json:string>", "<json:string name=\"field2\">value2</json:string>"]
     def static String remove = "remove-me"
     def static String add = "add-me"
 

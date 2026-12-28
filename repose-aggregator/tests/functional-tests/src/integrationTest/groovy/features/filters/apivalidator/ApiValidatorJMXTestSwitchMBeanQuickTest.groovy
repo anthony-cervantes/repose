@@ -19,162 +19,75 @@
  */
 package features.filters.apivalidator
 
-import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
-import org.spockframework.runtime.SpockAssertionError
-import spock.util.concurrent.PollingConditions
+import spock.lang.Tag
 
+import javax.management.ObjectName
 import java.util.concurrent.TimeUnit
 
-/**
- * This is running the same test as the ApiValidatorJMXTestSwitchMBeanTest, but I'm using the short
- * circuit method instead, so hopefully it'll be more stable, and maybe pass
- */
 @Tag("scaffold.category.XmlParsing")
 class ApiValidatorJMXTestSwitchMBeanQuickTest extends ReposeValveTest {
+    private static final String DOMAIN = 'com.rackspace.com.papi.components.checker:*'
+    private static final String VALIDATOR = 'com.rackspace.com.papi.components.checker.Validator'
+    private static final String CONFIG_DOMAIN = '*:001="org",002="openrepose",003="core",004="services",005="jmx",006="ConfigurationInformation"'
+    private static final String CONFIG_CLASS = 'org.openrepose.core.services.jmx.ConfigurationInformation'
+    private static final List<String> INITIAL = ['role-1', 'role-2', 'role-3']
 
-    final def conditions = new PollingConditions(timeout: 10, initialDelay: 3)
-
-    String validatorBeanDomain = 'com.rackspace.com.papi.components.checker:*'
-    String validatorClassName = "com.rackspace.com.papi.components.checker.Validator"
-
-    def setup() {
-        params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory() //Ensure it's clean!!!1
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/jmx", params)
-        repose.start()
+    def setupSpec() {
         deproxy = new Deproxy()
         deproxy.addEndpoint(properties.targetPort)
+        def params = properties.defaultTemplateParams
+        repose.configurationProvider.applyConfigs('common', params)
+        repose.configurationProvider.applyConfigs('features/filters/apivalidator/common', params)
+        repose.configurationProvider.applyConfigs('features/filters/apivalidator/jmx', params)
+        repose.start()
+        deproxy.makeRequest(url: reposeEndpoint + '/')
     }
 
-    static def params
-
-    def cleanup() {
-        deproxy.shutdown()
-        repose.stop()
+    private List<ObjectName> validators(int count) {
+        repose.jmx.getMBeans(DOMAIN, VALIDATOR, count)*.objectName
     }
 
-    def "when loading validators on startup, should register Configuration MXBeans"() {
+    private static boolean coversRoles(List<ObjectName> names, List<String> roles) {
+        names.size() == roles.size() && roles.every { role ->
+            names.count { it.getKeyProperty('scope')?.startsWith(role) } == 1
+        }
+    }
 
-        String ConfigurationBeanDomain = '*:001="org",002="openrepose",003="core",004="services",005="jmx",006="ConfigurationInformation"'
-        String ConfigurationClassName = "org.openrepose.core.services.jmx.ConfigurationInformation"
+    private void reload(String directory) {
+        reposeLogSearch.cleanLog()
+        repose.configurationProvider.applyConfigs("features/filters/apivalidator/$directory", properties.defaultTemplateParams)
+        reposeLogSearch.awaitByString('Configuration Updated: org.openrepose.filters.apivalidator.config.ValidatorConfiguration',
+            1, 25, TimeUnit.SECONDS)
+        deproxy.makeRequest(url: reposeEndpoint + '/')
+    }
 
-        deproxy.makeRequest(url: reposeEndpoint + "/")
+    def "startup registers the configuration MXBean once"() {
+        expect:
+        repose.jmx.getMBeans(CONFIG_DOMAIN, CONFIG_CLASS, 1).size() == 1
+    }
+
+    def "startup registers one MXBean per validator"() {
+        expect:
+        coversRoles(validators(3), INITIAL)
+    }
+
+    def "a configuration reload replaces every validator MXBean"() {
+        given:
+        def original = validators(3)
+        assert coversRoles(original, INITIAL)
 
         when:
-        def validatorBeans = repose.jmx.getMBeans(ConfigurationBeanDomain, ConfigurationClassName, 1)
+        reload('jmxupdate')
+        def updated = validators(2)
 
         then:
-        validatorBeans.size() == 1
+        coversRoles(updated, ['role-a', 'role-b'])
+        Collections.disjoint(original, updated)
 
-    }
-
-    def "when loading validators on startup, should register validator MXBeans"() {
-
-        when:
-        deproxy.makeRequest(url: reposeEndpoint + "/")
-
-        then:
-        def foundBeans = []
-        int lastFoundSize = 0
-        boolean foundOne = false
-        boolean foundTwo = false
-        boolean foundThree = false
-        int upperLoopCount = 0
-        try {
-            conditions.eventually {
-                upperLoopCount += 1
-                foundBeans = repose.jmx.quickMBeans(validatorBeanDomain, validatorClassName)
-                lastFoundSize = foundBeans.size()
-                assert lastFoundSize == 3
-                //Assert that we found our three beans!
-                foundOne = foundBeans.any { bean ->
-                    bean.objectName.toString().contains("role-1")
-                }
-                foundTwo = foundBeans.any { bean ->
-                    bean.objectName.toString().contains("role-2")
-                }
-                foundThree = foundBeans.any { bean ->
-                    bean.objectName.toString().contains("role-3")
-                }
-                assert foundOne
-                assert foundTwo
-                assert foundThree
-            }
-        } catch (IllegalArgumentException iae) {
-            throw new SpockAssertionError("Spock Timeout: With $upperLoopCount tries. Run Assertions: Total Beans:$lastFoundSize foundOne:$foundOne, foundTwo:$foundTwo, foundThree:$foundThree  :  $foundBeans", iae)
-        }
-    }
-
-    def "when reconfiguring validators from 3 to 2, should drop 3 MXBeans and register 2"() {
-
-        when: "I make a request to exercise repose so it has the jmx beeeens"
-        deproxy.makeRequest(url: reposeEndpoint + "/")
-
-        then: "I get beans before making the config change"
-        def foundBeans = []
-        int lastFoundSize = 0
-        boolean foundOne = false
-        boolean foundTwo = false
-        boolean foundThree = false
-        int upperLoopCount = 0
-        try {
-            conditions.eventually {
-                upperLoopCount += 1
-                foundBeans = repose.jmx.quickMBeans(validatorBeanDomain, validatorClassName)
-                lastFoundSize = foundBeans.size()
-                assert lastFoundSize == 3
-                //Assert that we found our three beans!
-                foundOne = foundBeans.any { bean ->
-                    bean.objectName.toString().contains("role-1")
-                }
-                foundTwo = foundBeans.any { bean ->
-                    bean.objectName.toString().contains("role-2")
-                }
-                foundThree = foundBeans.any { bean ->
-                    bean.objectName.toString().contains("role-3")
-                }
-                assert foundOne
-                assert foundTwo
-                assert foundThree
-            }
-        } catch (IllegalArgumentException iae) {
-            throw new SpockAssertionError("Spock Timeout: With $upperLoopCount tries. Run Assertions: Total Beans:$lastFoundSize foundOne:$foundOne, foundTwo:$foundTwo, foundThree:$foundThree  :  $foundBeans", iae)
-        }
-
-
-        when: "I update the Repose API Validator filter with 2 new validators"
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/jmxupdate", params)
-        reposeLogSearch.awaitByString(
-            "Configuration Updated: org.openrepose.filters.apivalidator.config.ValidatorConfiguration",
-            1,
-            25,
-            TimeUnit.SECONDS
-        )
-
-        then: "Repose has 2 validator MBeans, and they are not the same beans as before the update"
-        def loopCount = 0
-        def lastSawAfterUpdateBeansCount = 0
-        def lastSawAfterUpdateBeans = []
-        try {
-            conditions.eventually {
-                deproxy.makeRequest(url: reposeEndpoint + "/")
-                loopCount += 1
-                //The new mbeans should be different, and we should always have two
-                def afterUpdateBeans = repose.jmx.quickMBeans(validatorBeanDomain, validatorClassName)
-                lastSawAfterUpdateBeans = afterUpdateBeans
-                lastSawAfterUpdateBeansCount = afterUpdateBeans.size()
-                assert afterUpdateBeans.size() == 2
-                //Look for the two beans
-                assert afterUpdateBeans.any { bean -> bean.objectName.toString().contains("role-a") }
-                assert afterUpdateBeans.any { bean -> bean.objectName.toString().contains("role-b") }
-            }
-        } catch (IllegalArgumentException iae) {
-            //Stupid spock is stupid and I don't know why
-            throw new SpockAssertionError("Timeout: ${loopCount} tries. With ${lastSawAfterUpdateBeansCount} beans last seen: ${lastSawAfterUpdateBeans}", iae)
-        }
+        cleanup:
+        reload('jmx')
+        assert coversRoles(validators(3), INITIAL)
     }
 }

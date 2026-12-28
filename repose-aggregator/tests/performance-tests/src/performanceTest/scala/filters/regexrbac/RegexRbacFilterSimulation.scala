@@ -30,26 +30,7 @@ import org.openrepose.performance.test.AbstractReposeSimulation
   * RegEx RBAC filter performance simulation.
   */
 class RegexRbacFilterSimulation extends AbstractReposeSimulation {
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .forever {
-      exec(getFooBarRole1)
-      exec(getFooBarRole2)
-      exec(getFooBarBoth)
-      exec(getFooBarBazSpace)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("RegEx RBAC Filter Test")
-    .forever {
-      exec(getFooBarRole1)
-      exec(getFooBarRole2)
-      exec(getFooBarBoth)
-      exec(getFooBarBazSpace)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("RegEx RBAC Filter Test")(_.forever(getFooBarRole1, getFooBarRole2, getFooBarBoth, getFooBarBazSpace))
 
   def getFooBarRole1: HttpRequestBuilder = http(session => session.scenario)
     .get("/foo/bar")

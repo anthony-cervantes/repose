@@ -20,16 +20,16 @@
 package org.openrepose.framework.test
 
 import org.apache.commons.io.FileUtils
-import org.linkedin.util.clock.SystemClock
 import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
 import spock.lang.Shared
 import spock.lang.Specification
 
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
-import static org.linkedin.groovy.util.concurrent.GroovyConcurrentUtils.waitForCondition
 import static org.openrepose.framework.test.ReposeLauncher.MAX_STARTUP_TIME
 
 abstract class ReposeValveTest extends Specification {
@@ -52,9 +52,6 @@ abstract class ReposeValveTest extends Specification {
     @Shared
     def ReposeLogSearch reposeLogSearch
 
-    @Shared
-    int clientId = 0
-
     def setupSpec() {
 
         String className = this.getClass().canonicalName
@@ -69,8 +66,7 @@ abstract class ReposeValveTest extends Specification {
         ReposeConfigurationProvider reposeConfigProvider = new ReposeConfigurationProvider(properties)
 
         repose = new ReposeValveLauncher(reposeConfigProvider, properties)
-        repose.enableDebug()
-        reposeLogSearch = new ReposeLogSearch(logFile);
+        reposeLogSearch = new ReposeLogSearch(logFile)
     }
 
     def cleanupSpec() {
@@ -78,28 +74,24 @@ abstract class ReposeValveTest extends Specification {
         repose?.stop()
     }
 
+    // Services can log startup and configuration errors before Repose configures the file appender.
+    protected void captureStartupLogs() {
+        repose.addToEnvironment('LOG4J_CONFIGURATION_FILE', new File(configDirectory, 'log4j2-test.xml').toURI().toString())
+    }
+
     def cleanLogDirectory() {
         FileUtils.deleteQuietly(new File(logFile))
     }
 
-    /**
-     * This needs to be the default way to determine if repose is ready to serve requests I think...
-     * @param responseCode
-     * @param throwException
-     * @param checkLogMessage
-     * @return
-     */
     def waitUntilReadyToServiceRequests(String responseCode = '200',
                                         boolean throwException = true,
                                         boolean checkLogMessage = false) {
-        def clock = new SystemClock()
         def innerDeproxy = new Deproxy()
         def logSearch = new ReposeLogSearch(properties.logFile)
         if (checkLogMessage)
             logSearch.cleanLog()
-        MessageChain mc
         try {
-            waitForCondition(clock, "${MAX_STARTUP_TIME}s", '1s', {
+            ReposeLauncher.awaitCondition(MAX_STARTUP_TIME) {
                 if (checkLogMessage &&
                         // WARNING: This check is not node aware; if any node is ready, all of Repose is considered ready.
                         logSearch.awaitByString(
@@ -107,24 +99,34 @@ abstract class ReposeValveTest extends Specification {
                     return true
                 }
                 try {
-                    mc = innerDeproxy.makeRequest(url: reposeEndpoint)
-                } catch (Exception e) {
+                    innerDeproxy.makeRequest(url: reposeEndpoint).receivedResponse.code == responseCode
+                } catch (Exception ignored) {
+                    false
                 }
-                if (mc != null) {
-                    println mc.receivedResponse.code
-                    return mc.receivedResponse.code.equals(responseCode)
-                } else {
-                    return false
-                }
-            })
-        } catch (TimeoutException exc) {
-            if (throwException) {
-                throw exc
-            } else {
-                return false
             }
+        } catch (TimeoutException exc) {
+            if (throwException) throw exc
+            return false
+        } finally {
+            innerDeproxy.shutdown()
         }
+    }
 
+    // Keep each client's result in order and surface worker exceptions on the test thread.
+    protected static <T> List<T> runClients(int count, long timeoutSeconds = 600, Closure<T> runClient) {
+        def pool = Executors.newFixedThreadPool(count)
+        try {
+            def clients = (0..<count).collect { index -> { runClient(index) } as Callable<T> }
+            def results = pool.invokeAll(clients, timeoutSeconds, TimeUnit.SECONDS)
+            results.collect { result ->
+                if (result.cancelled) throw new TimeoutException("Clients exceeded ${timeoutSeconds}s")
+                result.get()
+            }
+        } catch (ExecutionException failure) {
+            throw failure.cause
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     def waitForHttpClientRequestCacheToClear(long timeoutMilliseconds = 500) {
@@ -142,10 +144,6 @@ abstract class ReposeValveTest extends Specification {
         return properties.getReposeEndpoint()
     }
 
-    def getConnFramework() {
-        return properties.getConnFramework()
-    }
-
     def getConfigTemplates() {
         return properties.getConfigTemplates()
     }
@@ -157,10 +155,4 @@ abstract class ReposeValveTest extends Specification {
     def getLogFile() {
         return properties.getLogFile()
     }
-
-    def getReposeContainer() {
-        return properties.getReposeContainer()
-    }
-
-
 }

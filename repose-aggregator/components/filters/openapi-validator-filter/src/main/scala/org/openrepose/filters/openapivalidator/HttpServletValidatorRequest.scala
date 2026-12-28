@@ -134,7 +134,7 @@ object HttpServletValidatorRequest {
     */
   private def inputStreamToString(inputStream: InputStream, encoding: String): String = {
     Source.fromInputStream(inputStream, encoding)
-      .getLines
+      .getLines()
       .mkString(System.lineSeparator)
   }
 }

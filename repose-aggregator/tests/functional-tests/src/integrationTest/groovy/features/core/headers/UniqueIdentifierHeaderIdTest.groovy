@@ -19,61 +19,13 @@
  */
 package features.core.headers
 
-import spock.lang.Tag
-import org.openrepose.framework.test.ReposeConfigurationProvider
-import org.openrepose.framework.test.ReposeValveLauncher
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
+import spock.lang.Tag
 import spock.lang.Unroll
 
-/**
- * Created by jennyvo on 4/17/15.
- *  Repose to create a unique identifier for each request that comes in and
- *  a) add that ID to the http headers that are passed to the origin service
- *      (where it can also be included in each log entry on the origin service related to that request),
- *  b) include that ID in the user access event for that request, and
- *  c) pass the ID to the logging filter
- */
 @Tag("scaffold.category.Core")
-class UniqueIdentifierHeaderIdTest extends ReposeValveTest {
-    String charset = (('A'..'Z') + ('0'..'9')).join()
-    static int originServicePort
-    static int reposePort
-    static String url
-    static ReposeConfigurationProvider reposeConfigProvider
-
-    def setupSpec() {
-        deproxy = new Deproxy()
-        originServicePort = properties.targetPort
-        deproxy.addEndpoint(originServicePort)
-
-        reposePort = properties.reposePort
-        url = "http://localhost:${reposePort}"
-
-        reposeConfigProvider = new ReposeConfigurationProvider(configDirectory, configTemplates)
-        repose = new ReposeValveLauncher(
-                reposeConfigProvider,
-                properties.getReposeJar(),
-                url,
-                properties.getConfigDirectory(),
-                reposePort
-        )
-        repose.enableDebug()
-
-        def params = properties.getDefaultTemplateParams()
-
-        reposeConfigProvider.cleanConfigDirectory()
-        reposeConfigProvider.applyConfigs("common", params)
-        reposeConfigProvider.applyConfigs("features/core/headers", params)
-
-        repose.start(killOthersBeforeStarting: false,
-                waitOnJmxAfterStarting: false)
-
-        repose.waitForNon500FromUrl(url)
-    }
-
+class UniqueIdentifierHeaderIdTest extends HeaderHandlingSpec {
     @Unroll("Request: #method")
     def "Repose will add the tracing header if not present"() {
         setup:
@@ -84,7 +36,7 @@ class UniqueIdentifierHeaderIdTest extends ReposeValveTest {
         ]
         when: "When make request along with other headers"
 
-        MessageChain mc = deproxy.makeRequest(url: url, headers: headers)
+        MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, headers: headers)
 
         then:
         mc.handlings.size() == 1
@@ -107,7 +59,7 @@ class UniqueIdentifierHeaderIdTest extends ReposeValveTest {
         ]
         when: "When make request along with other headers"
 
-        MessageChain mc = deproxy.makeRequest(url: url, headers: headers)
+        MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, headers: headers)
 
         then:
         mc.handlings.size() == 1
@@ -127,7 +79,7 @@ class UniqueIdentifierHeaderIdTest extends ReposeValveTest {
         ]
 
         when: "Set default handler from origin"
-        MessageChain mc = deproxy.makeRequest(url: url, defaultHandler: { new Response(200, null, headers) })
+        MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, defaultHandler: { new Response(200, null, headers) })
 
         then:
         mc.handlings.size() == 1
@@ -145,7 +97,7 @@ class UniqueIdentifierHeaderIdTest extends ReposeValveTest {
         ]
 
         when: "Set default handler from origin"
-        MessageChain mc = deproxy.makeRequest(url: url, defaultHandler: { new Response(respcode, body, headers) })
+        MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, defaultHandler: { new Response(respcode, body, headers) })
         def requestid = mc.handlings[0].request.headers.getFirstValue("x-trans-id")
 
         then:

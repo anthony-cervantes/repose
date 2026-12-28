@@ -67,9 +67,7 @@
         "{{ dir_prefix }}/uri-normalization.cfg.xml"
       ]
     },
-    systemd_opts: {
-      use_saxon: true
-    }
+    use_saxon: true
   },
   mock: {
     backends: [

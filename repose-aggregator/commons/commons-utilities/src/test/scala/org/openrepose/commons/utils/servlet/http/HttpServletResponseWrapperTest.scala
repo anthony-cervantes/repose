@@ -32,8 +32,8 @@ import org.apache.logging.log4j.LogManager
 import org.apache.logging.log4j.core.LoggerContext
 import org.apache.logging.log4j.core.test.appender.ListAppender
 import org.junit.runner.RunWith
-import org.mockito.ArgumentMatchers.{eq => mEq, _}
-import org.mockito.Mockito._
+import org.mockito.ArgumentMatchers.{any, anyInt, anyString, eq => mEq}
+import org.mockito.Mockito.{never, verify, verifyNoMoreInteractions, when}
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
 import org.scalatest.{BeforeAndAfterEach}
@@ -44,13 +44,11 @@ import scala.io.Source
 @RunWith(classOf[JUnitRunner])
 class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach with Matchers with MockitoSugar {
 
-  val modePermutations: Array[(ResponseMode, ResponseMode)] =
-    for (headerMode <- ResponseMode.values(); bodyMode <- ResponseMode.values()) yield (headerMode, bodyMode)
-
-  val modePermutationsMutable: Seq[(ResponseMode, ResponseMode)] =
-  for (headerMode <- ResponseMode.values(); bodyMode <- ResponseMode.values()
-    if headerMode == ResponseMode.MUTABLE || bodyMode == ResponseMode.MUTABLE)
-      yield (headerMode, bodyMode)
+  private val modes = ResponseMode.values().toList
+  private val modePermutations = for (header <- modes; body <- modes) yield (header, body)
+  private val modePermutationsMutable = modePermutations.filter { case (header, body) =>
+    header == ResponseMode.MUTABLE || body == ResponseMode.MUTABLE
+  }
 
   var originalResponse: MockHttpServletResponse = _
   var listAppender: ListAppender = _
@@ -130,7 +128,7 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
 
       val wrappedResponse = new HttpServletResponseWrapper(originalResponse, ResponseMode.PASSTHROUGH, ResponseMode.PASSTHROUGH)
 
-      wrappedResponse.getPreferredHeaders("a") shouldBe 'empty
+      wrappedResponse.getPreferredHeaders("a") shouldBe empty
     }
 
     it("should return headers added by succeeding interactions") {
@@ -149,7 +147,7 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
       wrappedResponse.addHeader("a", "a")
       wrappedResponse.removeHeader("a")
 
-      wrappedResponse.getPreferredHeaders("a") shouldBe 'empty
+      wrappedResponse.getPreferredHeaders("a") shouldBe empty
     }
 
     it("should not return query parameters in the header value") {
@@ -185,7 +183,7 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
 
       val wrappedResponse = new HttpServletResponseWrapper(originalResponse, ResponseMode.PASSTHROUGH, ResponseMode.PASSTHROUGH)
 
-      wrappedResponse.getPreferredHeadersWithParameters("a") shouldBe 'empty
+      wrappedResponse.getPreferredHeadersWithParameters("a") shouldBe empty
     }
 
     it("should return headers added by succeeding interactions") {
@@ -204,7 +202,7 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
       wrappedResponse.addHeader("a", "a")
       wrappedResponse.removeHeader("a")
 
-      wrappedResponse.getPreferredHeadersWithParameters("a") shouldBe 'empty
+      wrappedResponse.getPreferredHeadersWithParameters("a") shouldBe empty
     }
 
     it("should return query parameters in the header value") {
@@ -396,7 +394,7 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
 
       val wrappedResponse = new HttpServletResponseWrapper(originalResponse, ResponseMode.PASSTHROUGH, ResponseMode.PASSTHROUGH)
 
-      wrappedResponse.getHeaders("a") shouldBe 'empty
+      wrappedResponse.getHeaders("a") shouldBe empty
     }
 
     it("should return headers added by succeeding interactions") {
@@ -414,7 +412,7 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
       wrappedResponse.addHeader("a", "a")
       wrappedResponse.removeHeader("a")
 
-      wrappedResponse.getHeaders("a") shouldBe 'empty
+      wrappedResponse.getHeaders("a") shouldBe empty
     }
 
     it("should return the full headers value, with query parameters included") {
@@ -442,7 +440,7 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
 
       val wrappedResponse = new HttpServletResponseWrapper(originalResponse, ResponseMode.PASSTHROUGH, ResponseMode.PASSTHROUGH)
 
-      wrappedResponse.getSplittableHeaders("a") shouldBe 'empty
+      wrappedResponse.getSplittableHeaders("a") shouldBe empty
     }
 
     it("should return headers added by succeeding interactions") {
@@ -460,7 +458,7 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
       wrappedResponse.addHeader("a", "a")
       wrappedResponse.removeHeader("a")
 
-      wrappedResponse.getSplittableHeaders("a") shouldBe 'empty
+      wrappedResponse.getSplittableHeaders("a") shouldBe empty
     }
 
     it("should trim the space around the comma") {
@@ -499,12 +497,26 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
   }
 
   describe("getPreferredSplittableHeaders") {
+    it("reports an empty quality parameter even after a higher ranked value") {
+      val response = new HttpServletResponseWrapper(originalResponse, ResponseMode.MUTABLE, ResponseMode.PASSTHROUGH)
+      response.addHeader("ranked", "a, b;q")
+      a[QualityFormatException] should be thrownBy response.getPreferredSplittableHeaders("ranked")
+    }
+
+    it("preserves parameters on equally ranked fields in their original order") {
+      val response = new HttpServletResponseWrapper(originalResponse, ResponseMode.MUTABLE, ResponseMode.PASSTHROUGH)
+      response.addHeader("ranked", "a;q=0.1, b;type=one;q=0.9")
+      response.addHeader("ranked", "c;q=0.9, d;q=0.5")
+      response.getPreferredSplittableHeadersWithParameters("ranked") should contain theSameElementsInOrderAs
+        List("b;type=one;q=0.9", "c;q=0.9")
+    }
+
     it("should throw a QualityFormatException if the quality is not parseable") {
       val wrappedResponse = new HttpServletResponseWrapper(originalResponse, ResponseMode.MUTABLE, ResponseMode.PASSTHROUGH)
 
       wrappedResponse.addHeader("a", "a;q=fish")
 
-      a[QualityFormatException] should be thrownBy wrappedResponse.getPreferredHeaders("a")
+      a[QualityFormatException] should be thrownBy wrappedResponse.getPreferredSplittableHeaders("a")
     }
 
     it("should not return any headers added by preceding interactions") {
@@ -512,7 +524,7 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
 
       val wrappedResponse = new HttpServletResponseWrapper(originalResponse, ResponseMode.PASSTHROUGH, ResponseMode.PASSTHROUGH)
 
-      wrappedResponse.getPreferredSplittableHeaders("a") shouldBe 'empty
+      wrappedResponse.getPreferredSplittableHeaders("a") shouldBe empty
     }
 
     it("should return headers added by succeeding interactions") {
@@ -530,7 +542,7 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
       wrappedResponse.addHeader("a", "a")
       wrappedResponse.removeHeader("a")
 
-      wrappedResponse.getPreferredSplittableHeaders("a") shouldBe 'empty
+      wrappedResponse.getPreferredSplittableHeaders("a") shouldBe empty
     }
 
     it("should not return query parameters in the header value") {
@@ -584,7 +596,7 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
 
       val wrappedResponse = new HttpServletResponseWrapper(originalResponse, ResponseMode.PASSTHROUGH, ResponseMode.PASSTHROUGH)
 
-      wrappedResponse.getPreferredSplittableHeadersWithParameters("a") shouldBe 'empty
+      wrappedResponse.getPreferredSplittableHeadersWithParameters("a") shouldBe empty
     }
 
     it("should return headers added by succeeding interactions") {
@@ -602,7 +614,7 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
       wrappedResponse.addHeader("a", "a")
       wrappedResponse.removeHeader("a")
 
-      wrappedResponse.getPreferredSplittableHeadersWithParameters("a") shouldBe 'empty
+      wrappedResponse.getPreferredSplittableHeadersWithParameters("a") shouldBe empty
     }
 
     it("should return query parameters in the header value") {
@@ -1240,7 +1252,7 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
 
       val wrappedResponse = new HttpServletResponseWrapper(originalResponse, ResponseMode.PASSTHROUGH, ResponseMode.PASSTHROUGH)
 
-      wrappedResponse.getHeadersList("a") shouldBe 'empty
+      wrappedResponse.getHeadersList("a") shouldBe empty
     }
 
     it("should return headers added by succeeding interactions") {
@@ -1258,7 +1270,7 @@ class HttpServletResponseWrapperTest extends FunSpec with BeforeAndAfterEach wit
       wrappedResponse.addHeader("a", "a")
       wrappedResponse.removeHeader("a")
 
-      wrappedResponse.getHeadersList("a") shouldBe 'empty
+      wrappedResponse.getHeadersList("a") shouldBe empty
     }
 
     it("should return header values with the casing they were added with") {

@@ -9,28 +9,29 @@ This guide takes you through the process of setting up RBAC with *Repose*.
 To prevent users from submitting their own roles, you will need to blacklist headers using the <<../filters/header-normalization.adoc#,Header Normalization filter>>.
 
 [source,xml]
-.header-normalization.cfg.xml (partial)
+.header-normalization.cfg.xml
 ----
-<header-filters>
-...
+<header-normalization xmlns="http://docs.openrepose.org/repose/header-normalization/v1.0">
     <target>
-        <blacklist id="ReposeHeaders">
-            <header id="X-Authorization"/>
-            <header id="X-Identity-Status"/>
-            <header id="X-Impersonator-Id"/>
-            <header id="X-Impersonator-Name"/>
-            <header id="X-PP-Groups"/>
-            <header id="X-PP-User"/>
-            <header id="X-Roles"/>
-            <header id="X-Tenant-Id"/>
-            <header id="X-Tenant-Name"/>
-            <header id="X-User-Id"/>
-            <header id="X-User-Name"/>
-            <header id="X-Map-Roles"/>
-            <header id="X-Catalog"/>
-        </blacklist>
-    <target>
-</header-filters>
+        <request>
+            <blacklist>
+                <header id="X-Authorization"/>
+                <header id="X-Identity-Status"/>
+                <header id="X-Impersonator-Id"/>
+                <header id="X-Impersonator-Name"/>
+                <header id="X-PP-Groups"/>
+                <header id="X-PP-User"/>
+                <header id="X-Roles"/>
+                <header id="X-Tenant-Id"/>
+                <header id="X-Tenant-Name"/>
+                <header id="X-User-Id"/>
+                <header id="X-User-Name"/>
+                <header id="X-Map-Roles"/>
+                <header id="X-Catalog"/>
+            </blacklist>
+        </request>
+    </target>
+</header-normalization>
 ----
 
 Please refer to the <<../filters/header-normalization.adoc#,Header Normalization filter>> documentation for more information about the available configuration options.

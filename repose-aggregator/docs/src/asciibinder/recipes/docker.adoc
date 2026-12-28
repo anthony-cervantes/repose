@@ -4,7 +4,7 @@ With the advent of container technology, *Repose* can be fully encapsulated and 
 
 By bundling the environment with the software itself, deploying *Repose* has become a much quicker and simpler process.
 Docker boasts security through isolation, and when run on platforms with native support, it requires very little overhead.
-This fork publishes only the Ubuntu 24.04 / Temurin 27 image to GHCR.
+This fork builds a single Ubuntu 26.04 image with Temurin 27 for GHCR.
 Legacy upstream Docker Hub and package-based builds are not maintained deployment paths.
 
 Even though the published *Repose Docker* image doesn't do a lot by default, this recipe will show you how to tap into some of that power hidden just below the surface.

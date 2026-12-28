@@ -18,72 +18,24 @@
 #=_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_=_
 #
 
-- name: Get a listing of directories with Gatling results for tests that hit Repose
+- name: Locate results for this simulation and target
   find:
-    path: "/root/gatling/current/results/"
-    pattern: "*Repose-*"
+    paths: "{{ gatling_home }}/results"
+    patterns: "{{ gatling.test.id | default(gatling.test.name) }}{{ target }}-*"
     file_type: directory
-  register: gatling_results_dir
-  tags:
-    - repose
-    - fetch_gatling_results
+  register: gatling_results
 
-- name: Get the directory name with the Gatling results for the current Repose run
+- name: Select the latest {{ target }} run
   set_fact:
-    current_gatling_results_dir: "{{ gatling_results_dir.files | sort(attribute='mtime',reverse=true) | first }}"
-  tags:
-    - repose
-    - fetch_gatling_results
+    result_name: "{{ (gatling_results.files | sort(attribute='mtime') | last).path | basename }}"
 
-- name: Compress the Gatling results directory for the Repose test into a tar.gz
-  archive:
-    path: "{{ current_gatling_results_dir.path }}"
-    dest: "/root/{{ current_gatling_results_dir.path | basename }}.tar.gz"
-    remove: yes
-  tags:
-    - repose
-    - fetch_gatling_results
+- name: Package the {{ target }} report
+  command:
+    argv: [tar, -czf, "{{ result_name }}.tar.gz", --, "{{ result_name }}"]
+    chdir: "{{ gatling_home }}/results"
 
-- name: Fetch the Gatling results for the Repose test
+- name: Fetch the {{ target }} report
   fetch:
-    src: "/root/{{ current_gatling_results_dir.path | basename }}.tar.gz"
-    dest: "{{ hostvars['localhost']['ansible_env']['HOME'] }}/"
+    src: "{{ gatling_home }}/results/{{ result_name }}.tar.gz"
+    dest: "{{ lookup('env', 'HOME') }}/"
     flat: yes
-  tags:
-    - repose
-    - fetch_gatling_results
-
-- name: Get a listing of directories with Gatling results for tests that hit the mock origin service
-  find:
-    path: "/root/gatling/current/results/"
-    pattern: "*Origin-*"
-    file_type: directory
-  register: gatling_results_dir
-  tags:
-    - origin
-    - fetch_gatling_results
-
-- name: Get the directory name with the Gatling results for the current origin service run
-  set_fact:
-    current_gatling_results_dir: "{{ gatling_results_dir.files | sort(attribute='mtime',reverse=true) | first }}"
-  tags:
-    - origin
-    - fetch_gatling_results
-
-- name: Compress the Gatling results directory for the origin service test into a tar.gz
-  archive:
-    path: "{{ current_gatling_results_dir.path }}"
-    dest: "/root/{{ current_gatling_results_dir.path | basename }}.tar.gz"
-    remove: yes
-  tags:
-    - origin
-    - fetch_gatling_results
-
-- name: Fetch the Gatling results for the origin service test
-  fetch:
-    src: "/root/{{ current_gatling_results_dir.path | basename }}.tar.gz"
-    dest: "{{ hostvars['localhost']['ansible_env']['HOME'] }}/"
-    flat: yes
-  tags:
-    - origin
-    - fetch_gatling_results

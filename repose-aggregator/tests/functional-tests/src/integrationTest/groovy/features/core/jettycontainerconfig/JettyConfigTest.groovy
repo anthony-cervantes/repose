@@ -66,8 +66,6 @@ class JettyConfigTest extends ReposeValveTest {
 
         where:
         methodOrig << ["oPtIoNs", "gEt", "HEad", "PoSt", "Put", "delETE", "tRaCe"]
-        // TODO: Legacy RFC7230 support will be disabled in v10.0.0.0. (REP-7598)
-        // TODO: All methods should then arrive at the origin in the original format.
         methodExpected << ["OPTIONS", "GET", "HEAD", "POST", "PUT", "DELETE", "TRACE"]
     }
 
@@ -78,6 +76,9 @@ class JettyConfigTest extends ReposeValveTest {
         repose.configurationProvider.applyConfigs("features/core/jettycontainerconfig/idleTimeoutexceedmax", params)
 
         then:
-        reposeLogSearch.awaitByString("Value '9223372036854775808' is not facet-valid with respect to maxInclusive '9223372036854775807' for type 'long'.", 1, 15).size() > 0
+        // Allow the 15-second configuration poll to finish before checking the validation error.
+        reposeLogSearch.awaitByString(
+            "Value '9223372036854775808' is not facet-valid with respect to maxInclusive '9223372036854775807' for type 'long'.",
+            1, 35)
     }
 }

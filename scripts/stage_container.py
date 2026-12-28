@@ -6,8 +6,21 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 BUNDLES = ("filter-bundle", "extensions-filter-bundle", "experimental-filter-bundle")
+
+
+def check_bundle(path: Path) -> None:
+    # The Valve supplies the server and the Scala runtime.
+    forbidden = (
+        "lib/jetty-server-", "lib/scala-library-", "lib/scala3-library_3-",
+        "lib/junit-", "lib/groovy-test-",
+    )
+    with ZipFile(path) as archive:
+        for member in archive.namelist():
+            if member.startswith(forbidden) or re.match(r"lib/repose-core-\d", member):
+                raise ValueError(f"Unexpected server or test dependency in {path.name}: {member}")
 
 
 def stage(root: Path, version: str) -> Path:
@@ -53,15 +66,16 @@ def stage(root: Path, version: str) -> Path:
         application = filesystem / "usr/share/repose"
         config = filesystem / "etc/repose"
         copy(valve / "build/libs/repose.jar", application / "repose.jar")
-        copy(valve / "src/config/scripts/clean-repose-deploy", application / "clean-repose-deploy")
         configs(valve, config, substitute=True)
         configs(valve, config / "examples", substitute=True)
         notices(valve, "repose")
+        copy(valve / "src/config/docs/ICU-LICENSE.txt", filesystem / "usr/share/doc/repose/ICU-LICENSE.txt")
 
         for name in BUNDLES:
             project = artifacts / name
-            archive = f"{name}-{version}.ear"
-            copy(project / "build/distributions" / archive, application / "filters" / archive)
+            archive = application / "filters" / f"{name}-{version}.ear"
+            copy(project / "build/distributions" / archive.name, archive)
+            check_bundle(archive)
             configs(project, config / "examples")
             notices(project, f"repose-{name}")
 
@@ -77,5 +91,5 @@ if __name__ == "__main__":
         sys.exit("Usage: stage_container.py VERSION")
     try:
         print(f"Staged Docker context: {stage(Path(__file__).resolve().parents[1], sys.argv[1])}")
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, BadZipFile) as error:
         sys.exit(str(error))

@@ -20,7 +20,7 @@
 
 package org.openrepose.framework.test.server
 
-import groovy.util.logging.Log4j
+import groovy.util.logging.Slf4j
 import org.rackspace.deproxy.BodyWriter
 import org.rackspace.deproxy.Endpoint
 import org.rackspace.deproxy.HandlerContext
@@ -32,12 +32,12 @@ import org.rackspace.deproxy.SocketServerConnector
  * This class allows us to customize the response sent from Deproxy in ways a Handler cannot. Specifically, it lets us
  * return an HTTP/1.0 response (instead of an HTTP/1.1 response) when we need to.
  */
-@Log4j
+@Slf4j
 class CustomizableSocketServerConnector extends SocketServerConnector {
     static final String HTTP_1_0 = "HTTP/1.0"
     static final String HTTP_1_1 = "HTTP/1.1"
 
-    String httpProtocol = HTTP_1_1
+    volatile String httpProtocol = HTTP_1_1
 
     CustomizableSocketServerConnector(Endpoint endpoint, int port) {
         super(endpoint, port)

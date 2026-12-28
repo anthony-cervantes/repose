@@ -169,13 +169,9 @@
                     <xs:annotation>
                         <xs:documentation>
                             <html:p>
-                                Specifies a location to an external file which contains the Simple RBAC resources.
-                                If the message element has a value and the href attribute is configured,
-                                Response Messaging Service will use what is configured with href to send the message.
-                                If the file to which an href attribute of a message element is pointed is modified,
-                                Response Messaging Service will need to reload the configurations to
-                                guarantee that the changes will appear in the responses.
-                                Any changes to the config file itself will cause a configuration reload.
+                                Specifies a file containing Simple RBAC resources.
+                                Use this attribute only when the resources element has no inline rules.
+                                Reload the Simple RBAC configuration after changing the referenced file.
                             </html:p>
                         </xs:documentation>
                     </xs:annotation>

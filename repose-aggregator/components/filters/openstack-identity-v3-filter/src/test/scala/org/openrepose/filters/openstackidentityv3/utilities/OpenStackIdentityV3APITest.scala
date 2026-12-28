@@ -37,8 +37,8 @@ import org.joda.time.DateTime
 import org.joda.time.format.ISODateTimeFormat
 import org.junit.runner.RunWith
 import org.mockito.ArgumentCaptor
-import org.mockito.ArgumentMatchers._
-import org.mockito.Mockito._
+import org.mockito.ArgumentMatchers.{any, anyInt, anyString}
+import org.mockito.Mockito.{verify, when}
 import org.mockito.hamcrest.MockitoHamcrest.argThat
 import org.openrepose.commons.test.HttpUriRequestMatchers.hasMethod
 import org.openrepose.commons.utils.http.HttpDate
@@ -52,7 +52,6 @@ import org.scalatest._
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
 
-import scala.Function.tupled
 import scala.util.{Failure, Success, Try}
 
 @RunWith(classOf[JUnitRunner])
@@ -75,7 +74,7 @@ class OpenStackIdentityV3APITest extends FunSpec with BeforeAndAfterEach with Ma
     identityConfig.setServiceEndpoint(new ServiceEndpoint())
     identityConfig.getServiceEndpoint.setUrl("http://www.notreallyawebsite.com")
 
-    when(mockDatastore.get(anyString)).thenReturn(null, Nil: _*)
+    when(mockDatastore.get(anyString())).thenReturn(null, Nil: _*)
 
     identityV3API = new OpenStackIdentityV3API(identityConfig, mockDatastore, mockHttpClient)
   }
@@ -173,7 +172,7 @@ class OpenStackIdentityV3APITest extends FunSpec with BeforeAndAfterEach with Ma
     }
 
     it("should return a Success for a cached admin token") {
-      when(mockDatastore.get(anyString)).thenReturn("test-admin-token", Nil: _*)
+      when(mockDatastore.get(anyString())).thenReturn("test-admin-token", Nil: _*)
 
       identityV3API.getAdminToken(None, checkCache = true) shouldBe a[Success[_]]
       identityV3API.getAdminToken(None, checkCache = true).get should startWith("test-admin-token")
@@ -193,7 +192,7 @@ class OpenStackIdentityV3APITest extends FunSpec with BeforeAndAfterEach with Ma
     }
 
     it("should return a new admin token (non-cached) if checkCache is set to false") {
-      when(mockDatastore.get(anyString)).thenReturn("test-cached-token", Nil: _*)
+      when(mockDatastore.get(anyString())).thenReturn("test-cached-token", Nil: _*)
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
         .thenReturn(makeResponse(
           SC_CREATED,
@@ -240,7 +239,7 @@ class OpenStackIdentityV3APITest extends FunSpec with BeforeAndAfterEach with Ma
   }
 
   describe("validateSubjectToken") {
-    val validateSubjectToken = PrivateMethod[Try[_]]('validateToken)
+    val validateSubjectToken = PrivateMethod[Try[_]](Symbol("validateToken"))
 
     it("should return a Failure when x-subject-token validation fails") {
       when(mockHttpClient.execute(argThat(hasMethod(HttpGet.METHOD_NAME)), any[HttpContext]))
@@ -252,7 +251,7 @@ class OpenStackIdentityV3APITest extends FunSpec with BeforeAndAfterEach with Ma
     }
 
     it("should return a Success for a cached admin token") {
-      when(mockDatastore.get(anyString)).thenReturn(ValidToken(null, null, null, null, null, null, null, null, null, None, None), Nil: _*)
+      when(mockDatastore.get(anyString())).thenReturn(ValidToken(null, null, null, null, null, null, null, null, null, None, None), Nil: _*)
 
       identityV3API invokePrivate validateSubjectToken("test-subject-token", None, true) shouldBe a[Success[_]]
       identityV3API.invokePrivate(validateSubjectToken("test-subject-token", None, true)).get shouldBe an[ValidToken]
@@ -388,7 +387,7 @@ class OpenStackIdentityV3APITest extends FunSpec with BeforeAndAfterEach with Ma
   }
 
   describe("getGroups") {
-    val getGroups = PrivateMethod[Try[List[_]]]('getGroups)
+    val getGroups = PrivateMethod[Try[List[_]]](Symbol("getGroups"))
 
     it("should return a Failure when x-subject-token validation fails") {
       when(mockHttpClient.execute(argThat(hasMethod(HttpGet.METHOD_NAME)), any[HttpContext]))
@@ -436,7 +435,7 @@ class OpenStackIdentityV3APITest extends FunSpec with BeforeAndAfterEach with Ma
     }
 
     it("should return a Success for cached groups") {
-      when(mockDatastore.get(anyString)).thenReturn(List("").asInstanceOf[Serializable], Nil: _*)
+      when(mockDatastore.get(anyString())).thenReturn(List("").asInstanceOf[Serializable], Nil: _*)
 
       identityV3API invokePrivate getGroups("test-user-id", "test-token", None, false) shouldBe a[Success[_]]
       identityV3API.invokePrivate(getGroups("test-user-id", "test-token", None, false)).get shouldBe a[List[_]]

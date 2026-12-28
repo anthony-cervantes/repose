@@ -18,11 +18,11 @@
 #=_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_=_
 #
 
-- include: create_network.yml
+- import_tasks: create_network.yml
 
-- include: create_load_balancer.yml
+- import_tasks: create_load_balancer.yml
 
-- include: create_server_repose.yml
+- import_tasks: create_server_repose.yml
 
-- include: create_server_gatling.yml
+- import_tasks: create_server_gatling.yml
   tags: [repose, origin]

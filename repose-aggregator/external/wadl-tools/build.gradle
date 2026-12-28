@@ -1,11 +1,12 @@
 apply from: rootProject.file('gradle/xerces-xsd11.gradle')
 
 dependencies {
-    api "org.scala-lang:scala-library"
     api "org.scala-lang.modules:scala-xml_$scalaMajDotMin"
     api "com.typesafe.scala-logging:scala-logging_$scalaMajDotMin"
     api "net.sf.saxon:Saxon-EE"
     api "xalan:xalan"
+
+    testImplementation "junit:junit"
 }
 
 // Imported sources retain their original upstream license notices.

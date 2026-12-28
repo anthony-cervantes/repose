@@ -8,13 +8,9 @@ dependencies {
 
     testImplementation project(":repose-aggregator:commons:commons-configuration")
     testImplementation project(":repose-aggregator:commons:commons-test")
-    testImplementation "junit:junit"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.hamcrest:hamcrest"
-    testImplementation "org.mockito:mockito-core"
     testImplementation "org.apache.groovy:groovy-all"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
     testImplementation "org.spockframework:spock-core"
 }
 
@@ -22,15 +18,4 @@ license {
     excludes(["**/limits.xml", "**/limits.xsd", "**/duplicate-limit-ids.xml", "**/valid-rate-limiting-config.xml"])
 }
 
-jacocoTestCoverageVerification {
-    violationRules {
-        rules.forEach { rule ->
-            rule.limits.forEach { limit ->
-                if (limit.counter == 'INSTRUCTION' && limit.value == 'COVEREDRATIO') {
-                    // todo: set to the current coverage -- need more coverage, but we don't want the build to fail for the baseline
-                    limit.minimum = 0.73
-                }
-            }
-        }
-    }
-}
+ext.jacocoMinimum = 0.73

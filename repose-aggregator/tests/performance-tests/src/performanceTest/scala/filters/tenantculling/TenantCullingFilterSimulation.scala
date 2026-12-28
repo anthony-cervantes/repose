@@ -42,34 +42,19 @@ class TenantCullingFilterSimulation extends AbstractReposeSimulation {
     DomainRoleKeyName -> Set("identity:user-admin")
   )
   val tenantToRolesJson =
-    "{" + tenantToRolesMap.map({ case (tenant, roles) => s""""$tenant":[${roles.map('"' + _ + '"').mkString(",")}]""" }).mkString(",") + "}"
+    "{" + tenantToRolesMap.map({ case (tenant, roles) => s""""$tenant":[${roles.map(role => s""""$role"""").mkString(",")}]""" }).mkString(",") + "}"
   val encodedTenantToRolesJson = base64Encode(tenantToRolesJson)
 
   val feeder = Iterator.continually(Map(
     "relevantRoles" -> getRelevantRoles
   ))
 
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .feed(feeder)
-    .forever {
-      exec(getRequest)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("Tenant Culling Filter Test")
-    .feed(feeder)
-    .forever {
-      exec(getRequest)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("Tenant Culling Filter Test")(_.feed(feeder).forever(getRequest))
 
   def getRequest: HttpRequestBuilder = {
     http(session => session.scenario)
       .get("/test")
-      .header("X-Relevant-Roles", "${relevantRoles}")
+      .header("X-Relevant-Roles", "#{relevantRoles}")
       .header("X-Tenant-Id", tenantToRolesMap.keySet.-(DomainRoleKeyName).mkString(","))
       .header("X-Map-Roles", encodedTenantToRolesJson)
       .header("Mock-Origin-Res-Status", s"$ExpectedResponseStatusCode")

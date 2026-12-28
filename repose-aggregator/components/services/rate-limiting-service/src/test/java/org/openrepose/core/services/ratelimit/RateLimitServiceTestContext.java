@@ -43,13 +43,8 @@ public class RateLimitServiceTestContext {
         configuredRateLimit.setUri(uri);
         configuredRateLimit.setUriRegex(uriRegex);
         configuredRateLimit.setValue(20);
-        for (String qn : queryNames) {
-            configuredRateLimit.getQueryParamNames().add(qn);
-        }
-        for (HttpMethod m : methods) {
-            configuredRateLimit.getHttpMethods().add(m);
-        }
-
+        configuredRateLimit.getQueryParamNames().addAll(queryNames);
+        configuredRateLimit.getHttpMethods().addAll(methods);
         return configuredRateLimit;
     }
 }

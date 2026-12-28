@@ -56,9 +56,6 @@ stage("Performance Test") {
         }
     }
 
-    // builds the Repose artifacts for performance test jobs to use
-    build("repose-gradle-package")
-
     try {
         // starts the list of performance test jobs in parallel
         parallel(jobsToRun)

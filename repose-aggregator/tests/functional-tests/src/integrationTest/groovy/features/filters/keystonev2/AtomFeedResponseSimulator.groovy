@@ -34,7 +34,6 @@ class AtomFeedResponseSimulator {
 
     static final Map DEFAULT_FEED_PARAMS = [id: "urn:uuid:12345678-9abc-def0-1234-56789abcdef0", isLastPage: false, pageSize: 25]
 
-    volatile boolean hasEntry = false
     int atomPort
 
     def client_token = 'this-is-the-token'
@@ -53,39 +52,8 @@ class AtomFeedResponseSimulator {
          tenant  : client_tenant]
     }
 
-    /**
-     * This is a method that takes params, and returns a closure
-     * Creates an appropriate closure for the TRR user token revocation event
-     */
-    def trrEventHandler(String userId) {
-        { request ->
-            if (hasEntry) {
-                // reset for next time
-                hasEntry = false
-
-                new Response(SC_OK, null, headers, atomFeed(atomEntryForTokenRevocationRecord(userId: userId)))
-            }
-        }
-    }
-
-    def userUpdateHandler(String userId) {
-        { request ->
-            if (hasEntry) {
-                // reset for next time
-                hasEntry = false
-
-                new Response(SC_OK, null, headers, atomFeed(atomEntryForUserUpdate(userId: userId)))
-            }
-        }
-    }
-
-    def handler = { request ->
-        def body = hasEntry ? atomFeed(atomEntryForTokenInvalidation()) : atomFeedWithNoEntries()
-
-        // reset for next time
-        hasEntry = false
-
-        new Response(SC_OK, null, headers, body)
+    final Closure<Response> handler = { Request request ->
+        new Response(SC_OK, null, headers, atomFeedWithNoEntries())
     }
 
     def handlerWithEntry(Closure<MarkupBuilder> entry) {
@@ -123,17 +91,9 @@ class AtomFeedResponseSimulator {
         }
     }
 
-    /**
-     * The page size will be determined for each page based on the number of entries.
-     * Currently only supports pages of the same size.
-     * It is recommended to collate entry parameters to be passed to this method.
-     *
-     * @param values    parameters to be used when constructing the feed
-     * @param pages     the content of the feed
-     * @return          a collection of string representations of pages of an Atom feed
-     */
-    List<String> pagedTokenInvalidationAtomFeed(Map values = [:], List<List<Map>> pages) {
-        Map params = getDefaultParams() + DEFAULT_FEED_PARAMS + values
+    /** Render a linked feed with the most recent page first. */
+    List<String> pagedTokenInvalidationAtomFeed(List<List<Map>> pages) {
+        Map params = getDefaultParams() + DEFAULT_FEED_PARAMS
 
         return pages.withIndex().collect { indexedPage ->
             def page = indexedPage.first
@@ -278,38 +238,6 @@ class AtomFeedResponseSimulator {
                 'id:product'(resourceType: "USER", serviceCode: "CloudIdentity", version: "2", displayName: "testUser",
                         groups: "group1 group2 group3", migrated: "false", multiFactorEnabled: "false",
                         roles: "admin RAX:admin role3", updatedAttributes: "GROUPS ROLES PASSWORD")
-            }
-
-            builder
-        }
-    }
-
-    Closure<MarkupBuilder> atomEntryForIdpUpdate(Map values = [:]) {
-        Map params = getDefaultParams()
-        params += [
-                title: "Identity Provider Event",
-                id: "urn:uuid:${UUID.randomUUID().toString()}",
-                eventId: UUID.randomUUID().toString(),
-                idpId: "_${UUID.randomUUID().toString()}",
-                issuer: "http://idp.external.com",
-                eventType: "UPDATE",
-                resourceType: "IDP",
-                serviceCode: "CloudIdentity",
-                categories: [],
-                selfLink: "http://localhost:${params.atomPort}/feed/"]
-        params += values
-
-        return atomEntry(params) { MarkupBuilder builder ->
-            builder.'event'(
-                    'xmlns:idfed': "http://docs.rackspace.com/event/identity/idp",
-                    dataCenter: "DFW1",
-                    eventTime: params.time,
-                    id: params.eventId,
-                    region: "DFW",
-                    resourceId: params.idpId,
-                    type: params.eventType,
-                    version: "2") {
-                'idfed:product'(resourceType: params.resourceType, serviceCode: params.serviceCode, version: "1", issuer: params.issuer)
             }
 
             builder

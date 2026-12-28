@@ -20,79 +20,35 @@
 package features.filters.derp
 
 import org.joda.time.DateTime
-import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
-import spock.lang.Unroll
+import spock.lang.Tag
 
-import static jakarta.servlet.http.HttpServletResponse.SC_INTERNAL_SERVER_ERROR
-import static jakarta.servlet.http.HttpServletResponse.SC_UNAUTHORIZED
+import static jakarta.servlet.http.HttpServletResponse.*
 
-/**
- * Created by jamesc on 12/1/14.
- * Update on 01/27/16
- *  - replace client-auth with keystone-v2 filter
- */
 @Tag("scaffold.category.Filters")
-class DerpAndClientAuthNDelegable extends ReposeValveTest {
-
-    def static originEndpoint
-    def static identityEndpoint
-
-    def static MockIdentityV2Service fakeIdentityService
-
+class DerpAndClientAuthNDelegable extends DelegatedResponseSpec {
     def setupSpec() {
-
-        deproxy = new Deproxy()
-
-        def params = properties.defaultTemplateParams
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/derp/responsemessaging/keystonev2", params)
-        repose.start(waitOnJmxAfterStarting: false)
-        repose.waitForNon500FromUrl(reposeEndpoint)
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityService = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort,
-            'identity service', null, fakeIdentityService.handler)
-
-
+        startWithDelegation('keystonev2')
     }
 
-    def setup() {
-        fakeIdentityService.resetHandlers()
-    }
-
-    /*
-        These tests are to verify the delegation of authn failures to the derp filter, which then forwards
-        that information back to the client.  The origin service, thus, never gets invoked.
-    */
-
-    @Unroll
-    def "Req without token and tenant \"#requestTenant\" should return UNAUTHORIZED (401)"() {
+    def "reject a missing token for tenant #requestTenant"() {
         given:
         fakeIdentityService.with {
             client_token = ""
-            tokenExpiresAt = (new DateTime()).plusDays(1)
+            tokenExpiresAt = DateTime.now().plusDays(1)
             client_tenantid = responseTenant
             client_userid = requestTenant
             service_admin_role = serviceAdminRole
         }
 
         when:
-        "User passes a request through repose with tenant in service admin role = $serviceAdminRole, request tenant: $requestTenant, response tenant: $responseTenant"
-        MessageChain mc = deproxy.makeRequest(
+        def chain = deproxy.makeRequest(
             url: "$reposeEndpoint/servers/$requestTenant",
             method: 'GET',
             headers: ['content-type': 'application/json', 'X-Auth-Token': fakeIdentityService.client_token])
 
-        then: "Origin Service should never be invoked and the Response from Repose to Client should be"
-        mc.receivedResponse.code as Integer == SC_UNAUTHORIZED
-        mc.receivedResponse.message.contains("X-Auth-Token header not found")
-        mc.handlings.size() == 0
+        then:
+        verifyDelegation(chain, SC_UNAUTHORIZED, "X-Auth-Token header not found")
 
         where:
         requestTenant | responseTenant | serviceAdminRole
@@ -100,13 +56,11 @@ class DerpAndClientAuthNDelegable extends ReposeValveTest {
         ""            | 512            | "not-admin"
     }
 
-
-    @Unroll
-    def "Req with auth resp: #authRespCode using delegable mode with quality should return #responseCode"() {
+    def "map identity status #authRespCode to #responseCode"() {
         given:
         fakeIdentityService.with {
-            client_token = UUID.randomUUID()
-            tokenExpiresAt = (new DateTime()).plusDays(1)
+            client_token = UUID.randomUUID().toString()
+            tokenExpiresAt = DateTime.now().plusDays(1)
         }
 
         fakeIdentityService.validateTokenHandler = {
@@ -115,15 +69,13 @@ class DerpAndClientAuthNDelegable extends ReposeValveTest {
         }
 
         when: "User passes a request through repose expire/invalid token"
-        MessageChain mc = deproxy.makeRequest(
+        def chain = deproxy.makeRequest(
             url: "$reposeEndpoint/servers/1234",
             method: 'GET',
             headers: ['content-type': 'application/json', 'X-Auth-Token': fakeIdentityService.client_token])
 
-        then: "Origin Service should never be invoked and the Response from Repose to Client should be"
-        mc.receivedResponse.code as Integer == responseCode
-        mc.receivedResponse.message.contains(message)
-        mc.handlings.size() == 0
+        then:
+        verifyDelegation(chain, responseCode, message)
 
         where:
         authRespCode | responseCode             | message

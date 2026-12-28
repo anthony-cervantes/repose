@@ -19,63 +19,56 @@
  */
 package features.core.powerfilter
 
-import spock.lang.Tag
-import org.linkedin.util.clock.SystemClock
-import org.openrepose.framework.test.PortFinder
 import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockGraphite
 import org.rackspace.deproxy.Deproxy
+import spock.lang.Tag
 
-import static org.linkedin.groovy.util.concurrent.GroovyConcurrentUtils.waitForCondition
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @Tag("scaffold.category.Core")
 class GraphiteTest extends ReposeValveTest {
+    def "Graphite reports the three successful responses"() {
+        given:
+        def graphite = new ServerSocket(0)
+        def receiver = Executors.newVirtualThreadPerTaskExecutor()
+        String metric = "test.1.metrics.${jmxHostname}.org.openrepose.core.ResponseCode.Repose.2XX.count"
+        def reported = receiver.submit({ readMetric(graphite, "$metric 3 ") } as Callable<Boolean>)
 
-    static final String METRIC_PREFIX = "test\\.1\\.metrics"
-    static final String METRIC_NAME = "org\\.openrepose\\.core\\.ResponseCode\\.Repose\\.2XX\\.count"
-
-    static int lastCount
-    static MockGraphite mockGraphite
-
-    def setupSpec() {
         deproxy = new Deproxy()
         deproxy.addEndpoint(properties.targetPort)
-
-        def graphitePort = PortFinder.instance.getNextOpenPort()
-        def lineProc = { line ->
-            def m = (line =~ /${METRIC_PREFIX}\.${jmxHostname}\.${METRIC_NAME}\s+(\d+)/)
-            if (m) {
-                lastCount = m.group(1).toInteger()
-            }
-        }
-        mockGraphite = new MockGraphite(graphitePort, lineProc)
-
-        def params = properties.getDefaultTemplateParams() + [graphitePort: graphitePort]
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/core/powerfilter/graphite", params)
+        def params = properties.defaultTemplateParams + [graphitePort: graphite.localPort]
+        repose.configurationProvider.applyConfigs('common', params)
+        repose.configurationProvider.applyConfigs('features/core/powerfilter/graphite', params)
         repose.start()
-    }
 
-    def setup() {
-        lastCount = 0
-    }
-
-    def cleanupSpec() {
-        mockGraphite?.stop()
-    }
-
-    def "when sending requests, data should be logged to graphite"() {
         when:
-        def mc1 = deproxy.makeRequest(url: reposeEndpoint + "/endpoint")
-        def mc2 = deproxy.makeRequest(url: reposeEndpoint + "/endpoint")
-        def mc3 = deproxy.makeRequest(url: reposeEndpoint + "/cluster")
+        def results = ['/endpoint', '/endpoint', '/cluster'].collect { path ->
+            deproxy.makeRequest(url: reposeEndpoint + path).receivedResponse.code
+        }
 
         then:
-        mc1.receivedResponse.code == "200"
-        mc2.receivedResponse.code == "200"
-        mc3.receivedResponse.code == "200"
-        waitForCondition(repose.clock, '2s', '250', {
-            lastCount == 3
-        })
+        results == ['200', '200', '200']
+        reported.get(5, TimeUnit.SECONDS)
+
+        cleanup:
+        graphite?.close()
+        receiver?.shutdownNow()
+    }
+
+    private static boolean readMetric(ServerSocket graphite, String prefix) {
+        while (!graphite.closed) {
+            boolean found = graphite.accept().withCloseable { client ->
+                def reader = client.inputStream.newReader('UTF-8')
+                String line
+                while ((line = reader.readLine()) != null) {
+                    if (line.startsWith(prefix)) return true
+                }
+                false
+            }
+            if (found) return true
+        }
+        false
     }
 }

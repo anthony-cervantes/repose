@@ -84,7 +84,7 @@ class HttpServletRequestWrapperTest extends FunSpec with BeforeAndAfterEach with
 
     it("tests IllegalStateException is thrown if getReader is already called") {
       val br: BufferedReader = wrappedRequest.getReader
-      val output: String = Stream.continually(br.readLine()).takeWhile(_ != null).mkString
+      val output: String = Iterator.continually(br.readLine()).takeWhile(_ != null).mkString
       output shouldBe "i like pieyummy yummy"
       an[IllegalStateException] should be thrownBy Source.fromInputStream(wrappedRequest.getInputStream).mkString
     }
@@ -99,16 +99,16 @@ class HttpServletRequestWrapperTest extends FunSpec with BeforeAndAfterEach with
   describe("the getReader method") {
     it("tests that the body matches") {
       val br: BufferedReader = wrappedRequest.getReader
-      val output: String = Stream.continually(br.readLine()).takeWhile(_ != null).mkString
+      val output: String = Iterator.continually(br.readLine()).takeWhile(_ != null).mkString
       output shouldBe "i like pieyummy yummy"
     }
 
     it("tests the body is consumed after one call to getReader") {
       val br: BufferedReader = wrappedRequest.getReader
-      val output: String = Stream.continually(br.readLine()).takeWhile(_ != null).mkString
+      val output: String = Iterator.continually(br.readLine()).takeWhile(_ != null).mkString
       output shouldBe "i like pieyummy yummy"
       val br2: BufferedReader = wrappedRequest.getReader
-      val output2: String = Stream.continually(br2.readLine()).takeWhile(_ != null).mkString
+      val output2: String = Iterator.continually(br2.readLine()).takeWhile(_ != null).mkString
       output2 shouldBe ""
     }
 
@@ -650,6 +650,20 @@ class HttpServletRequestWrapperTest extends FunSpec with BeforeAndAfterEach with
   }
 
   describe("the getPreferredHeaders method") {
+    it("rejects a quality parameter without a value") {
+      wrappedRequest.addHeader("missing-quality", "a;q")
+      a[QualityFormatException] should be thrownBy wrappedRequest.getPreferredHeaders("missing-quality")
+    }
+
+    it("keeps all highest-quality values in order across lines and comma-separated fields") {
+      wrappedRequest.addHeader("ranked", "first;q=0.2, second;type=x;Q=0.8")
+      wrappedRequest.addHeader("ranked", "third;q=0.8, fourth;q=0.1, third;q=0.8")
+      wrappedRequest.getPreferredSplittableHeaders("ranked") should contain theSameElementsInOrderAs
+        List("second", "third", "third")
+      wrappedRequest.getPreferredSplittableHeadersWithParameters("ranked") should contain theSameElementsInOrderAs
+        List("second;type=x;Q=0.8", "third;q=0.8", "third;q=0.8")
+    }
+
     it("Should return value with largest quality value for ornament") {
       wrappedRequest.getPreferredHeaders("ornament") should contain theSameElementsInOrderAs List("santa")
     }

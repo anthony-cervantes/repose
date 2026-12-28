@@ -19,7 +19,6 @@
  */
 package org.openrepose.commons.config.parser.jaxb;
 
-import org.apache.commons.io.IOUtils;
 import org.jtwig.JtwigModel;
 import org.jtwig.JtwigTemplate;
 import org.jtwig.environment.EnvironmentConfiguration;
@@ -63,39 +62,13 @@ public class TemplatingJaxbConfigurationParser<T> extends JaxbConfigurationParse
     }
 
     @Override
-    public T read(ConfigurationResource cr) {
-        return super.read(new ConfigurationResource() {
-            @Override
-            public boolean updated() throws IOException {
-                return cr.updated();
-            }
-
-            @Override
-            public boolean exists() throws IOException {
-                return cr.exists();
-            }
-
-            @Override
-            public String name() {
-                return cr.name();
-            }
-
-            @Override
-            public InputStream newInputStream() throws IOException {
-                return reifyConf(cr.newInputStream());
-            }
-        });
-    }
-
-    private InputStream reifyConf(InputStream rawConf) throws IOException {
+    protected InputStream openStream(ConfigurationResource resource) throws IOException {
+        String template;
+        try (InputStream input = resource.newInputStream()) {
+            template = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
         JtwigModel model = JtwigModel.newModel(Collections.unmodifiableMap(System.getenv()));
-
-        // TODO: Handle character encoding of XML configuration file
-        // TODO: DocumentBuilder normally handles this, but we want to reify the template before parsing, so we cannot (easily) continue relying on it
-        // TODO: XML spec for determining the character encoding https://www.w3.org/TR/REC-xml/#sec-guessing
-        String template = IOUtils.toString(rawConf, StandardCharsets.UTF_8);
         String result = JtwigTemplate.inlineTemplate(template, ENV_CONF).render(model);
-
         return new ByteArrayInputStream(result.getBytes(StandardCharsets.UTF_8));
     }
 }

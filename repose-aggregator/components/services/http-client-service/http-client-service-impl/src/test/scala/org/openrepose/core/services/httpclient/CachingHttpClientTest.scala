@@ -20,6 +20,8 @@
 package org.openrepose.core.services.httpclient
 
 import java.io.{ByteArrayInputStream, IOException}
+import java.util.concurrent.{Callable, CountDownLatch, Executors, Future, TimeUnit, TimeoutException}
+import java.util.concurrent.atomic.AtomicInteger
 import org.scalatest.funspec.{AnyFunSpec => FunSpec}
 import org.scalatest.matchers.should.Matchers
 
@@ -47,7 +49,7 @@ import org.scalatestplus.mockito.MockitoSugar
 import org.slf4j.MDC
 
 import scala.concurrent.duration._
-import scala.util.Random
+import scala.util.{Random, Using}
 
 @RunWith(classOf[JUnitRunner])
 class CachingHttpClientTest extends FunSpec with BeforeAndAfterEach with MockitoSugar with Matchers {
@@ -76,6 +78,45 @@ class CachingHttpClientTest extends FunSpec with BeforeAndAfterEach with Mockito
     super.afterEach()
 
     cachingHttpClient.close()
+  }
+
+  private final class PendingRequests extends AutoCloseable {
+    private val workers = Executors.newFixedThreadPool(2)
+    private val started = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    val attempts = new AtomicInteger
+    val oldResponse = getBasicResponse
+    val freshResponse = getBasicResponse
+
+    when(httpClient.execute(any[HttpHost], any[HttpRequest], any[HttpContext]))
+      .thenAnswer((_: InvocationOnMock) => {
+        if (attempts.incrementAndGet() == 1) {
+          started.countDown()
+          release.await(15, TimeUnit.SECONDS) shouldBe true
+          oldResponse
+        } else freshResponse
+      })
+
+    def blockFirst(): Future[CloseableHttpResponse] = {
+      val first = submit()
+      started.await(10, TimeUnit.SECONDS) shouldBe true
+      first
+    }
+
+    def submit(key: String = "pending", refresh: Boolean = false): Future[CloseableHttpResponse] =
+      workers.submit(new Callable[CloseableHttpResponse] {
+        override def call(): CloseableHttpResponse = {
+          val context = CachingHttpClientContext.create().setCacheKey(key)
+          context.setUseCache(!refresh)
+          context.setForceRefreshCache(refresh)
+          cachingHttpClient.execute(RequestBuilder.get("localhost").build(), context)
+        }
+      })
+
+    override def close(): Unit = {
+      release.countDown()
+      workers.shutdownNow()
+    }
   }
 
   describe("close") {
@@ -187,6 +228,7 @@ class CachingHttpClientTest extends FunSpec with BeforeAndAfterEach with Mockito
 
         val responseContent = "test content".getBytes
         val responseEntity = EntityBuilder.create()
+          .setContentEncoding("identity")
           .setStream(new ByteArrayInputStream(responseContent))
           .build()
         val response = getBasicResponse
@@ -325,6 +367,73 @@ class CachingHttpClientTest extends FunSpec with BeforeAndAfterEach with Mockito
         any[HttpContext]
       )
       response3 shouldBe mockResponse2
+    }
+
+    it("shares a pending request even when the server takes longer than the cache lifetime") {
+      cachingHttpClient = new CachingHttpClient(httpClient, 100.millis)
+      Using.resource(new PendingRequests) { calls =>
+        val first = calls.blockFirst()
+        intercept[TimeoutException](first.get(250, TimeUnit.MILLISECONDS))
+        val second = calls.submit()
+        intercept[TimeoutException](second.get(250, TimeUnit.MILLISECONDS))
+        calls.release.countDown()
+        val response = first.get(10, TimeUnit.SECONDS)
+        second.get(10, TimeUnit.SECONDS) should be theSameInstanceAs response
+        calls.attempts.get() shouldBe 1
+      }
+    }
+
+    it("forces a new load while an older one is pending and keeps the fresh result") {
+      Using.resource(new PendingRequests) { calls =>
+        val first = calls.blockFirst()
+        calls.submit(refresh = true).get(5, TimeUnit.SECONDS) should be theSameInstanceAs calls.freshResponse
+        calls.release.countDown()
+        first.get(5, TimeUnit.SECONDS) should be theSameInstanceAs calls.oldResponse
+        calls.submit().get(5, TimeUnit.SECONDS) should be theSameInstanceAs calls.freshResponse
+        calls.attempts.get() shouldBe 2
+      }
+    }
+
+    it("lets a different cache key load while the first response is pending") {
+      Using.resource(new PendingRequests) { calls =>
+        val first = calls.blockFirst()
+        calls.submit(key = "other").get(5, TimeUnit.SECONDS) should be theSameInstanceAs calls.freshResponse
+        calls.release.countDown()
+        first.get(5, TimeUnit.SECONDS) should be theSameInstanceAs calls.oldResponse
+        calls.submit().get(5, TimeUnit.SECONDS) should be theSameInstanceAs calls.oldResponse
+        calls.attempts.get() shouldBe 2
+      }
+    }
+
+    it("removes a failed request so the next caller can retry the same key") {
+      val request = RequestBuilder.get("localhost").build()
+      val context = CachingHttpClientContext.create().setCacheKey("retry")
+      val error = new IOException("no response")
+      val response = getBasicResponse
+      when(httpClient.execute(any[HttpHost], any[HttpRequest], any[HttpContext])).thenThrow(error).thenReturn(response)
+      intercept[IOException](cachingHttpClient.execute(request, context)) should be theSameInstanceAs error
+
+      val worker = Executors.newSingleThreadExecutor()
+      try {
+        val retry = worker.submit(new Callable[CloseableHttpResponse] {
+          override def call(): CloseableHttpResponse = cachingHttpClient.execute(request, context)
+        })
+        retry.get(3, TimeUnit.SECONDS) should be theSameInstanceAs response
+      } finally worker.shutdownNow()
+    }
+
+    it("closes a response if buffering its entity fails") {
+      val request = RequestBuilder.get("localhost").build()
+      val context = CachingHttpClientContext.create().setCacheKey("read")
+      val response = mock[CloseableHttpResponse]
+      val entity = mock[HttpEntity]
+      val failure = new IOException("incomplete body")
+      when(response.getEntity).thenReturn(entity)
+      when(entity.getContent).thenThrow(failure)
+      when(httpClient.execute(any[HttpHost], any[HttpRequest], any[HttpContext])).thenReturn(response)
+
+      intercept[IOException](cachingHttpClient.execute(request, context)) should be theSameInstanceAs failure
+      verify(response).close()
     }
 
     it("should rethrow an exception thrown by the underlying client") {

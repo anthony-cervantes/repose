@@ -26,8 +26,8 @@ import org.scalatest.matchers.should.Matchers
 import jakarta.servlet.{FilterChain, ServletResponse}
 import org.junit.runner.RunWith
 import org.mockito.ArgumentCaptor
-import org.mockito.ArgumentMatchers._
-import org.mockito.Mockito._
+import org.mockito.ArgumentMatchers.any
+import org.mockito.Mockito.verify
 import org.openrepose.filters.urlextractortoheader.config.{Extractor, UrlExtractorToHeaderConfig}
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
@@ -133,7 +133,7 @@ class UrlExtractorToHeaderFilterTest extends FunSpec with BeforeAndAfterEach wit
 
       val requestCaptor = ArgumentCaptor.forClass(classOf[HttpServletRequestWrapper])
       verify(filterChain).doFilter(requestCaptor.capture(), any(classOf[ServletResponse]))
-      requestCaptor.getValue.getHeaders("X-Device-Id").asScala.toStream should contain only("hybrid:45678", "96")
+      requestCaptor.getValue.getHeaders("X-Device-Id").asScala.toList should contain only("hybrid:45678", "96")
     }
 
     it("should add a header with a single value when the configured regex contains a single capture groups and any number of non-capturing groups") {
@@ -147,7 +147,7 @@ class UrlExtractorToHeaderFilterTest extends FunSpec with BeforeAndAfterEach wit
 
       val requestCaptor = ArgumentCaptor.forClass(classOf[HttpServletRequestWrapper])
       verify(filterChain).doFilter(requestCaptor.capture(), any(classOf[ServletResponse]))
-      requestCaptor.getValue.getHeaders("X-Device-Id").asScala.toStream should contain only "hybrid:45678"
+      requestCaptor.getValue.getHeaders("X-Device-Id").asScala.toList should contain only "hybrid:45678"
     }
 
     it("should add a header with the regex value when the configured regex partially matched the URL") {
@@ -161,7 +161,7 @@ class UrlExtractorToHeaderFilterTest extends FunSpec with BeforeAndAfterEach wit
 
       val requestCaptor = ArgumentCaptor.forClass(classOf[HttpServletRequestWrapper])
       verify(filterChain).doFilter(requestCaptor.capture(), any(classOf[ServletResponse]))
-      requestCaptor.getValue.getHeaders("X-Device-Id").asScala.toStream should contain only "hybrid:45678"
+      requestCaptor.getValue.getHeaders("X-Device-Id").asScala.toList should contain only "hybrid:45678"
     }
   }
 

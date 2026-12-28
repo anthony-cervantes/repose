@@ -19,42 +19,35 @@
  */
 package features.services.logging
 
-import org.junit.After
-import org.junit.Before
 import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.openrepose.framework.test.mocks.MockValkyrie
-import org.openrepose.framework.test.server.CustomizableSocketServerConnector
 import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.Endpoint
 import spock.lang.Shared
 import spock.lang.Unroll
-
-import java.util.concurrent.TimeUnit
 
 import static jakarta.servlet.http.HttpServletResponse.SC_OK
 
 @Tag("scaffold.category.Services")
 class LoggingServiceBadTemplateTest extends ReposeValveTest {
-    def static originEndpoint
     @Shared
     Map params
 
-    @Before
-    def setup() {
-        super.setupSpec()
+    def setupSpec() {
         deproxy = new Deproxy()
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
+        deproxy.addEndpoint(properties.targetPort, 'origin service')
+        params = properties.defaultTemplateParams
+        captureStartupLogs()
+    }
 
-        params = properties.getDefaultTemplateParams()
+    def setup() {
+        reposeLogSearch.cleanLog()
+        repose.configurationProvider.cleanConfigDirectory()
         repose.configurationProvider.applyConfigs("common", params)
         repose.configurationProvider.applyConfigs("features/services/logging/common", params)
     }
 
-    @After
-    def tearDown() {
-        super.cleanupSpec()
+    def cleanup() {
+        repose.stop()
     }
 
     @Unroll

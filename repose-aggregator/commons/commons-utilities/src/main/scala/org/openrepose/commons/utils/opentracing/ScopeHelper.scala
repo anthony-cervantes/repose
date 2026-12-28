@@ -67,12 +67,12 @@ object ScopeHelper {
       .withTag(ReposeTags.ReposeVersion, reposeVersion)
     val scope = startActive(tracer, builder)
 
-    logger.debug("New span: {}", scope.span)
+    logger.debug("New span: {}", scope.span())
     scope
   }
 
   def closeSpan(res: HttpServletResponse, scope: SpanScope): Unit = {
-    scope.span.setTag(Tags.HTTP_STATUS.getKey, res.getStatus)
+    scope.span().setTag(Tags.HTTP_STATUS.getKey, res.getStatus)
     scope.close()
   }
 }

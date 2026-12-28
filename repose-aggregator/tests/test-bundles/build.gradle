@@ -1,7 +1,8 @@
 subprojects {
     group = 'org.openrepose.filters.core.test'
-}
 
-dependencyCheck {
-    skip = true
+    // Classloader fixtures are only used by the test suite.
+    dependencyCheck {
+        skip = true
+    }
 }

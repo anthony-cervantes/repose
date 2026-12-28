@@ -21,6 +21,7 @@ import jakarta.servlet.FilterChain
 import com.rackspace.com.papi.components.checker.Validator
 import com.rackspace.com.papi.components.checker.servlet.{CheckerServletRequest, CheckerServletResponse}
 import com.rackspace.com.papi.components.checker.step.results.Result
+import com.rackspace.com.papi.components.checker.util.JSONConverter
 import org.slf4j.LoggerFactory
 import org.w3c.dom.Document
 
@@ -30,8 +31,8 @@ class ApiCoverageHandler extends ResultHandler {
   override def init(validator: Validator, checker: Option[Document]): Unit = {}
 
   override def handle(req: CheckerServletRequest, resp: CheckerServletResponse, chain: FilterChain, result: Result): Unit = {
-    coverageLogger.info("{\"steps\":[" +
-      result.stepIDs.foldLeft("")({ (b, a) => b + "\"" + a + "\"," }).dropRight(1) +
-      "]}")
+    if (coverageLogger.isInfoEnabled) {
+      coverageLogger.info(JSONConverter.writer.writeValueAsString(java.util.Map.of("steps", result.stepIDs.toArray)))
+    }
   }
 }

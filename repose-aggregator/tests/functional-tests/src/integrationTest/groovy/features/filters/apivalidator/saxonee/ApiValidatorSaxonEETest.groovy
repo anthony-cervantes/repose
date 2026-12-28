@@ -19,9 +19,8 @@
  */
 package features.filters.apivalidator.saxonee
 
+import features.filters.LicensedSaxonSpec
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.Response
 
 import static jakarta.servlet.http.HttpServletResponse.*
@@ -31,7 +30,8 @@ import static jakarta.servlet.http.HttpServletResponse.*
  */
 
 @Tag("scaffold.category.XmlParsing")
-class ApiValidatorSaxonEETest extends ReposeValveTest {
+@Tag("scaffold.category.SaxonEE")
+class ApiValidatorSaxonEETest extends LicensedSaxonSpec {
 
     private final String baseGroupPath = "/wadl/group1"
     private final String baseDefaultPath = "/wadl/default"
@@ -44,21 +44,6 @@ class ApiValidatorSaxonEETest extends ReposeValveTest {
     ]
 
     def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def saxonHome = System.getenv("SAXON_HOME")
-
-        //If we're the jenkins user, set it, and see if it works
-        if (saxonHome == null && System.getenv("LOGNAME").equals("jenkins")) {
-            //For jenkins, it's going to be in $HOME/saxon_ee
-            def home = System.getenv("HOME")
-            saxonHome = "${home}/saxon_ee"
-            repose.addToEnvironment("SAXON_HOME", saxonHome)
-        }
-
-        assert saxonHome != null
-
         def params = properties.getDefaultTemplateParams()
         repose.configurationProvider.applyConfigs("common", params)
         repose.configurationProvider.applyConfigs("features/filters/apivalidator/saxonEE", params)
@@ -115,8 +100,6 @@ class ApiValidatorSaxonEETest extends ReposeValveTest {
 
         then: "should return not found"
         messageChain.receivedResponse.code as Integer == SC_NOT_FOUND
-        // @TODO: Bring this back in when the RMS replacement is in use.
-        //messageChain.receivedResponse.body.contains("XML Not Authorized... Syntax highlighting is magical.")
 
         when: "When using invalid method with x-roles"
         messageChain = deproxy.makeRequest(url: reposeEndpoint + baseGroupPath +
@@ -124,8 +107,6 @@ class ApiValidatorSaxonEETest extends ReposeValveTest {
 
         then: "should return not found"
         messageChain.receivedResponse.code as Integer == SC_METHOD_NOT_ALLOWED
-        // @TODO: Bring this back in when the RMS replacement is in use.
-        //messageChain.receivedResponse.body.contains("XML Not Authorized... Syntax highlighting is magical.")
 
         when: "When using valid media type with x-roles"
         messageChain = deproxy.makeRequest(
@@ -182,8 +163,6 @@ class ApiValidatorSaxonEETest extends ReposeValveTest {
 
         then: "should return resource"
         messageChain.receivedResponse.code as Integer == SC_BAD_REQUEST
-        // @TODO: Bring this back in when the RMS replacement is in use.
-        //messageChain.receivedResponse.body.contains("Expecting an HTTP header x-required-header")
         // Until then, the info is in the Message.
         messageChain.receivedResponse.message.contains("Expecting an HTTP header x-required-header")
     }

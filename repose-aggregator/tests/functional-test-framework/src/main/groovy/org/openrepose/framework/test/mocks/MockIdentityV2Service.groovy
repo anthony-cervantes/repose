@@ -22,7 +22,6 @@ package org.openrepose.framework.test.mocks
 import groovy.xml.XmlSlurper
 import groovy.json.JsonBuilder
 import groovy.text.SimpleTemplateEngine
-import groovy.xml.MarkupBuilder
 import org.joda.time.DateTime
 import org.joda.time.DateTimeZone
 import org.joda.time.format.DateTimeFormat
@@ -78,7 +77,6 @@ class MockIdentityV2Service {
     def endpointUrl
     def region
     def admin_userid
-    def sleeptime
     def domain_id
     def domainIdJson
     def contact_id
@@ -176,7 +174,6 @@ class MockIdentityV2Service {
         endpointUrl = "localhost"
         region = "ORD"
         admin_userid = 67890
-        sleeptime = 0
         domain_id = "${random.nextInt()}"
         domainIdJson = ""
         contact_id = "${random.nextInt()}"
@@ -452,9 +449,6 @@ class MockIdentityV2Service {
         }
 
         def body = templateEngine.createTemplate(template).make(params)
-        if (sleeptime > 0) {
-            sleep(sleeptime)
-        }
         return new Response(code, null, headers, body)
     }
 
@@ -506,9 +500,6 @@ class MockIdentityV2Service {
         }
 
         def body = templateEngine.createTemplate(template).make(params)
-        if (sleeptime > 0) {
-            sleep(sleeptime)
-        }
 
         return new Response(code, null, headers, body)
     }
@@ -626,99 +617,6 @@ class MockIdentityV2Service {
 
         json.toString()
     }
-
-    String createAccessXmlWithValues(Map values = [:]) {
-        def token = values.token ?: client_token
-        def expires = values.expires ?: getExpires()
-        def tenantId = values.tenantId ?: client_tenantid
-        def userId = values.userId ?: client_userid
-        def username = values.username ?: client_username
-        // TODO: add support for role objects (which we'll need in order to return tenanted roles)
-        def roleNames = values.roles ? values.roles.collect { role -> role.name } : ["identity:admin"]
-
-        // namespaces
-        Map<String, String> rootElementAttributes = [:]
-        rootElementAttributes.'xmlns' = "http://docs.openstack.org/identity/api/v2.0"
-        rootElementAttributes.'xmlns:rax-auth' = "http://docs.rackspace.com/identity/api/ext/RAX-AUTH/v1.0"
-
-        // set up Markup Builder
-        def writer = new StringWriter()
-        def xmlBuilder = new MarkupBuilder(writer)
-        xmlBuilder.doubleQuotes = true
-        xmlBuilder.mkp.xmlDeclaration(version: "1.0", encoding: "UTF-8")
-
-        // build the XML
-        xmlBuilder.access(rootElementAttributes) {
-            delegate.token(id: token, expires: expires) {
-                tenant(id: tenantId, name: tenantId)
-                if (values.authBy) {
-                    "rax-auth:authenticatedBy" {
-                        values.authBy.each {
-                            "rax-auth:credential"(it)
-                        }
-                    }
-                }
-            }
-            user(id: userId, name: username, "rax-auth:defaultRegion": "the-default-region") {
-                roles {
-                    roleNames.withIndex(1).each { name, index ->
-                        role(name: name, id: index)
-                    }
-                }
-            }
-            serviceCatalog {
-                service(type: "compute", name: "cloudServersOpenStack") {
-                    endpoint(region: "ORD",
-                            tenantId: tenantId,
-                            publicURL: "https://ord.servers.api.rackspacecloud.com/v2/$tenantId",
-                            versionId: "2",
-                            versionInfo: "https://ord.servers.api.rackspacecloud.com/v2",
-                            versionList: "https://ord.servers.api.rackspacecloud.com/")
-                }
-            }
-        }
-
-        writer.toString()
-    }
-
-    static Closure<String> createIdentityFaultJsonWithValues = { Map values = [:] ->
-        def name = values.name ?: "identityFault"
-        def code = values.code ?: 500
-        def message = values.message ?: "Internal server error."
-
-        def json = new JsonBuilder()
-
-        json {
-            "$name" {
-                delegate.code code
-                delegate.message message
-            }
-        }
-
-        json.toString()
-    }
-
-    static Closure<String> createIdentityFaultXmlWithValues = { Map values = [:] ->
-        def name = values.name ?: "identityFault"
-        def code = values.code ?: 500
-        def message = values.message ?: "Internal server error."
-
-        def writer = new StringWriter()
-        def xmlBuilder = new MarkupBuilder(writer)
-        xmlBuilder.doubleQuotes = true
-        xmlBuilder.mkp.xmlDeclaration(version: "1.0", encoding: "UTF-8", standalone: "yes")
-
-        xmlBuilder."$name"(code: code, xmlns: "http://docs.openstack.org/identity/api/v2.0") {
-            delegate.message(message)
-        }
-
-        writer.toString()
-    }
-
-    static final String UNAUTHORIZED_JSON = createIdentityFaultJsonWithValues(
-            name: "unauthorized",
-            code: SC_UNAUTHORIZED,
-            message: "No valid token provided. Please use the 'X-Auth-Token' header with a valid token.")
 
     // Successful generate token response in xml
     def identitySuccessXmlTemplate = """\

@@ -81,83 +81,33 @@ class XSL(id : String, label : String, templates : Templates, val priority : Lon
 }
 
 object TransformErrorCapture {
-  //
-  //  An error code can be annotated in an output message of a
-  //  transformation.  This will be used instead of DEFAULT_ERROR_CODE
-  //  if present.
-  //
-  //  The format for the code is <<C:501>>, which will result in a 501.
-  //
-  //  TODO: Find a better way of interfacing with XSL. This technique
-  //  is brittle. XPathExtension(?)
-  //
+  // A transform can put a status marker such as C:422:C in its diagnostic.
   val errorCode = "C:(\\d+):C".r
-
-  //
-  //  If no error code is found in the output the following will be
-  //  used.
-  //
   val DEFAULT_ERROR_CODE = 400
 }
 
-import com.rackspace.com.papi.components.checker.step.TransformErrorCapture._
-
 private class TransformErrorCapture extends ErrorListener {
-  var error : Option[TransformerException] = None
-  var msg : Option[String] = None
-  var code : Option[Int] = None
+  import TransformErrorCapture._
 
-  def error (exception : TransformerException) : Unit = {
-    if (error.isEmpty) {
-      error = Some(exception)
+  var error: Option[TransformerException] = None
+  var code: Option[Int] = None
+  private var warningMessage: Option[String] = None
 
-      val message = exception.getMessage
-      if (message.contains("xsl:message") && msg.isDefined) {
-        error = Some(new TransformerException(msg.get, error.get))
-      }
+  override def warning(exception: TransformerException): Unit =
+    warningMessage = Option(exception.getMessage)
 
-      code = getCodeFromError(error)
-      error = cleanUpError(error)
-    }
-  }
+  override def error(exception: TransformerException): Unit = record(exception, "xsl:message")
+  override def fatalError(exception: TransformerException): Unit = record(exception, "termination")
 
-  def fatalError (exception : TransformerException) : Unit = {
-    if (error.isEmpty) {
-      error = Some(exception)
+  private def record(exception: TransformerException, marker: String): Unit = {
+    if (error.isDefined) return
 
-      val message = exception.getMessage
-      if (message.contains("termination") && msg.isDefined) {
-        error = Some(new TransformerException(msg.get, error.get))
-      }
-
-      code = getCodeFromError(error)
-      error = cleanUpError(error)
-    }
-  }
-
-  def warning (exception : TransformerException) : Unit = {
-    msg = Some(exception.getMessage)
-  }
-
-  private def getCodeFromError(exception : Option[TransformerException]) : Option[Int] = {
-    exception match {
-      case None => None
-      case Some(e) =>
-        errorCode findFirstIn e.getMessage  match {
-          case Some(errorCode(code)) => Some(code.toInt)
-          case None => Some(DEFAULT_ERROR_CODE)
-        }
-    }
-  }
-
-  private def cleanUpError(exception : Option[TransformerException]) : Option[TransformerException] = {
-    exception match {
-      case None => None
-      case Some(e) =>
-        errorCode findFirstIn e.getMessage  match {
-          case Some(c) => Some(new TransformerException(errorCode.replaceAllIn(e.getMessage, ""), e))
-          case None => exception
-        }
-    }
+    val diagnostic = warningMessage.filter(_ => Option(exception.getMessage).exists(_.contains(marker)))
+      .map(message => new TransformerException(message, exception)).getOrElse(exception)
+    val text = Option(diagnostic.getMessage).getOrElse("")
+    val status = errorCode.findFirstMatchIn(text)
+    code = Some(status.fold(DEFAULT_ERROR_CODE)(_.group(1).toInt))
+    error = Some(if (status.isDefined) new TransformerException(errorCode.replaceAllIn(text, ""), diagnostic)
+                 else diagnostic)
   }
 }

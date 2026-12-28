@@ -21,7 +21,6 @@ package org.openrepose.filters.derp
 
 import jakarta.servlet._
 import jakarta.servlet.http.{HttpServletRequest, HttpServletResponse}
-import jakarta.ws.rs.core.MediaType
 
 import com.rackspace.httpdelegation._
 import com.typesafe.scalalogging.StrictLogging

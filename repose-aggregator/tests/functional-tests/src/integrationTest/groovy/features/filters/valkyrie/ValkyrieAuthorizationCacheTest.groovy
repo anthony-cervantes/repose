@@ -19,142 +19,61 @@
  */
 package features.filters.valkyrie
 
-import org.joda.time.DateTime
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.openrepose.framework.test.mocks.MockValkyrie
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
+import spock.util.concurrent.PollingConditions
 
-/**
- * Created by jennyvo on 4/21/15.
- * Update on 01/28/15
- *  - replace client-auth with keystone-v2
- */
 @Tag("scaffold.category.Filters")
-class ValkyrieAuthorizationCacheTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static valkyrieEndpoint
-
-    def static MockIdentityV2Service fakeIdentityService
-    def static MockValkyrie fakeValkyrie
-    def static Map params = [:]
-
-    def static random = new Random()
-
+class ValkyrieAuthorizationCacheTest extends ValkyrieSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-
-        params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie", params);
-
-        repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityService = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service', null, fakeIdentityService.handler)
-        fakeIdentityService.checkTokenValid = true
-
-        fakeValkyrie = new MockValkyrie(properties.valkyriePort)
-        valkyrieEndpoint = deproxy.addEndpoint(properties.valkyriePort, 'valkyrie service', null, fakeValkyrie.handler)
+        startValkyrie('valkyrie')
     }
 
-    def "Test Valkyrie Authorization Cache"() {
-        given: "A device ID with a particular permission level defined in Valkyrie"
-        def tenantID = randomTenant()
-        fakeIdentityService.with {
-            client_apikey = UUID.randomUUID().toString()
-            client_token = UUID.randomUUID().toString()
-            client_tenantid = tenantID
-        }
-
-        fakeValkyrie.with {
-            device_id = "520707"
-            device_perm = "view_product"
-        }
-
-        when: "a request is made against a device with Valkyrie set permissions"
+    def setup() {
+        fakeIdentityService.client_apikey = UUID.randomUUID().toString()
+        fakeIdentityService.client_token = UUID.randomUUID().toString()
+        fakeIdentityService.client_tenantid = randomTenant()
         fakeValkyrie.resetCounts()
-        MessageChain mc = deproxy.makeRequest(url: reposeEndpoint + "/resource/520707", method: "GET",
-                headers: [
-                        'content-type': 'application/json',
-                        'X-Auth-Token': fakeIdentityService.client_token,
-                ]
-        )
-
-        then: "check response"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-        fakeValkyrie.getAuthorizationCount() == 1
-
-        when: "send another request with same device, permission same client_token"
-        fakeValkyrie.resetCounts()
-        mc = deproxy.makeRequest(url: reposeEndpoint + "/resource/520707", method: "GET",
-                headers: [
-                        'content-type': 'application/json',
-                        'X-Auth-Token': fakeIdentityService.client_token,
-                ]
-        )
-
-        then: "check response"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-        fakeValkyrie.getAuthorizationCount() == 0
     }
 
-    def "Test Cache Timeout"() {
-        given: "A device ID with a particular permission level defined in Valkyrie"
-        DateTime initialCacheValidation = DateTime.now()
-        def tenantID = randomTenant()
-        fakeIdentityService.with {
-            client_apikey = UUID.randomUUID().toString()
-            client_token = UUID.randomUUID().toString()
-            client_tenantid = tenantID
-        }
-
-        fakeValkyrie.with {
-            device_id = "520708"
-            device_perm = "admin_product"
-        }
-
-        when: "sub-sequence request with same device, permission and client_token not exceeding the cache expiration"
-        fakeValkyrie.resetCounts()
-        DateTime minimumCacheExpiration = initialCacheValidation.plusMillis(3000)
-        while (minimumCacheExpiration.isAfterNow()) {
-            MessageChain mc = deproxy.makeRequest(url: reposeEndpoint + "/resource/520708", method: "GET",
-                    headers: [
-                            'content-type': 'application/json',
-                            'X-Auth-Token': fakeIdentityService.client_token,
-                    ]
-            )
-            mc.receivedResponse.code.equals('200')
-        }
-
-        then: "should count only for 1st time then all sub-sequence calls should hit cache"
-        fakeValkyrie.getAuthorizationCount() == 1
-
-        when: "Cache is expire"
-        fakeValkyrie.resetCounts()
-
-        waitForHttpClientRequestCacheToClear()
-
-        MessageChain mc = deproxy.makeRequest(url: reposeEndpoint + "/resource/520708", method: "GET",
-                headers: [
-                        'content-type': 'application/json',
-                        'X-Auth-Token': fakeIdentityService.client_token,
-                ]
-        )
-
-        then: "should re-authenticate"
-        fakeValkyrie.getAuthorizationCount() == 1
-
+    private void getDevice() {
+        def chain = deproxy.makeRequest(url: "$reposeEndpoint/resource/$fakeValkyrie.device_id",
+            headers: ['content-type': 'application/json', 'X-Auth-Token': fakeIdentityService.client_token])
+        assert chain.receivedResponse.code == '200'
+        assert chain.handlings.size() == 1
     }
 
-    def String randomTenant() {
-        "hybrid:" + random.nextInt()
+    def "authorizations are reused for the same device and token"() {
+        given:
+        fakeValkyrie.device_id = '520707'
+        fakeValkyrie.device_perm = 'view_product'
+
+        when:
+        getDevice()
+
+        then:
+        fakeValkyrie.authorizationCount == 1
+
+        when:
+        getDevice()
+
+        then:
+        fakeValkyrie.authorizationCount == 1
+    }
+
+    def "the first request after the three-second cache timeout reauthorizes the device"() {
+        given:
+        fakeValkyrie.device_id = '520708'
+        fakeValkyrie.device_perm = 'admin_product'
+
+        when:
+        getDevice()
+        getDevice()
+
+        then:
+        fakeValkyrie.authorizationCount == 1
+        new PollingConditions(initialDelay: 3, delay: 0.25, timeout: 10).eventually {
+            getDevice()
+            assert fakeValkyrie.authorizationCount == 2
+        }
     }
 }

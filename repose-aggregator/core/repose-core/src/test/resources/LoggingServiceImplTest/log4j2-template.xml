@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Configuration monitorInterval="1">
+    <Appenders>
+        <List name="@name@"/>
+    </Appenders>
+    <Loggers>
+        <Root level="debug">
+            <AppenderRef ref="@name@"/>
+        </Root>
+        <Logger name="org.openrepose.core.services.logging.LoggingServiceImplTest" level="@level@"/>
+    </Loggers>
+</Configuration>

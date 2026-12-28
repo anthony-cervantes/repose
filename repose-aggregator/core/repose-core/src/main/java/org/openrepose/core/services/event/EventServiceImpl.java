@@ -20,163 +20,86 @@
 package org.openrepose.core.services.event;
 
 import org.openrepose.core.services.event.impl.SimpleEvent;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import jakarta.inject.Named;
-import java.util.*;
-import java.util.concurrent.locks.Condition;
-import java.util.concurrent.locks.Lock;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 
 @Named
 public class EventServiceImpl implements EventService {
+    private final BlockingQueue<Event<?, ?>> queue = new LinkedBlockingQueue<>();
+    private final Map<Enum<?>, Set<EventListener<?, ?>>> subscriptions = new HashMap<>();
 
-    private static final Logger LOG = LoggerFactory.getLogger(EventServiceImpl.class);
-
-    private final Map<ComparableClassWrapper<Enum>, Set<EventListenerDescriptor>> listenerMap;
-    private final Queue<Event> eventQueue;
-    private final Lock eventQueueLock;
-    private final Condition queueNotEmpty;
-
-    public EventServiceImpl() {
-        listenerMap = new TreeMap<>();
-        eventQueue = new LinkedList<>();
-
-        eventQueueLock = new ReentrantLock();
-        queueNotEmpty = eventQueueLock.newCondition();
+    @Override
+    public void newEvent(Enum type, Object payload) {
+        queue.add(new SimpleEvent<>(type, payload, this));
     }
 
     @Override
-    public synchronized EventDispatcher nextDispatcher() throws InterruptedException {
-        final Event e = nextEvent();
-
-        return new EventDispatcherImpl(e, Collections.unmodifiableSet(getOrCreateListenerSet(e.type().getClass())));
-    }
-
-    private Event nextEvent() throws InterruptedException {
-        eventQueueLock.lock();
-
-        try {
-            while (eventQueue.isEmpty()) {
-                queueNotEmpty.await();
+    public EventDispatcher nextDispatcher() throws InterruptedException {
+        Event<?, ?> event = queue.take();
+        return new EventDispatcher() {
+            @Override
+            public Event<?, ?> getEvent() {
+                return event;
             }
 
-            return eventQueue.poll();
-        } catch (InterruptedException ie) {
-            LOG.trace("Power Proxy Event Manager Interrupted", ie);
-            Thread.currentThread().interrupt();
-            throw ie;
-        } finally {
-            eventQueueLock.unlock();
-        }
-    }
-
-    @Override
-    public void newEvent(Enum e, Object payload) {
-        eventQueueLock.lock();
-
-        try {
-            eventQueue.add(new SimpleEvent(e, payload, this));
-
-            if (eventQueue.size() == 1) {
-                queueNotEmpty.signalAll();
+            @Override
+            @SuppressWarnings({"rawtypes", "unchecked"})
+            public void dispatch() {
+                // Listeners may change subscriptions during a callback. Never hold the registry lock here.
+                for (EventListener listener : listenersFor(event.type())) {
+                    listener.onEvent(event);
+                }
             }
-        } finally {
-            eventQueueLock.unlock();
-        }
+        };
+    }
+
+    private synchronized List<EventListener<?, ?>> listenersFor(Enum<?> type) {
+        return List.copyOf(subscriptions.getOrDefault(type, Set.of()));
     }
 
     @Override
-    public <T extends Enum> void listen(EventListener<T, ?> el, Class<T> events) {
-        regsiterListener(el, events, EnumSet.allOf(events));
+    public <T extends Enum> void listen(EventListener<T, ?> listener, Class<T> events) {
+        listen(listener, events.getEnumConstants());
     }
 
     @Override
-    public <T extends Enum> void listen(EventListener<T, ?> el, T... events) {
+    public synchronized <T extends Enum> void listen(EventListener<T, ?> listener, T... events) {
         if (events == null || events.length == 0) {
             throw new IllegalArgumentException("Must subscribe to at least one event type");
         }
 
         for (T event : events) {
             if (event != null) {
-                regsiterListener(el, (Class<T>) event.getClass(), Arrays.asList(events));
-                break;
-            }
-        }
-    }
-
-    private <T extends Enum> void regsiterListener(EventListener<T, ?> el, Class<T> enumClass, Collection<T> events) {
-        boolean found = false;
-
-        final Set<EventListenerDescriptor> descriptorSet = getOrCreateListenerSet(enumClass);
-
-        for (EventListenerDescriptor<T> descriptor : descriptorSet) {
-            if (descriptor.getListener() == el) {
-                descriptor.listenFor(events);
-                found = true;
-
-                break;
-            }
-        }
-
-        if (!found) {
-            descriptorSet.add(new EventListenerDescriptor<>(el, events));
-        }
-    }
-
-    @Override
-    public <T extends Enum> void squelch(EventListener<T, ?> el, Class<T> event) {
-        final Set<EventListenerDescriptor> listenerSet = listenerMap.get(new ComparableClassWrapper<Enum>(event));
-
-        if (listenerSet != null) {
-            final Iterator<EventListenerDescriptor> itr = listenerSet.iterator();
-
-            while (itr.hasNext()) {
-                final EventListenerDescriptor<T> elw = itr.next();
-
-                if (elw.getListener() == el) {
-                    itr.remove();
-                    break;
-                }
+                subscriptions.computeIfAbsent(event, ignored -> Collections.newSetFromMap(new IdentityHashMap<>()))
+                    .add(listener);
             }
         }
     }
 
     @Override
-    public <T extends Enum> void squelch(EventListener<T, ?> el, T... events) {
+    public <T extends Enum> void squelch(EventListener<T, ?> listener, Class<T> events) {
+        squelch(listener, events.getEnumConstants());
+    }
+
+    @Override
+    public synchronized <T extends Enum> void squelch(EventListener<T, ?> listener, T... events) {
         if (events == null || events.length == 0) {
             throw new IllegalArgumentException("Must unsubscribe from at least one event type");
         }
 
-        final Set<EventListenerDescriptor> listenerSet = listenerMap.get(new ComparableClassWrapper<Enum>(events[0].getClass()));
-
-        if (listenerSet != null) {
-            final Iterator<EventListenerDescriptor> itr = listenerSet.iterator();
-
-            while (itr.hasNext()) {
-                final EventListenerDescriptor<T> elw = itr.next();
-
-                if (elw.getListener() == el) {
-                    if (elw.silence(Arrays.asList(events))) {
-                        itr.remove();
-                    }
-
-                    break;
-                }
+        for (T event : events) {
+            Set<EventListener<?, ?>> listeners = subscriptions.get(event);
+            if (listeners != null && listeners.remove(listener) && listeners.isEmpty()) {
+                subscriptions.remove(event);
             }
         }
-    }
-
-    private <T extends Enum> Set<EventListenerDescriptor> getOrCreateListenerSet(Class<T> e) {
-        final ComparableClassWrapper<Enum> classWrapper = new ComparableClassWrapper<>(e);
-        Set<EventListenerDescriptor> listenerSet = listenerMap.get(classWrapper);
-
-        if (listenerSet == null) {
-            listenerSet = new HashSet<>();
-            listenerMap.put(classWrapper, listenerSet);
-        }
-
-        return listenerSet;
     }
 }

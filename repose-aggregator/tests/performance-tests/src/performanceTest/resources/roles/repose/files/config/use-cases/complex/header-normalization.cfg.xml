@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <header-normalization xmlns="http://docs.openrepose.org/repose/header-normalization/v1.0">
-    <header-filters>
-        <target>
-            <blacklist id="ReposeHeaders">
+    <target>
+        <request>
+            <blacklist>
                 <header id="X-PP-User"/>
                 <header id="X-PP-Groups"/>
                 <header id="X-Authorization"/>
@@ -14,6 +14,6 @@
                 <header id="X-Impersonator-Id"/>
                 <header id="X-Impersonator-Name"/>
             </blacklist>
-        </target>
-    </header-filters>
+        </request>
+    </target>
 </header-normalization>

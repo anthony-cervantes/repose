@@ -20,7 +20,7 @@
 
 {
   jmxtrans: {
-    base_download_url: "http://central.maven.org/maven2/org/jmxtrans/jmxtrans/270/jmxtrans-270",
+    base_download_url: "https://repo.maven.apache.org/maven2/org/jmxtrans/jmxtrans/270/jmxtrans-270",
     jmx: {
       host: localhost,
       port: 27755,

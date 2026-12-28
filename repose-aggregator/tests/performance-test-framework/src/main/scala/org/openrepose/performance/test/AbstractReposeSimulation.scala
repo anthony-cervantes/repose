@@ -23,14 +23,17 @@ package org.openrepose.performance.test
 import com.typesafe.config.{Config, ConfigFactory}
 import io.gatling.core.Predef._
 import io.gatling.core.scenario.Simulation
-import io.gatling.core.structure.{PopulationBuilder, ScenarioBuilder}
+import io.gatling.core.structure.ScenarioBuilder
 import io.gatling.http.Predef._
 import io.gatling.http.protocol.HttpProtocolBuilder
 
 import scala.concurrent.duration._
 import scala.language.postfixOps
+import scala.util.Random
 
 abstract class AbstractReposeSimulation extends Simulation {
+  protected def randomId(): String = f"${Random.nextInt(100000000)}%08d"
+
   // properties to configure the Gatling test
   val conf: Config = ConfigFactory.load("application.conf")
   val confRoot: String = "test"
@@ -47,37 +50,23 @@ abstract class AbstractReposeSimulation extends Simulation {
 
   val httpConf: HttpProtocolBuilder = http.baseUrl(s"http://$baseUrl")
 
-  val warmupScenario: ScenarioBuilder
-  val mainScenario: ScenarioBuilder
-
-  // the warm up scenario
-  def populateWarmupScenario: PopulationBuilder = {
-    warmupScenario
-      .inject(
-        constantUsersPerSec(rampUpUsers) during (rampUpDuration seconds))
+  protected final def runScenarios(name: String)(configure: ScenarioBuilder => ScenarioBuilder): Unit = {
+    val warmup = configure(scenario("Warmup"))
+      .inject(constantUsersPerSec(rampUpUsers) during (rampUpDuration seconds))
       .throttle(
-        jumpToRps(throughput), holdFor(warmUpDuration minutes), // warm up period
-        jumpToRps(0), holdFor(duration minutes)) // stop scenario during actual test
-  }
+        jumpToRps(throughput), holdFor(warmUpDuration minutes),
+        jumpToRps(0), holdFor(duration minutes))
 
-  // the main scenario
-  def populateMainScenario: PopulationBuilder = {
-    mainScenario
+    val main = configure(scenario(name))
       .inject(
-        nothingFor(warmUpDuration minutes), // do nothing during warm up period
+        nothingFor(warmUpDuration minutes),
         constantUsersPerSec(rampUpUsers) during (rampUpDuration seconds))
-      .throttle(
-        jumpToRps(throughput), holdFor((warmUpDuration + duration) minutes))
-  }
+      .throttle(jumpToRps(throughput), holdFor((warmUpDuration + duration) minutes))
 
-  // run the scenarios
-  def runScenarios(): Unit = {
-    setUp(
-      populateWarmupScenario,
-      populateMainScenario
-    ).assertions(
-      global.responseTime.percentile3.lte(percentile3ResponseTimeUpperBound),
-      global.successfulRequests.percent.gte(percentSuccessfulRequest)
-    ).protocols(httpConf)
+    setUp(warmup, main)
+      .slos(
+        slo.requests.responseTime.percentile(configuration.reports.indicators.percentile3).lte(percentile3ResponseTimeUpperBound),
+        slo.requests.successRatio.gte(percentSuccessfulRequest))
+      .protocols(httpConf)
   }
 }

@@ -27,7 +27,7 @@ import io.opentracing.propagation.Format
 import io.opentracing.tag.Tags
 import jakarta.servlet.http.{HttpServletRequest, HttpServletResponse}
 import org.junit.runner.RunWith
-import org.mockito.ArgumentMatchers.{any, anyBoolean, anyString, isNull, eq => eql}
+import org.mockito.ArgumentMatchers.{any, anyString, isNull, eq => eql}
 import org.mockito.Mockito.{verify, when}
 import org.openrepose.core.services.uriredaction.UriRedactionService
 import org.scalatestplus.junit.JUnitRunner

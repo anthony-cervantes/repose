@@ -19,36 +19,15 @@
  */
 package features.filters.uristripper
 
-import groovy.json.JsonBuilder
 import spock.lang.Tag
-import org.openrepose.commons.utils.http.media.MimeType
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.Response
 
 import jakarta.servlet.http.HttpServletResponse
 
 @Tag("scaffold.category.Filters")
-class UriStripperLinkResourceJsonMismatchFailTest extends ReposeValveTest {
-
-    def static String tenantId = "94828347"
-    def static responseHeaders = ["Content-Type": MimeType.APPLICATION_JSON.toString()]
-    def jsonBuilder
-
+class UriStripperLinkResourceJsonMismatchFailTest extends UriStripperJsonSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/linkresource/json/mismatchfail", params)
-        repose.start()
-        waitUntilReadyToServiceRequests()
-    }
-
-    def setup() {
-        jsonBuilder = new JsonBuilder()
+        startUriStripper('linkresource/json/mismatchfail')
     }
 
     def "when configured to fail on mismatch, Repose returns a 500 if the response body link can't be updated due to no recognizable tokens"() {
@@ -59,7 +38,7 @@ class UriStripperLinkResourceJsonMismatchFailTest extends ReposeValveTest {
             "alt-link" "/a/b/c/d/e/f/g/h"
             "other-field" "some value"
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, jsonBuilder.toString()) }
+        def responseHandler = { request -> new Response(200, null, jsonHeaders, jsonBuilder.toString()) }
 
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -76,7 +55,7 @@ class UriStripperLinkResourceJsonMismatchFailTest extends ReposeValveTest {
             "alt-link" "/a/b/c"
             "other-field" "some value"
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, jsonBuilder.toString()) }
+        def responseHandler = { request -> new Response(200, null, jsonHeaders, jsonBuilder.toString()) }
 
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -91,7 +70,7 @@ class UriStripperLinkResourceJsonMismatchFailTest extends ReposeValveTest {
         jsonBuilder {
             "not-the-link" "/foo/bar"
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, jsonBuilder.toString()) }
+        def responseHandler = { request -> new Response(200, null, jsonHeaders, jsonBuilder.toString()) }
 
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)

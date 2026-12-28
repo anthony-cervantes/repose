@@ -19,10 +19,9 @@
  */
 package features.core.powerfilter
 
-import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
-import spock.lang.Ignore
+import spock.lang.Tag
 
 @Tag("scaffold.category.Core")
 class FilterChainInterFilterDeterminationTest extends ReposeValveTest {
@@ -39,18 +38,19 @@ class FilterChainInterFilterDeterminationTest extends ReposeValveTest {
         repose.waitForNon500FromUrl(reposeEndpoint)
     }
 
-    @Ignore('todo: un-ignore this test once the filter chain is not longer statically determined')
-    def 'filter application should be determined between filters'() {
-        given: 'a path that initially matches all configured filter URI regular expressions'
-        def path = '/0/1'
+    def 'the second URI stripper evaluates the path left by the first for #path'() {
+        when:
+        def chain = deproxy.makeRequest(url: reposeEndpoint + path)
 
-        when: 'a request is made to Repose to be modified by the first filter'
-        def messageChain = deproxy.makeRequest(
-            url: reposeEndpoint,
-            path: path,
-        )
+        then:
+        chain.receivedResponse.code == '200'
+        chain.handlings.size() == 1
+        chain.handlings.first().request.path ==~ expected
 
-        then: 'only the first filter processes the request'
-        messageChain.handlings[0].request.path ==~ '/1/?'
+        where:
+        path     || expected
+        '/0/1'   || '/1/?'   // only the first stripper matches
+        '/0/0/1' || '/1/?'   // both match
+        '/2/1'   || '/2/1'   // neither matches
     }
 }

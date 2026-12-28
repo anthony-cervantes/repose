@@ -19,9 +19,8 @@
  */
 package features.filters.apivalidator.saxonee
 
+import features.filters.LicensedSaxonSpec
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
 
@@ -33,24 +32,8 @@ import static jakarta.servlet.http.HttpServletResponse.SC_OK
  */
 
 @Tag("scaffold.category.XmlParsing")
-class ApiValidatorSaxonFailTest extends ReposeValveTest {
-
-    def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def saxonHome = System.getenv("SAXON_HOME")
-
-        //If we're the jenkins user, set it, and see if it works
-        if (saxonHome == null && System.getenv("LOGNAME").equals("jenkins")) {
-            //For jenkins, it's going to be in $HOME/saxon_ee
-            def home = System.getenv("HOME")
-            saxonHome = "${home}/saxon_ee"
-            repose.addToEnvironment("SAXON_HOME", saxonHome)
-        }
-
-        assert saxonHome != null
-    }
+@Tag("scaffold.category.SaxonEE")
+class ApiValidatorSaxonFailTest extends LicensedSaxonSpec {
 
     def "GET on /path/to/test (XML) should fail without header X-TEST"() {
         setup: "declare custom handler and additional headers"
@@ -84,8 +67,6 @@ class ApiValidatorSaxonFailTest extends ReposeValveTest {
 
         then: "result should be 403"
         messageChain.receivedResponse.code as Integer == SC_FORBIDDEN
-        // @TODO: Bring this back in when the RMS replacement is in use.
-        //messageChain.receivedResponse.body.contains("XML Not Authorized... Syntax highlighting is magical.")
     }
 
     def "GET on /path/to/test (JSON) should fail without header X-TEST"() {
@@ -121,7 +102,5 @@ class ApiValidatorSaxonFailTest extends ReposeValveTest {
 
         then: "result should be 403"
         messageChain.receivedResponse.code as Integer == SC_FORBIDDEN
-        // @TODO: Bring this back in when the RMS replacement is in use.
-        //messageChain.receivedResponse.body.contains("JSON Not Authorized... The brackets are too confusing.")
     }
 }

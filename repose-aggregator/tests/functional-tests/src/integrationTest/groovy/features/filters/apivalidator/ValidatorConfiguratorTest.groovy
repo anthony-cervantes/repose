@@ -20,115 +20,35 @@
 package features.filters.apivalidator
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeLogSearch
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
-
-import jakarta.servlet.http.HttpServletResponse
 
 @Tag("scaffold.category.XmlParsing")
-class ValidatorConfiguratorTest extends ReposeValveTest {
-    def static params = [:]
+class ValidatorConfiguratorTest extends WadlPathSpec {
+    def "a #path local WADL path returns #status"() {
+        given:
+        applyValidatorConfigs("wadlpath/$path")
 
-    def setupSpec() {
-        params = properties.getDefaultTemplateParams()
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
+        expect:
+        checkWadl(new File(configDirectory, file), status)
+
+        where:
+        path   | file                  | status
+        'good' | 'generic_pass.wadl'   | '404'
+        'bad'  | 'does_not_exist.wadl' | '502'
     }
 
-    def setup() {
-        cleanLogDirectory()
-        reposeLogSearch = new ReposeLogSearch(logFile)
-    }
-
-    def cleanup() {
-        if (repose) {
-            repose.stop()
-        }
-    }
-
-    def errorMessage = "WADL Processing Error:"
-
-    def "when loading validators on startup, should work with local uri path"() {
-
-        given: "repose is started using a non-uri path for the wadl, in this case the path generic_pass.wadl"
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/wadlpath/good", params)
-        repose.start([waitOnJmxAfterStarting: false])
-        repose.waitForNon500FromUrl(reposeEndpoint)
-
-        when: "a request is made using the api validator"
-        def resp = deproxy.makeRequest([url: reposeEndpoint + "/test", method: "GET", headers: ['X-Roles': 'test_user']])
-        def List<String> wadlError;
-        wadlError = reposeLogSearch.searchByString(errorMessage)
-
-        then: "request returns a 404 and and no error wadl error is thrown"
-        wadlError.size() == 0
-        resp.getReceivedResponse().code as Integer == HttpServletResponse.SC_NOT_FOUND
-    }
-
-    def "when loading validators on startup, should fail bad local uri path"() {
-
-        given: "repose is started using a non-uri path for the wadl, in this case the path does_not_exist.wadl"
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/wadlpath/bad", params)
-        repose.start([waitOnJmxAfterStarting: false])
-        repose.waitForNon500FromUrl(reposeEndpoint)
-
-        when: "a request is made using the api validator"
-        def resp = deproxy.makeRequest([url: reposeEndpoint + "/test", method: "GET", headers: ['X-Roles': 'test_user']])
-        def List<String> wadlError;
-        wadlError = reposeLogSearch.searchByString(errorMessage)
-
-        then: "wadl error is thrown"
-        wadlError.size() == 2
-    }
-
-    def "Verify dot output file not unique for each validator"() {
-        given: "config"
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/badconfig/dotoutputnotunique", params)
-
-        when: "repose start"
+    def "invalid validators return 503 when #reason"() {
+        given:
+        applyValidatorConfigs("badconfig/$directory")
         repose.start()
-        MessageChain mc = deproxy.makeRequest([url: reposeEndpoint + "/test", method: "GET", headers: ['x-roles': 'default']])
 
-        then:
-        reposeLogSearch.searchByString("Assertion failed for schema type 'ValidatorConfiguration'. Dot output files must be unique").size() > 0
-        mc.receivedResponse.code == "503"
-    }
+        expect:
+        requestStatus('default') == '503'
+        !reposeLogSearch.searchByString("Assertion failed for schema type 'ValidatorConfiguration'. $reason").empty
 
-    def "Verify validator name not unique"() {
-        given: "config"
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/badconfig/validatornamenotunique", params)
-
-        when: "repose start"
-        repose.start()
-        MessageChain mc = deproxy.makeRequest([url: reposeEndpoint + "/test", method: "GET", headers: ['x-roles': 'default']])
-
-        then:
-        reposeLogSearch.searchByString("Assertion failed for schema type 'ValidatorConfiguration'. Validator names must be unique.").size() > 0
-        mc.receivedResponse.code == "503"
-    }
-
-    def "Verify only one default validator is defined"() {
-        given: "config"
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/badconfig/morethanonetruedefined", params)
-
-        when: "repose start"
-        repose.start()
-        MessageChain mc = deproxy.makeRequest([url: reposeEndpoint + "/test", method: "GET", headers: ['x-roles': 'default']])
-
-        then:
-        reposeLogSearch.searchByString("Assertion failed for schema type 'ValidatorConfiguration'. Only one default validator may be defined.").size() > 0
-        mc.receivedResponse.code == "503"
+        where:
+        directory               | reason
+        'dotoutputnotunique'     | 'Dot output files must be unique'
+        'validatornamenotunique' | 'Validator names must be unique.'
+        'morethanonetruedefined' | 'Only one default validator may be defined.'
     }
 }

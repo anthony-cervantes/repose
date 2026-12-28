@@ -23,7 +23,6 @@ import java.net.URI
 import org.scalatest.funspec.{AnyFunSpec => FunSpec}
 import java.nio.charset.StandardCharsets.{ISO_8859_1, US_ASCII, UTF_16, UTF_8}
 import java.util
-import java.util.Date
 import java.util.concurrent.TimeUnit
 
 import com.rackspace.httpdelegation.{HttpDelegationHeaderNames, HttpDelegationManager}
@@ -33,12 +32,11 @@ import jakarta.servlet.{FilterChain, ServletRequest, ServletResponse}
 import jakarta.ws.rs.core.HttpHeaders.{CONTENT_TYPE, RETRY_AFTER}
 import org.apache.http.client.entity.EntityBuilder
 import org.apache.http.client.methods.{CloseableHttpResponse, HttpGet, HttpUriRequest}
-import org.apache.http.message.{BasicHeader, BasicHttpResponse}
+import org.apache.http.message.BasicHttpResponse
 import org.apache.http.protocol.HttpContext
-import org.apache.http.{Header, HttpEntity, HttpVersion}
+import org.apache.http.{HttpEntity, HttpVersion}
 import org.hamcrest.{Matchers => HC}
 import org.junit.runner.RunWith
-import org.mockito.AdditionalMatchers._
 import org.mockito.ArgumentMatchers._
 import org.mockito.hamcrest.MockitoHamcrest.argThat
 import org.mockito.invocation.InvocationOnMock
@@ -65,17 +63,30 @@ import org.scalatest.BeforeAndAfterEach
 import org.scalatest.matchers.should.{Matchers => ScalaTestMatchers}
 import org.springframework.mock.web.{MockFilterChain, MockHttpServletRequest, MockHttpServletResponse}
 
-import scala.Function.tupled
-import scala.jdk.CollectionConverters._
 import scala.jdk.CollectionConverters._
 
 @RunWith(classOf[JUnitRunner])
 class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach with MockitoSugar
   with HttpDelegationManager with ScalaTestMatchers {
 
-  //todo: I suspect some of these tests are repetitive now, although they test it from different perspectives so
-  // probably still worthwhile. I think some describe mocking behavior where it's not necessary as well. Short
-  // timelines mean i can't dig into them right now.
+  private def permissionsRequest(tenant: String = "someTenant", contact: String = "123456"): HttpUriRequest =
+    argThat(HC.allOf[HttpUriRequest](
+      hasMethod(HttpGet.METHOD_NAME),
+      hasUri(URI.create(s"http://foo.com:8080/account/$tenant/permissions/contacts/any/by_contact/$contact/effective")),
+      hasHeader("X-Auth-User", HC.equalTo("someUser")),
+      hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
+    ))
+
+  private def userTokenRequest(): HttpUriRequest =
+    argThat(HC.allOf[HttpUriRequest](
+      hasMethod(HttpGet.METHOD_NAME),
+      hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
+      hasHeader(AUTH_TOKEN, HC.equalTo("someToken"))
+    ))
+
+  private def permissionsCache(tenant: String = "someTenant", contact: String = "123456"): HttpContext =
+    argThat(hasAttribute(CachingHttpClientContext.CACHE_KEY, HC.equalTo(CachePrefix + "any" + tenant + contact)))
+
   val httpClient: HttpClientServiceClient = mock[HttpClientServiceClient]
   val httpClientService: HttpClientService = mock[HttpClientService]
   val mockDatastoreService: DatastoreService = mock[DatastoreService]
@@ -87,14 +98,14 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     Mockito.reset(httpClient)
     Mockito.reset(httpClientService)
 
-    Mockito.when(httpClientService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(httpClient)
+    Mockito.when(httpClientService.getClient(nullable(classOf[String]))).thenReturn(httpClient)
   }
 
   describe("when the configuration is updated") {
     it("should obtain a client to use") {
       val firstHttpClient = mock[HttpClientServiceClient]
       val secondHttpClient = mock[HttpClientServiceClient]
-      Mockito.when(httpClientService.getClient(or(anyString(), isNull.asInstanceOf[String])))
+      Mockito.when(httpClientService.getClient(nullable(classOf[String])))
         .thenReturn(firstHttpClient)
         .thenReturn(secondHttpClient)
 
@@ -104,7 +115,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       filter.doConfigurationUpdated(configuration)
       filter.doConfigurationUpdated(configuration)
 
-      Mockito.verify(httpClientService, Mockito.times(2)).getClient(or(anyString(), isNull.asInstanceOf[String]))
+      Mockito.verify(httpClientService, Mockito.times(2)).getClient(nullable(classOf[String]))
     }
   }
 
@@ -120,23 +131,9 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       (RequestProcessor("PUT", Map(TENANT_ID -> "someOtherTenant;q=0.5,hybrid:someTenant", DeviceId -> "98765", CONTACT_ID -> "123456")), ValkyrieResponse(SC_OK, createValkyrieResponse(accountPermissions(AccountAdmin, "butts_permission"), devicePermissions("123456", "admin_product")))) //account Admin role
     ).foreach { case (request, valkyrie) =>
       it(s"should allow requests for $request with Valkyrie response of $valkyrie") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create(s"http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/${request.headers.getOrElse(CONTACT_ID, "ThisIsMissingAContact")}/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + request.headers.getOrElse(CONTACT_ID, "ThisIsMissingAContact"))
-          ))
-        )).thenReturn(makeResponse(
-          valkyrie.code,
-          EntityBuilder.create()
-            .setText(valkyrie.payload)
-            .build()
-        ))
+        val upstream = makeResponse(valkyrie.code, EntityBuilder.create().setText(valkyrie.payload).build())
+        val contact = request.headers(CONTACT_ID)
+        Mockito.when(httpClient.execute(permissionsRequest(contact = contact), permissionsCache(contact = contact))).thenReturn(upstream)
 
         val filter: ValkyrieAuthorizationFilter = new ValkyrieAuthorizationFilter(mock[ConfigurationService], httpClientService, mockDatastoreService)
         filter.configurationUpdated(createGenericValkyrieConfiguration(null))
@@ -150,6 +147,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
 
         val mockFilterChain = mock[FilterChain]
         filter.doWork(mockServletRequest, new MockHttpServletResponse, mockFilterChain)
+        upstream.closeCount shouldBe 1
 
         val responseCaptor = ArgumentCaptor.forClass(classOf[HttpServletResponseWrapper])
         Mockito.verify(mockFilterChain).doFilter(MockitoMatchers.any(classOf[ServletRequest]), responseCaptor.capture())
@@ -168,18 +166,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
         val contactId = deviceId
         val headers = Map(TENANT_ID -> s"hybrid:$tenantId", DeviceId -> deviceId, CONTACT_ID -> contactId)
 
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create(s"http://foo.com:8080/account/$tenantId/permissions/contacts/any/by_contact/${headers(CONTACT_ID)}/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + tenantId + headers(CONTACT_ID))
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(tenantId, contactId), permissionsCache(tenantId, contactId))).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions(permissionOrdering.map(deviceId -> _))))
@@ -215,18 +202,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       (RequestProcessor("PUT", Map(TENANT_ID -> "hybrid:someTenant", CONTACT_ID -> "123456"), "foo.com", 8080, "/bar"), ValkyrieResponse(SC_OK, createValkyrieResponse(devicePermissions("123456", "admin_product")))) //Admin role
     ).foreach { case (request, valkyrie) =>
       it(s"should allow requests for $request with Valkyrie response of $valkyrie without device id when on either accepted list") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create(s"http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/${request.headers.getOrElse(CONTACT_ID, "ThisIsMissingAContact")}/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + request.headers.getOrElse(CONTACT_ID, "ThisIsMissingAContact"))
-          ))
-        )).thenReturn(makeResponse(
+        val contact = request.headers(CONTACT_ID)
+        Mockito.when(httpClient.execute(permissionsRequest(contact = contact), permissionsCache(contact = contact))).thenReturn(makeResponse(
           valkyrie.code,
           EntityBuilder.create()
             .setText(valkyrie.payload)
@@ -270,23 +247,12 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
         val delegating = Option(delegation).isDefined
         it(s"should be ${result.code} where delegation is $delegating for $request with Valkyrie response of $valkyrie") {
 
-          Mockito.when(httpClient.execute(
-            argThat(HC.allOf[HttpUriRequest](
-              hasMethod(HttpGet.METHOD_NAME),
-              hasUri(URI.create(s"http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/${request.headers.getOrElse(CONTACT_ID, "ThisIsMissingAContact")}/effective")),
-              hasHeader("X-Auth-User", HC.equalTo("someUser")),
-              hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-            )),
-            argThat(hasAttribute(
-              CachingHttpClientContext.CACHE_KEY,
-              HC.equalTo(CachePrefix + "any" + "someTenant" + request.headers.getOrElse(CONTACT_ID, "ThisIsMissingAContact"))
-            ))
-          )).thenReturn(makeResponse(
-            valkyrie.code,
-            EntityBuilder.create()
-              .setText(valkyrie.payload)
-              .build()
-          ))
+          val upstream = makeResponse(valkyrie.code, EntityBuilder.create().setText(valkyrie.payload).build())
+          val willCallValkyrie = request.headers.get(TENANT_ID).exists(_.contains("hybrid:")) && request.headers.contains(CONTACT_ID)
+          if (willCallValkyrie) {
+            val contact = request.headers(CONTACT_ID)
+            Mockito.when(httpClient.execute(permissionsRequest(contact = contact), permissionsCache(contact = contact))).thenReturn(upstream)
+          }
 
           val filter: ValkyrieAuthorizationFilter = new ValkyrieAuthorizationFilter(mock[ConfigurationService], httpClientService, mockDatastoreService)
           filter.configurationUpdated(createGenericValkyrieConfiguration(delegation))
@@ -301,6 +267,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
           val mockServletResponse = new MockHttpServletResponse
           val mockFilterChain = mock[FilterChain]
           filter.doWork(mockServletRequest, mockServletResponse, mockFilterChain)
+          upstream.closeCount shouldBe (if (willCallValkyrie) 1 else 0)
 
           if (Option(delegation).isDefined) {
             mockServletResponse.getStatus shouldBe SC_OK
@@ -376,18 +343,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     it("should be able to cache the valkyrie permissions so we dont have to make repeated calls") {
       val request = RequestProcessor("GET", Map(TENANT_ID -> "hybrid:someTenant", DeviceId -> "1234561", CONTACT_ID -> "123456"))
 
-      Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/${request.headers.getOrElse(CONTACT_ID, "ThisIsMissingAContact")}/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + "someTenant" + request.headers.getOrElse(CONTACT_ID, "ThisIsMissingAContact"))
-        ))
-      )).thenReturn(makeResponse(
+      val contact = request.headers(CONTACT_ID)
+      Mockito.when(httpClient.execute(permissionsRequest(contact = contact), permissionsCache(contact = contact))).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(createValkyrieResponse(devicePermissions("123456", "view_product")))
@@ -454,24 +411,6 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       } ") {
         val request = RequestProcessor("PUT", Map(TENANT_ID -> "application:someTenant", DeviceId -> "123456", CONTACT_ID -> "123456"))
 
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create(s"http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/${request.headers.getOrElse(CONTACT_ID, "123456")}/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + request.headers.getOrElse(CONTACT_ID, "123456"))
-          ))
-        )).thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(createValkyrieResponse(devicePermissions("123456", "view_product")))
-            .build()
-        ))
-
         val filter: ValkyrieAuthorizationFilter = new ValkyrieAuthorizationFilter(mock[ConfigurationService], httpClientService, mockDatastoreService)
         val configuration: ValkyrieAuthorizationConfig = createGenericValkyrieConfiguration(delegation)
         configuration.setEnableMasking403S(true)
@@ -487,6 +426,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
         val mockServletResponse = new MockHttpServletResponse
         val mockFilterChain = mock[FilterChain]
         filter.doWork(mockServletRequest, mockServletResponse, mockFilterChain)
+        Mockito.verifyNoInteractions(httpClient)
 
         if (Option(delegation).isDefined) {
           mockServletResponse.getStatus shouldBe SC_OK
@@ -524,18 +464,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
         (false, None, "DELETE", SC_OK)
       ).foreach { case (enableUpgradeAccountPermissions, deviceId, method, responseCode) =>
         it(s"should return $responseCode when request device ID is $deviceId, request method is $method, and enable-upgrade-account-permission is $enableUpgradeAccountPermissions") {
-          Mockito.when(httpClient.execute(
-            argThat(HC.allOf[HttpUriRequest](
-              hasMethod(HttpGet.METHOD_NAME),
-              hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-              hasHeader("X-Auth-User", HC.equalTo("someUser")),
-              hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-            )),
-            argThat(hasAttribute(
-              CachingHttpClientContext.CACHE_KEY,
-              HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-            ))
-          )).thenReturn(makeResponse(
+          Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
             SC_OK,
             EntityBuilder.create()
               .setText(createValkyrieResponse(accountPermissions("upgrade_account", "upgrade_account")))
@@ -576,18 +505,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
         (false, deviceId, deviceId, SC_OK) // device Id in permissions from both calls
       ).foreach { case (enableBypassAccountAdmin, deviceIdInEffective, deviceIdInInventory, responseCode) =>
         it(s"should return $responseCode when enable_bypass_account_admin is $enableBypassAccountAdmin, effective call perm has device id $deviceIdInEffective, inventory call perm has device id $deviceIdInInventory, and request device id is $deviceId") {
-          Mockito.when(httpClient.execute(
-            argThat(HC.allOf[HttpUriRequest](
-              hasMethod(HttpGet.METHOD_NAME),
-              hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-              hasHeader("X-Auth-User", HC.equalTo("someUser")),
-              hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-            )),
-            argThat(hasAttribute(
-              CachingHttpClientContext.CACHE_KEY,
-              HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-            ))
-          )).thenReturn(makeResponse(
+          Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
             SC_OK,
             EntityBuilder.create()
               .setText(createValkyrieResponse(accountPermissions(AccountAdmin, "butts_permission"), devicePermissions(deviceIdInEffective, "admin_product")))
@@ -633,18 +551,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     }
 
     it("should return a failure if the inventory call fails") {
-      Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-        ))
-      )).thenReturn(makeResponse(
+      Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(createValkyrieResponse(accountPermissions(AccountAdmin, "butts_permission"), devicePermissions("12345", "admin_product")))
@@ -746,7 +653,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     val filterChain = mock[FilterChain]
     var mockServletRequest = new MockHttpServletRequest
     var mockServletResponse = new MockHttpServletResponse
-    Mockito.when(httpClientService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(httpClient)
+    Mockito.when(httpClientService.getClient(nullable(classOf[String]))).thenReturn(httpClient)
     val filter = new ValkyrieAuthorizationFilter(mock[ConfigurationService], httpClientService, mockDatastoreService)
     filter.configurationUpdated(config)
 
@@ -771,16 +678,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
         val devices = devicePermissions(deviceId, devicePermission)
         mockServletRequest.addHeader(DeviceId, deviceId)
         Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-          ))
+          permissionsRequest(transformedTenant, contactId),
+          permissionsCache(transformedTenant, contactId)
         )).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
@@ -806,16 +705,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
         val devices = devicePermissions(deviceId, devicePermission)
         mockServletRequest.addHeader(DeviceId, deviceId)
         Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-          ))
+          permissionsRequest(transformedTenant, contactId),
+          permissionsCache(transformedTenant, contactId)
         )).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
@@ -842,16 +733,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       mockServletResponse = new MockHttpServletResponse
       val devices = devicePermissions(deviceId, "admin_product")
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
@@ -899,16 +782,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     it("should translate permissions to roles") {
       setupWithHeaders()
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
@@ -929,16 +804,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       setup()
       mockServletRequest.addHeader(CONTACT_ID, contactId)
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
@@ -955,16 +822,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       setup()
       mockServletRequest.addHeader(TENANT_ID, tenantId)
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
@@ -982,16 +841,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       mockServletRequest.addHeader(TENANT_ID, "987654")
       mockServletRequest.addHeader(CONTACT_ID, contactId)
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
@@ -1007,16 +858,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     it("should 502 when valkyrie 404s") {
       setupWithHeaders()
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_NOT_FOUND,
         EntityBuilder.create()
@@ -1032,16 +875,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     it("should 502 when valkyrie 500s") {
       setupWithHeaders()
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_INTERNAL_SERVER_ERROR,
         EntityBuilder.create()
@@ -1057,16 +892,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     it("should 502 when valkyrie gives an unexpected response") {
       setupWithHeaders()
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
@@ -1168,16 +995,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     it("should translate permissions to roles") {
       setupWithHeaders()
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
@@ -1198,16 +1017,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       setup()
       mockServletRequest.addHeader(CONTACT_ID, contactId)
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
@@ -1227,16 +1038,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       setup()
       mockServletRequest.addHeader(TENANT_ID, tenantId)
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
@@ -1257,16 +1060,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       mockServletRequest.addHeader(TENANT_ID, "987654")
       mockServletRequest.addHeader(CONTACT_ID, contactId)
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
@@ -1285,16 +1080,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     it("should 502 when valkyrie 404s") {
       setupWithHeaders()
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_NOT_FOUND,
         EntityBuilder.create()
@@ -1313,16 +1100,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     it("should 502 when valkyrie 500s") {
       setupWithHeaders()
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_INTERNAL_SERVER_ERROR,
         EntityBuilder.create()
@@ -1341,16 +1120,8 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     it("should 502 when valkyrie gives an unexpected response") {
       setupWithHeaders()
       Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create(s"http://foo.com:8080/account/$transformedTenant/permissions/contacts/any/by_contact/$contactId/effective")),
-          hasHeader("X-Auth-User", HC.equalTo("someUser")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + transformedTenant + contactId)
-        ))
+        permissionsRequest(transformedTenant, contactId),
+        permissionsCache(transformedTenant, contactId)
       )).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
@@ -1413,18 +1184,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
         charset.map(_.name).foreach(response.setCharacterEncoding)
 
       it(s"should remove some of the values [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -1458,18 +1218,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should remove all values [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -1503,18 +1252,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should remove no values [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -1548,18 +1286,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should remove null values [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -1593,18 +1320,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should not remove null values [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -1638,18 +1354,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should fail on null values [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -1680,18 +1385,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should remove mismatched values [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -1725,18 +1419,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should not remove mismatched values [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -1770,18 +1453,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should fail on mismatched values [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -1812,18 +1484,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should remove no values for account admins with Bypass Account Admin enabled [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(accountPermissions(AccountAdmin, "butts_permission")))
@@ -1857,18 +1518,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should remove values for account admins with Bypass Account Admin disabled [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(accountPermissions(AccountAdmin, "butts_permission")))
@@ -1919,18 +1569,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should remove no values for non-matching resources [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -1964,18 +1603,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should throw a 500 when the regex is un-parseable [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -2009,18 +1637,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should throw a 500 when the capture group is to large [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -2053,18 +1670,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should throw a 500 when the path for the collection is bad [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -2097,18 +1703,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should throw a 500 when the path for the device id is bad [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -2141,18 +1736,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should throw a 500 when the path for the count is bad [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -2185,18 +1769,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       }
 
       it(s"should throw a 500 when the response contains bad json [charset: $charsetLabel]") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -2234,18 +1807,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       List.range(SC_MULTIPLE_CHOICES, 600)
     ).foreach { case (status) =>
       it(s"should not touch the response body if the status is $status") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -2291,18 +1853,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
       ("TRACE", List(GET, DELETE, POST, PUT, PATCH, HEAD, OPTIONS, CONNECT))
     ).foreach { case (method, configured) =>
       it(s"should not touch the response body if the $method is not in the configuration") {
-        Mockito.when(httpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-            hasHeader("X-Auth-User", HC.equalTo("someUser")),
-            hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-          ))
-        )).thenReturn(makeResponse(
+        Mockito.when(httpClient.execute(permissionsRequest(), permissionsCache())).thenReturn(makeResponse(
           SC_OK,
           EntityBuilder.create()
             .setText(createValkyrieResponse(devicePermissions("98765", "view_product")))
@@ -2338,17 +1889,7 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
 
   describe("when there are no credentials for the valkyrie server") {
     it("should try to apply the original requests x-auth-token") {
-      Mockito.when(httpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-          hasHeader(AUTH_TOKEN, HC.equalTo("someToken"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-        ))
-      )).thenReturn(makeResponse(
+      Mockito.when(httpClient.execute(userTokenRequest(), permissionsCache())).thenReturn(makeResponse(
         SC_OK,
         EntityBuilder.create()
           .setText(createValkyrieResponse(devicePermissions("123456", "view_product")))
@@ -2380,118 +1921,55 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     }
   }
 
-  describe("translates errors states from valkyrie correctly") {
-    case class ValkyrieExpectations(valkyrieStatusCode: Int,
-                                    filterStatusCode: Int,
-                                    valkyrieHeaders: Map[String, String] = Map.empty,
-                                    filterHeaders: Map[String, String] = Map.empty)
+  describe("Valkyrie responses") {
+    case class Mapping(status: Int, admin: Int, user: Int, retry: Boolean = false)
+    val mappings = List(
+      Mapping(SC_BAD_REQUEST, SC_INTERNAL_SERVER_ERROR, SC_INTERNAL_SERVER_ERROR),
+      Mapping(SC_UNAUTHORIZED, SC_INTERNAL_SERVER_ERROR, SC_UNAUTHORIZED),
+      Mapping(SC_FORBIDDEN, SC_INTERNAL_SERVER_ERROR, SC_FORBIDDEN),
+      Mapping(SC_INTERNAL_SERVER_ERROR, SC_BAD_GATEWAY, SC_BAD_GATEWAY),
+      Mapping(SC_REQUEST_ENTITY_TOO_LARGE, SC_SERVICE_UNAVAILABLE, SC_REQUEST_ENTITY_TOO_LARGE, retry = true),
+      Mapping(SC_TOO_MANY_REQUESTS, SC_SERVICE_UNAVAILABLE, SC_TOO_MANY_REQUESTS, retry = true),
+      Mapping(SC_SERVICE_UNAVAILABLE, SC_SERVICE_UNAVAILABLE, SC_SERVICE_UNAVAILABLE, retry = true),
+      Mapping(SC_NOT_FOUND, SC_BAD_GATEWAY, SC_BAD_GATEWAY)
+    )
 
-    val retryTime = new Date().getTime
+    for {
+      mapping <- mappings
+      admin <- List(true, false)
+    } {
+      val expected = if (admin) mapping.admin else mapping.user
+      val credentials = if (admin) "admin credentials" else "a user token"
+      it(s"should map ${mapping.status} to $expected with $credentials and release the response") {
+        val config = createGenericValkyrieConfiguration()
+        if (!admin) {
+          config.getValkyrieServer.setUsername(null)
+          config.getValkyrieServer.setPassword(null)
+        }
+        val filter = new ValkyrieAuthorizationFilter(mock[ConfigurationService], httpClientService, mockDatastoreService)
+        filter.configurationUpdated(config)
 
-    implicit def mapToArray(headerMap: Map[String, String]): Array[Header] = {
-      headerMap.iterator.map { case (name, value) => new BasicHeader(name, value): Header }.toArray
+        val entity = if (admin) EntityBuilder.create().setText("error").build() else null
+        val upstream = makeResponse(mapping.status, entity, Map(RETRY_AFTER -> Seq("30", "60")))
+        Mockito.when(httpClient.execute(if (admin) permissionsRequest() else userTokenRequest(), permissionsCache()))
+          .thenReturn(upstream)
+
+        val request = new MockHttpServletRequest("GET", "/")
+        request.addHeader(TENANT_ID, "hybrid:someTenant")
+        request.addHeader(DeviceId, "123456")
+        request.addHeader(CONTACT_ID, "123456")
+        request.addHeader(AUTH_TOKEN, "someToken")
+        val chain = mock[FilterChain]
+        val response = new MockHttpServletResponse
+        filter.doWork(request, response, chain)
+
+        response.getStatus shouldBe expected
+        Option(response.getHeader(RETRY_AFTER)) shouldBe Option.when(mapping.retry)("30")
+        upstream.closeCount shouldBe 1
+        Mockito.verifyNoInteractions(chain)
+        Mockito.verify(mockDatastore, Mockito.only()).get(s"${CachePrefix}anysomeTenant123456")
+      }
     }
-
-    List(ValkyrieExpectations(SC_BAD_REQUEST, SC_INTERNAL_SERVER_ERROR),
-         ValkyrieExpectations(SC_UNAUTHORIZED, SC_INTERNAL_SERVER_ERROR),
-         ValkyrieExpectations(SC_FORBIDDEN, SC_INTERNAL_SERVER_ERROR),
-         ValkyrieExpectations(SC_INTERNAL_SERVER_ERROR, SC_BAD_GATEWAY),
-         ValkyrieExpectations(SC_REQUEST_ENTITY_TOO_LARGE, SC_SERVICE_UNAVAILABLE, Map(RETRY_AFTER -> retryTime.toString), Map(RETRY_AFTER -> retryTime.toString)),
-         ValkyrieExpectations(SC_TOO_MANY_REQUESTS, SC_SERVICE_UNAVAILABLE, Map(RETRY_AFTER -> retryTime.toString), Map(RETRY_AFTER -> retryTime.toString)),
-         ValkyrieExpectations(SC_SERVICE_UNAVAILABLE, SC_SERVICE_UNAVAILABLE, Map(RETRY_AFTER -> retryTime.toString), Map(RETRY_AFTER -> retryTime.toString)))
-      .foreach { valkyrie =>
-        it(s"should return ${valkyrie.filterStatusCode} when valkyire gives a ${valkyrie.valkyrieStatusCode} when admin creds are present") {
-          Mockito.when(httpClient.execute(
-            argThat(HC.allOf[HttpUriRequest](
-              hasMethod(HttpGet.METHOD_NAME),
-              hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-              hasHeader("X-Auth-User", HC.equalTo("someUser")),
-              hasHeader(AUTH_TOKEN, HC.equalTo("somePassword"))
-            )),
-            argThat(hasAttribute(
-              CachingHttpClientContext.CACHE_KEY,
-              HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-            ))
-          )).thenReturn(makeResponse(
-            valkyrie.valkyrieStatusCode,
-            EntityBuilder.create()
-              .setText(createValkyrieResponse(devicePermissions("123456", "view_product")))
-              .build(),
-            valkyrie.valkyrieHeaders.view.mapValues(Seq.apply(_)).toMap
-          ))
-
-          val filter: ValkyrieAuthorizationFilter = new ValkyrieAuthorizationFilter(mock[ConfigurationService], httpClientService, mockDatastoreService)
-          filter.configurationUpdated(createGenericValkyrieConfiguration(null))
-
-          val mockServletRequest = new MockHttpServletRequest
-          mockServletRequest.setMethod("GET")
-          mockServletRequest.setServerName("foo.com")
-          mockServletRequest.setServerPort(8080)
-          mockServletRequest.setRequestURI("/")
-          mockServletRequest.addHeader(TENANT_ID, "hybrid:someTenant")
-          mockServletRequest.addHeader(DeviceId, "123456")
-          mockServletRequest.addHeader(CONTACT_ID, "123456")
-
-          val mockFilterChain = mock[FilterChain]
-          val response = new MockHttpServletResponse()
-          filter.doWork(mockServletRequest, response, mockFilterChain)
-
-          response.getStatus shouldBe valkyrie.filterStatusCode
-          valkyrie.filterHeaders.foreach { case (name, value) => response.getHeader(name) shouldBe value }
-        }
-      }
-
-    List(ValkyrieExpectations(SC_BAD_REQUEST, SC_INTERNAL_SERVER_ERROR),
-      ValkyrieExpectations(SC_UNAUTHORIZED, SC_UNAUTHORIZED),
-      ValkyrieExpectations(SC_FORBIDDEN, SC_FORBIDDEN),
-      ValkyrieExpectations(SC_INTERNAL_SERVER_ERROR, SC_BAD_GATEWAY),
-      ValkyrieExpectations(SC_REQUEST_ENTITY_TOO_LARGE, SC_REQUEST_ENTITY_TOO_LARGE, Map(RETRY_AFTER -> retryTime.toString), Map(RETRY_AFTER -> retryTime.toString)),
-      ValkyrieExpectations(SC_TOO_MANY_REQUESTS, SC_TOO_MANY_REQUESTS, Map(RETRY_AFTER -> retryTime.toString), Map(RETRY_AFTER -> retryTime.toString)),
-      ValkyrieExpectations(SC_SERVICE_UNAVAILABLE, SC_SERVICE_UNAVAILABLE, Map(RETRY_AFTER -> retryTime.toString), Map(RETRY_AFTER -> retryTime.toString)))
-      .foreach { valkyrie =>
-        it(s"should return ${valkyrie.filterStatusCode} when valkyire gives a ${valkyrie.valkyrieStatusCode} when admin creds aren't present") {
-          Mockito.when(httpClient.execute(
-            argThat(HC.allOf[HttpUriRequest](
-              hasMethod(HttpGet.METHOD_NAME),
-              hasUri(URI.create("http://foo.com:8080/account/someTenant/permissions/contacts/any/by_contact/123456/effective")),
-              hasHeader(AUTH_TOKEN, HC.equalTo("someToken"))
-            )),
-            argThat(hasAttribute(
-              CachingHttpClientContext.CACHE_KEY,
-              HC.equalTo(CachePrefix + "any" + "someTenant" + "123456")
-            ))
-          )).thenReturn(makeResponse(
-            valkyrie.valkyrieStatusCode,
-            EntityBuilder.create()
-              .setText(createValkyrieResponse(devicePermissions("123456", "view_product")))
-              .build(),
-            valkyrie.valkyrieHeaders.view.mapValues(Seq.apply(_)).toMap
-          ))
-
-          val filter: ValkyrieAuthorizationFilter = new ValkyrieAuthorizationFilter(mock[ConfigurationService], httpClientService, mockDatastoreService)
-          val configuration: ValkyrieAuthorizationConfig = createGenericValkyrieConfiguration(null)
-          configuration.getValkyrieServer.setUsername(null)
-          configuration.getValkyrieServer.setPassword(null)
-          filter.configurationUpdated(configuration)
-
-          val mockServletRequest = new MockHttpServletRequest
-          mockServletRequest.setMethod("GET")
-          mockServletRequest.setServerName("foo.com")
-          mockServletRequest.setServerPort(8080)
-          mockServletRequest.setRequestURI("/")
-          mockServletRequest.addHeader(TENANT_ID, "hybrid:someTenant")
-          mockServletRequest.addHeader(DeviceId, "123456")
-          mockServletRequest.addHeader(CONTACT_ID, "123456")
-          mockServletRequest.addHeader(AUTH_TOKEN, "someToken")
-
-          val mockFilterChain = mock[FilterChain]
-          val response = new MockHttpServletResponse()
-          filter.doWork(mockServletRequest, response, mockFilterChain)
-
-          response.getStatus shouldBe valkyrie.filterStatusCode
-          valkyrie.filterHeaders.foreach { case (name, value) => response.getHeader(name) shouldBe value }
-        }
-      }
   }
 
   def createGenericValkyrieConfiguration(delegation: DelegatingType = null,
@@ -2703,14 +2181,16 @@ class ValkyrieAuthorizationFilterTest extends FunSpec with BeforeAndAfterEach wi
     jsonString.replaceAll( s""""uri"\\s*:\\s*.+,""", s""""uri": $replacement,""")
   }
 
-  def makeResponse(statusCode: Int, entity: HttpEntity = null, headers: Map[String, Seq[String]] = Map.empty): CloseableHttpResponse = {
-    val response = new BasicHttpResponse(HttpVersion.HTTP_1_1, statusCode, null) with CloseableHttpResponse {
-      override def close(): Unit = {}
-    }
+  private class TestResponse(statusCode: Int) extends BasicHttpResponse(HttpVersion.HTTP_1_1, statusCode, null)
+    with CloseableHttpResponse {
+    var closeCount = 0
+    override def close(): Unit = closeCount += 1
+  }
+
+  private def makeResponse(statusCode: Int, entity: HttpEntity, headers: Map[String, Seq[String]] = Map.empty): TestResponse = {
+    val response = new TestResponse(statusCode)
     Option(entity).foreach(response.setEntity)
-    headers.foldLeft(Seq.empty[(String, String)]) { case (aggregate, (headerName, headerValues)) =>
-      aggregate ++ headerValues.map(headerName -> _)
-    }.foreach { case (name, value) => response.addHeader(name, value) }
+    headers.foreach { case (name, values) => values.foreach(response.addHeader(name, _)) }
     response
   }
 }

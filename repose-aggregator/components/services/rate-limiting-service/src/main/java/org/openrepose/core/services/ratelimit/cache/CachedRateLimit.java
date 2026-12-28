@@ -37,21 +37,11 @@ public class CachedRateLimit implements Serializable {
     private long timestamp;
 
     public CachedRateLimit(ConfiguredRatelimit cfg) {
-        this.maxCount = cfg.getValue();
-        this.unit = TimeUnitConverter.fromSchemaTypeToConcurrent(cfg.getUnit()).toMillis(1);
-        this.configId = cfg.getId();
-
-        this.count = 0;
-        this.timestamp = System.currentTimeMillis();
+        this(cfg, 0);
     }
 
     public CachedRateLimit(ConfiguredRatelimit cfg, int count) {
-        this.maxCount = cfg.getValue();
-        this.unit = TimeUnitConverter.fromSchemaTypeToConcurrent(cfg.getUnit()).toMillis(1);
-        this.configId = cfg.getId();
-
-        this.count = count;
-        this.timestamp = System.currentTimeMillis();
+        this(cfg, count, System.currentTimeMillis());
     }
 
     public CachedRateLimit(ConfiguredRatelimit cfg, int count, long timestamp) {

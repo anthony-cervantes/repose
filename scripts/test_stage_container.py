@@ -2,6 +2,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from zipfile import ZipFile
 
 from stage_container import BUNDLES, stage
 
@@ -18,12 +19,15 @@ class StageContainerTest(unittest.TestCase):
         self.write(self.artifacts / "docker/src/docker/resources/ghcr/Dockerfile", b"FROM scratch")
         valve = self.artifacts / "valve"
         self.write(valve / "build/libs/repose.jar", b"jar")
-        self.write(valve / "src/config/scripts/clean-repose-deploy", b"helper")
         self.write(valve / "src/config/filters/container.cfg.xml", b"@docsHome@\n")
         self.write(valve / "src/config/docs/DEPENDENCIES.txt", b"dependencies")
+        self.write(valve / "src/config/docs/ICU-LICENSE.txt", b"Unicode license")
         for name in BUNDLES:
             bundle = self.artifacts / name
-            self.write(bundle / f"build/distributions/{name}-{self.version}.ear", name.encode())
+            archive = bundle / f"build/distributions/{name}-{self.version}.ear"
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            with ZipFile(archive, "w") as ear:
+                ear.writestr(f"lib/repose-core-api-{self.version}.jar", b"api")
             self.write(bundle / f"src/config/filters/{name}.cfg.xml", b"example")
             self.write(bundle / "src/config/docs/DEPENDENCIES.txt", b"dependencies")
 
@@ -36,6 +40,7 @@ class StageContainerTest(unittest.TestCase):
         context = stage(self.root, self.version)
         rootfs = context / "rootfs"
         self.assertEqual((rootfs / "usr/share/repose/repose.jar").read_bytes(), b"jar")
+        self.assertEqual((rootfs / "usr/share/doc/repose/ICU-LICENSE.txt").read_bytes(), b"Unicode license")
         for name in BUNDLES:
             self.assertTrue((rootfs / f"usr/share/repose/filters/{name}-{self.version}.ear").is_file())
             self.assertTrue((rootfs / f"etc/repose/examples/{name}.cfg.xml").is_file())
@@ -51,6 +56,18 @@ class StageContainerTest(unittest.TestCase):
         (self.artifacts / "valve/build/libs/repose.jar").unlink()
         with self.assertRaisesRegex(FileNotFoundError, "repose.jar"):
             stage(self.root, self.version)
+
+    def test_server_and_test_libraries_are_rejected(self):
+        archive = self.artifacts / f"filter-bundle/build/distributions/filter-bundle-{self.version}.ear"
+        for library in (
+            "repose-core-10.1.2", "jetty-server-12", "scala-library-3.10.1",
+            "scala3-library_3-3.10.1", "junit-jupiter-6", "groovy-test-5",
+        ):
+            with self.subTest(library=library):
+                with ZipFile(archive, "w") as ear:
+                    ear.writestr(f"lib/{library}.jar", b"unexpected")
+                with self.assertRaisesRegex(ValueError, library):
+                    stage(self.root, self.version)
 
     def test_duplicate_examples_are_rejected(self):
         self.write(self.artifacts / "filter-bundle/src/config/filters/container.cfg.xml", b"duplicate")

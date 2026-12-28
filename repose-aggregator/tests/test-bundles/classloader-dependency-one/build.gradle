@@ -1,7 +1,0 @@
-dependencies {
-    api "org.scala-lang:scala-library"
-}
-
-dependencyCheck {
-    skip = true
-}

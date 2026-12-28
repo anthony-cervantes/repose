@@ -44,15 +44,6 @@ object Converters {
     }
   }
 
-  implicit def toList(nl : NodeList) : List[Node] = {
-    def nodeList(nl : NodeList, curr : List[Node], i : Int) : List[Node] = {
-      if (i < nl.getLength()) {
-        nodeList(nl, curr ::: List(nl.item(i)), i+1)
-      } else {
-        curr
-      }
-    }
-
-    nodeList(nl, List[Node](), 0)
-  }
+  implicit def toList(nodes: NodeList): List[Node] =
+    List.tabulate(nodes.getLength)(nodes.item)
 }

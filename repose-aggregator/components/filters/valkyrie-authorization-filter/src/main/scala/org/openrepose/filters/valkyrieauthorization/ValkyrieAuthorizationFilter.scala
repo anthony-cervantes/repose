@@ -34,7 +34,7 @@ import jakarta.servlet._
 import jakarta.servlet.http.HttpServletResponse._
 import jakarta.servlet.http.{HttpServletRequest, HttpServletResponse}
 import jakarta.ws.rs.core.HttpHeaders.RETRY_AFTER
-import org.apache.http.client.methods._
+import org.apache.http.client.methods.RequestBuilder
 import org.apache.http.util.EntityUtils
 import org.openrepose.commons.utils.http.CommonHttpHeader.{AUTH_TOKEN, TRACE_GUID}
 import org.openrepose.commons.utils.http.OpenStackServiceHeader.{CONTACT_ID, ROLES, TENANT_ID, TENANT_ROLES_MAP}
@@ -51,12 +51,11 @@ import org.openrepose.filters.valkyrieauthorization.config.DeviceIdMismatchActio
 import org.openrepose.filters.valkyrieauthorization.config._
 import play.api.libs.json._
 
-import scala.Function.tupled
 import scala.annotation.tailrec
 import scala.jdk.CollectionConverters._
 import scala.io.Source
 import scala.language.postfixOps
-import scala.util.{Failure, Success, Try}
+import scala.util.{Failure, Success, Try, Using}
 
 @Named
 class ValkyrieAuthorizationFilter @Inject()(configurationService: ConfigurationService, httpClientService: HttpClientService, datastoreService: DatastoreService)
@@ -95,9 +94,12 @@ class ValkyrieAuthorizationFilter @Inject()(configurationService: ConfigurationS
             httpMethods.contains(HttpMethod.fromValue(httpRequest.getMethod))
         }
       })).getOrElse(Seq.empty[Resource])
-    val translateAccountPermissions: Option[AnyRef] = Option(configuration.getTranslatePermissionsToRoles)
+    val translateAccountPermissions = configuration.getTranslatePermissionsToRoles != null
 
-    def checkHeaders(tenantId: Option[String], contactId: Option[String]): ValkyrieResult = {
+    type HeaderResult = UserInfo | ResponseResult
+    type PermissionResult = UserPermissions | ResponseResult
+
+    def checkHeaders(): HeaderResult = {
       (requestedTenantId, requestedContactId) match {
         case (None, _) => ResponseResult(SC_UNAUTHORIZED, "No tenant ID specified")
         case (Some(tenant), _) if "(hybrid:.*)".r.findFirstIn(tenant).isEmpty =>
@@ -108,7 +110,7 @@ class ValkyrieAuthorizationFilter @Inject()(configurationService: ConfigurationS
       }
     }
 
-    def getPermissions(headerResult: ValkyrieResult): ValkyrieResult = {
+    def getPermissions(headerResult: HeaderResult): PermissionResult = {
       def parsePermissions(input: String): Try[UserPermissions] = {
 
         @tailrec
@@ -145,17 +147,16 @@ class ValkyrieAuthorizationFilter @Inject()(configurationService: ConfigurationS
 
       headerResult match {
         case UserInfo(tenant, contact) =>
-          //  authorize device            || cull list                  || translate account permissions
-          if (requestedDeviceId.isDefined || matchingResources.nonEmpty || translateAccountPermissions.isDefined) {
+          if (requestedDeviceId.isDefined || matchingResources.nonEmpty || translateAccountPermissions) {
             datastoreValue(tenant, contact, "any", configuration.getValkyrieServer, Option(httpRequest.getHeader(AUTH_TOKEN)), _.asInstanceOf[UserPermissions], parsePermissions, tracingHeader)
           } else {
             ResponseResult(SC_OK)
           }
-        case _ => headerResult
+        case response: ResponseResult => response
       }
     }
 
-    def getInventory(userPermissions: ValkyrieResult, checkHeader: ValkyrieResult): ValkyrieResult = {
+    def getInventory(permissions: PermissionResult, header: HeaderResult): PermissionResult = {
       def parseInventory(input: String): Try[DevicePermissions] = {
 
         @tailrec
@@ -183,27 +184,19 @@ class ValkyrieAuthorizationFilter @Inject()(configurationService: ConfigurationS
         }
       }
 
-      userPermissions match {
-        case UserPermissions(deviceRoles, devicePermissions) =>
-          if (!configuration.isEnableBypassAccountAdmin && deviceRoles.contains(AccountAdmin)) {
-            val inventoryResult = checkHeader match {
-              case UserInfo(tenant, contact) =>
-                datastoreValue(tenant, contact, AccountAdmin, configuration.getValkyrieServer, Option(httpRequest.getHeader(AUTH_TOKEN)), _.asInstanceOf[DevicePermissions], parseInventory, tracingHeader)
-              case _ => userPermissions
-            }
-            inventoryResult match {
-              case DevicePermissions(adminPermissions) =>
-                UserPermissions(deviceRoles, devicePermissions ++ adminPermissions)
-              case _ => inventoryResult
-            }
-          } else {
-            userPermissions
+      (permissions, header) match {
+        case (UserPermissions(roles, devices), UserInfo(tenant, contact))
+          if !configuration.isEnableBypassAccountAdmin && roles.contains(AccountAdmin) =>
+          datastoreValue(tenant, contact, AccountAdmin, configuration.getValkyrieServer, Option(httpRequest.getHeader(AUTH_TOKEN)),
+            _.asInstanceOf[DevicePermissions], parseInventory, tracingHeader) match {
+            case DevicePermissions(adminDevices) => UserPermissions(roles, devices ++ adminDevices)
+            case response: ResponseResult => response
           }
-        case _ => userPermissions
+        case _ => permissions
       }
     }
 
-    def authorizeDevice(valkyrieCallResult: ValkyrieResult, deviceIdHeader: Option[String]): ValkyrieResult = {
+    def authorizeDevice(valkyrieCallResult: PermissionResult, deviceIdHeader: Option[String]): PermissionResult = {
       def authorizedFor(method: String)(permission: String): Boolean = {
         permission == "view_product" && Set("GET", "HEAD").contains(method) ||
           permission == "edit_product" ||
@@ -211,7 +204,7 @@ class ValkyrieAuthorizationFilter @Inject()(configurationService: ConfigurationS
           permission == AccountAdmin
       }
 
-      def authorize(deviceId: String, permissions: UserPermissions, method: String): ValkyrieResult = {
+      def authorize(deviceId: String, permissions: UserPermissions, method: String): PermissionResult = {
         val authorizingPermissions = permissions.devicePermissions.getOrElse(deviceId.toInt, Set.empty)
           .filter(authorizedFor(method))
 
@@ -232,15 +225,16 @@ class ValkyrieAuthorizationFilter @Inject()(configurationService: ConfigurationS
       }
     }
 
-    def addRoles(result: ValkyrieResult): ResponseResult = {
-      (result, translateAccountPermissions) match {
-        case (UserPermissions(roles, _), Some(_)) =>
+    def addRoles(result: PermissionResult): ResponseResult = {
+      result match {
+        case UserPermissions(roles, _) if translateAccountPermissions =>
           try {
-            val a = Option(httpRequest.getHeader(TENANT_ROLES_MAP))
-            val b = a.map(jsonHeaderToValue(_).as[Map[String, Set[String]]])
-            val rolesMap = b.getOrElse(Map.empty)
-            val currentRoles = rolesMap.getOrElse(requestedTenantId.get, Set.empty)
-            httpRequest.replaceHeader(TENANT_ROLES_MAP, anyToJsonHeader(rolesMap.updated(requestedTenantId.get, currentRoles ++ roles)))
+            val rolesMap = Option(httpRequest.getHeader(TENANT_ROLES_MAP))
+              .map(jsonHeaderToValue(_).as[Map[String, Set[String]]])
+              .getOrElse(Map.empty)
+            val tenant = requestedTenantId.get
+            val currentRoles = rolesMap.getOrElse(tenant, Set.empty)
+            httpRequest.replaceHeader(TENANT_ROLES_MAP, anyToJsonHeader(rolesMap.updated(tenant, currentRoles ++ roles)))
             roles.foreach(httpRequest.addHeader(ROLES, _))
             ResponseResult(SC_OK)
           } catch {
@@ -248,8 +242,8 @@ class ValkyrieAuthorizationFilter @Inject()(configurationService: ConfigurationS
               logger.error("A problem occurred while trying to parse the tenant to role map.", e)
               ResponseResult(SC_INTERNAL_SERVER_ERROR, e.getMessage)
           }
-        case (UserPermissions(_, _), None) => ResponseResult(SC_OK)
-        case (responseResult: ResponseResult, _) => responseResult
+        case _: UserPermissions => ResponseResult(SC_OK)
+        case response: ResponseResult => response
       }
     }
 
@@ -263,13 +257,12 @@ class ValkyrieAuthorizationFilter @Inject()(configurationService: ConfigurationS
     val preAuthRoles = Option(configuration.getPreAuthorizedRoles)
       .map(_.getRole.asScala)
       .getOrElse(List.empty)
-    val reqAuthRoles = httpRequest.getHeaders(ROLES).asScala.toSeq
-      .foldLeft(List.empty[String])((list: List[String], value: String) => list ++ value.split(","))
+    val reqAuthRoles = httpRequest.getHeaders(ROLES).asScala.flatMap(_.split(","))
 
-    if (preAuthRoles.intersect(reqAuthRoles).nonEmpty) {
+    if (reqAuthRoles.exists(preAuthRoles.contains)) {
       filterChain.doFilter(httpRequest, httpResponse)
     } else {
-      val checkHeader = checkHeaders(requestedTenantId, requestedContactId)
+      val checkHeader = checkHeaders()
       val userPermissions = getPermissions(checkHeader)
       val allPermissions = getInventory(userPermissions, checkHeader)
       val authPermissions = authorizeDevice(allPermissions, requestedDeviceId)
@@ -301,92 +294,67 @@ class ValkyrieAuthorizationFilter @Inject()(configurationService: ConfigurationS
     httpResponse.commitToResponse()
   }
 
-  def datastoreValue(transformedTenant: String,
-                     contactId: String,
-                     callType: String,
-                     valkyrieServer: ValkyrieServer,
-                     authToken: Option[String],
-                     datastoreTransform: java.io.Serializable => ValkyrieResult,
-                     responseParser: String => Try[java.io.Serializable],
-                     tracingHeader: Option[String] = None): ValkyrieResult = {
-    def tryValkyrieCall(): Try[CloseableHttpResponse] = {
-      val requestTracingHeader = tracingHeader.map(guid => Map(TRACE_GUID -> guid)).getOrElse(Map())
-      val uri = if (callType.equals(AccountAdmin)) {
-        s"/account/$transformedTenant/inventory"
-      } else {
-        s"/account/$transformedTenant/permissions/contacts/$callType/by_contact/$contactId/effective"
-      }
-      (Option(valkyrieServer.getUsername), Option(valkyrieServer.getPassword)) match {
-        case (Some(username), Some(password)) =>
-          val requestHeaders = Map("X-Auth-User" -> username, "X-Auth-Token" -> password) ++ requestTracingHeader
-          val requestBuilder = RequestBuilder.get(valkyrieServer.getUri + uri)
-          requestHeaders.foreach { case (name, value) => requestBuilder.addHeader(name, value) }
-          val request = requestBuilder.build()
+  def datastoreValue[T <: ValkyrieResult](transformedTenant: String,
+                                          contactId: String,
+                                          callType: String,
+                                          valkyrieServer: ValkyrieServer,
+                                          authToken: Option[String],
+                                          datastoreTransform: java.io.Serializable => T,
+                                          responseParser: String => Try[java.io.Serializable],
+                                          tracingHeader: Option[String] = None): T | ResponseResult = {
+    val key = cacheKey(callType, transformedTenant, contactId)
+    Option(datastore.get(key)) match {
+      case Some(value) => datastoreTransform(value)
+      case None =>
+        val path = if (callType == AccountAdmin) {
+          s"/account/$transformedTenant/inventory"
+        } else {
+          s"/account/$transformedTenant/permissions/contacts/$callType/by_contact/$contactId/effective"
+        }
+        val request = RequestBuilder.get(valkyrieServer.getUri + path)
+        val admin = valkyrieServer.getUsername != null && valkyrieServer.getPassword != null
+        if (admin) {
+          request.addHeader("X-Auth-User", valkyrieServer.getUsername)
+          request.addHeader(AUTH_TOKEN, valkyrieServer.getPassword)
+        } else {
+          authToken.foreach(request.addHeader(AUTH_TOKEN, _))
+        }
+        tracingHeader.foreach(request.addHeader(TRACE_GUID, _))
 
-          val cacheContext = CachingHttpClientContext.create()
-            .setCacheKey(cacheKey(callType, transformedTenant, contactId))
-
-          Try(httpClient.execute(request, cacheContext))
-        case _ =>
-          val requestHeaders = authToken.map(token => Map(AUTH_TOKEN -> token)).getOrElse(Map.empty) ++ requestTracingHeader
-          val requestBuilder = RequestBuilder.get(valkyrieServer.getUri + uri)
-          requestHeaders.foreach { case (name, value) => requestBuilder.addHeader(name, value) }
-          val request = requestBuilder.build()
-
-          val cacheContext = CachingHttpClientContext.create()
-            .setCacheKey(cacheKey(callType, transformedTenant, contactId))
-
-          Try(httpClient.execute(request, cacheContext))
-      }
-    }
-
-    def valkyrieAuthorize(): ValkyrieResult = {
-      tryValkyrieCall() match {
-        case Success(response) =>
-          val responseBody = EntityUtils.toString(response.getEntity)
-          if (response.getStatusLine.getStatusCode == SC_OK) {
-            responseParser(responseBody) match {
-              case Success(values) =>
-                datastore.put(cacheKey(callType, transformedTenant, contactId), values, configuration.getCacheTimeoutMillis, TimeUnit.MILLISECONDS)
-                datastoreTransform(values)
-              case Failure(x) => ResponseResult(SC_BAD_GATEWAY, x.getMessage) //JSON Parsing failure
-            }
+        val context = CachingHttpClientContext.create().setCacheKey(key)
+        Using(httpClient.execute(request.build(), context)) { response =>
+          val status = response.getStatusLine.getStatusCode
+          if (status == SC_OK) {
+            Right(Option(response.getEntity).fold("")(EntityUtils.toString(_)))
           } else {
-            val retryTime = response.getHeaders(RETRY_AFTER).map(_.getValue).headOption
-            (Option(configuration.getValkyrieServer.getUsername), Option(configuration.getValkyrieServer.getPassword)) match {
-              //admin creds
-              case (Some(_), Some(_)) =>
-                response.getStatusLine.getStatusCode match {
-                  case SC_BAD_REQUEST => ResponseResult(SC_INTERNAL_SERVER_ERROR, "Valkyrie rejected the request for being bad")
-                  case SC_UNAUTHORIZED => ResponseResult(SC_INTERNAL_SERVER_ERROR, "Valkyrie said the credentials weren't authorized")
-                  case SC_FORBIDDEN => ResponseResult(SC_INTERNAL_SERVER_ERROR, "Valkyrie said the credentials were forbidden")
-                  case SC_INTERNAL_SERVER_ERROR => ResponseResult(SC_BAD_GATEWAY, "Valkyrie failed for an unspecified reason")
-                  case SC_REQUEST_ENTITY_TOO_LARGE | SC_TOO_MANY_REQUESTS | SC_SERVICE_UNAVAILABLE => ResponseResult(SC_SERVICE_UNAVAILABLE, "Valkyrie rate limited the request", retryTime)
-                  case statusCode => ResponseResult(SC_BAD_GATEWAY, s"Valkyrie returned a $statusCode")
-                }
-              //user token
-              case _ =>
-                response.getStatusLine.getStatusCode match {
-                  case SC_BAD_REQUEST => ResponseResult(SC_INTERNAL_SERVER_ERROR, "Valkyrie rejected the request for being bad")
-                  case SC_UNAUTHORIZED => ResponseResult(SC_UNAUTHORIZED, "Valkyrie said the user was unauthorized")
-                  case SC_FORBIDDEN => ResponseResult(SC_FORBIDDEN, "Valkyrie said the user was forbidden")
-                  case SC_INTERNAL_SERVER_ERROR => ResponseResult(SC_BAD_GATEWAY, "Valkyrie failed for an unspecified reason")
-                  case SC_REQUEST_ENTITY_TOO_LARGE => ResponseResult(SC_REQUEST_ENTITY_TOO_LARGE, "Valkyrie rate limited the request", retryTime)
-                  case SC_TOO_MANY_REQUESTS => ResponseResult(SC_TOO_MANY_REQUESTS, "Valkyrie rate limited the request", retryTime)
-                  case SC_SERVICE_UNAVAILABLE => ResponseResult(SC_SERVICE_UNAVAILABLE, "Valkyrie rate limited the request", retryTime)
-                  case statusCode => ResponseResult(SC_BAD_GATEWAY, s"Valkyrie returned a $statusCode")
-                }
-            }
+            EntityUtils.consume(response.getEntity)
+            val retry = Option(response.getFirstHeader(RETRY_AFTER)).map(_.getValue)
+            Left(translateError(status, admin, retry))
           }
-        case Failure(exception) =>
-          ResponseResult(SC_BAD_GATEWAY, s"Unable to communicate with Valkyrie: ${exception.getMessage}")
-      }
+        } match {
+          case Failure(e) => ResponseResult(SC_BAD_GATEWAY, s"Unable to communicate with Valkyrie: ${e.getMessage}")
+          case Success(Left(error)) => error
+          case Success(Right(body)) =>
+            responseParser(body) match {
+              case Success(values) =>
+                datastore.put(key, values, configuration.getCacheTimeoutMillis, TimeUnit.MILLISECONDS)
+                datastoreTransform(values)
+              case Failure(e) => ResponseResult(SC_BAD_GATEWAY, e.getMessage)
+            }
+        }
     }
+  }
 
-    Option(datastore.get(cacheKey(callType, transformedTenant, contactId))) match {
-      case Some(x) => datastoreTransform(x)
-      case None => valkyrieAuthorize()
-    }
+  private def translateError(status: Int, admin: Boolean, retry: Option[String]): ResponseResult = status match {
+    case SC_BAD_REQUEST => ResponseResult(SC_INTERNAL_SERVER_ERROR, "Valkyrie rejected the request for being bad")
+    case SC_UNAUTHORIZED if admin => ResponseResult(SC_INTERNAL_SERVER_ERROR, "Valkyrie said the credentials weren't authorized")
+    case SC_FORBIDDEN if admin => ResponseResult(SC_INTERNAL_SERVER_ERROR, "Valkyrie said the credentials were forbidden")
+    case SC_UNAUTHORIZED => ResponseResult(status, "Valkyrie said the user was unauthorized")
+    case SC_FORBIDDEN => ResponseResult(status, "Valkyrie said the user was forbidden")
+    case SC_INTERNAL_SERVER_ERROR => ResponseResult(SC_BAD_GATEWAY, "Valkyrie failed for an unspecified reason")
+    case SC_REQUEST_ENTITY_TOO_LARGE | SC_TOO_MANY_REQUESTS | SC_SERVICE_UNAVAILABLE =>
+      ResponseResult(if (admin) SC_SERVICE_UNAVAILABLE else status, "Valkyrie rate limited the request", retry)
+    case _ => ResponseResult(SC_BAD_GATEWAY, s"Valkyrie returned a $status")
   }
 
   def cacheKey(typeOfCall: String, transformedTenant: String, contactId: String): String = {

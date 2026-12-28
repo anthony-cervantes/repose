@@ -19,20 +19,15 @@
  */
 package features.filters.herp
 
-import groovy.json.JsonSlurper
 import org.joda.time.DateTime
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
 import org.openrepose.framework.test.mocks.MockIdentityV3Service
 import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
 
-/**
- * Created by jennyvo on 1/12/15.
- */
 @Tag("scaffold.category.Filters")
-class HerpWithIdentityV3Test extends ReposeValveTest {
+class HerpWithIdentityV3Test extends HerpLogSpec {
     def static originEndpoint
     def static identityEndpoint
     def static MockIdentityV3Service fakeIdentityV3Service
@@ -52,11 +47,8 @@ class HerpWithIdentityV3Test extends ReposeValveTest {
                 'identity service', null, fakeIdentityV3Service.handler)
     }
 
-
     def "When using herp filter with identity V3 filter the set of headers include projectId will be added to log"() {
         given:
-        List listattr = ["GUI", "ServiceCode", "Region", "DataCenter", "Timestamp", "Request", "Method", "URL", "Parameters",
-                         "UserName", "ImpersonatorName", "ProjectID", "Role", "UserAgent", "Response", "Code", "Message"]
         reposeLogSearch.cleanLog()
 
         when: "I send a GET request to Repose with an X-Subject-Token header"
@@ -70,14 +62,10 @@ class HerpWithIdentityV3Test extends ReposeValveTest {
         }
         MessageChain mc = deproxy.makeRequest(url: reposeEndpoint, method: 'GET', headers: ['X-Subject-Token': fakeIdentityV3Service.client_token])
 
-        String logLine = reposeLogSearch.searchByString("INFO  highly-efficient-record-processor")
-        String jsonpart = logLine.substring(logLine.indexOf("{"))
-        def slurper = new JsonSlurper()
-        def result = slurper.parseText(jsonpart)
+        def result = readRecord()
 
         then:
         mc.receivedResponse.code == "200"
-        checkAttribute(jsonpart, listattr)
         result.ServiceCode == "repose"
         result.Region == "USA"
         result.DataCenter == "DFW"
@@ -91,8 +79,6 @@ class HerpWithIdentityV3Test extends ReposeValveTest {
 
     def "when client failed to authenticate, the auth filter failed before get to herp"() {
         given:
-        List listattr = ["GUI", "ServiceCode", "Region", "DataCenter", "Timestamp", "Request", "Method", "URL", "Parameters",
-                         "UserName", "ImpersonatorName", "ProjectID", "Role", "UserAgent", "Response", "Code", "Message"]
         reposeLogSearch.cleanLog()
         fakeIdentityV3Service.with {
             client_domainid = 11111
@@ -105,7 +91,6 @@ class HerpWithIdentityV3Test extends ReposeValveTest {
             tokenId, request ->
                 new Response(404, null, null, fakeIdentityV3Service.identityFailureAuthJsonRespTemplate)
         }
-
 
         when: "User passes a request through repose"
         MessageChain mc = deproxy.makeRequest(
@@ -121,17 +106,5 @@ class HerpWithIdentityV3Test extends ReposeValveTest {
         mc.receivedResponse.code == "401"
         mc.receivedResponse.headers.getFirstValue("WWW-Authenticate") == "Keystone uri=http://" + identityEndpoint.hostname + ":" + properties.identityPort
         !reposeLogSearch.searchByString("INFO  highly-efficient-record-processor")
-    }
-
-    // Check all required attributes in the log
-    private boolean checkAttribute(String jsonpart, List listattr) {
-        boolean check = true
-        for (attr in listattr) {
-            if (!jsonpart.contains(attr)) {
-                check = false
-                break
-            }
-        }
-        return check
     }
 }

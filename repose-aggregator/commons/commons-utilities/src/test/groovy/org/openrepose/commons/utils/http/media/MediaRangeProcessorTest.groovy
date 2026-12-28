@@ -22,8 +22,6 @@ package org.openrepose.commons.utils.http.media
 import org.openrepose.commons.utils.http.header.HeaderValue
 import org.openrepose.commons.utils.http.header.HeaderValueImpl
 import spock.lang.Specification
-import spock.lang.Unroll
-
 
 class MediaRangeProcessorTest extends Specification {
 

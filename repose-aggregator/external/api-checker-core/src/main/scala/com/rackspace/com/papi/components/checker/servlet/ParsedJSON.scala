@@ -15,8 +15,6 @@
  */
 package com.rackspace.com.papi.components.checker.servlet
 
-import jakarta.servlet.http.HttpServletRequest
-
 import com.rackspace.com.papi.components.checker.servlet.RequestAttributes._
 
 import com.fasterxml.jackson.databind.JsonNode

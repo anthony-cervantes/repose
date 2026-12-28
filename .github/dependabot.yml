@@ -10,6 +10,10 @@ updates:
       time: "09:00"
       timezone: Etc/UTC
     open-pull-requests-limit: 5
+    # These releases select Play JSON 3.1 milestones M9 and M10, respectively.
+    ignore:
+      - dependency-name: "org.gnieh:diffson-play-json_3"
+        versions: ["4.7.0", "4.7.1"]
     groups:
       gradle-minor-patch:
         patterns: ["*"]

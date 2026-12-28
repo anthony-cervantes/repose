@@ -19,502 +19,83 @@
  */
 package features.filters.ratelimiting
 
-import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
+import spock.lang.Tag
 
 @Tag("scaffold.category.Filters")
 class CaptureGroupsTest extends ReposeValveTest {
-
     def setupSpec() {
-
         deproxy = new Deproxy()
         deproxy.addEndpoint(properties.targetPort)
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/ratelimiting/capturegroups", params)
-        repose.start(killOthersBeforeStarting: false,
-                waitOnJmxAfterStarting: false)
+        def params = properties.defaultTemplateParams
+        repose.configurationProvider.applyConfigs('common', params)
+        repose.configurationProvider.applyConfigs('features/filters/ratelimiting/capturegroups', params)
+        repose.start()
         repose.waitForNon500FromUrl(reposeEndpoint)
     }
 
-    def "Requests to urls with different captured values should go into separate buckets"() {
-
-        given:
-
-        def mc
-        String url1 = "$reposeEndpoint/servers/abc/instances/123"
-        String url2 = "$reposeEndpoint/servers/abc/instances/456"
-        String url3 = "$reposeEndpoint/servers/def/instances/123"
-        String url4 = "$reposeEndpoint/servers/def/instances/456"
-        def headers = ['X-PP-User': 'user1', 'X-PP-Groups': 'group']
-
-
-        when: "we make one request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a second request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a third request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
-
-
-
-        when: "we make one request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a second request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a third request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
-
-
-
-        when: "we make one request to the third url"
-        mc = deproxy.makeRequest(url: url3, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a second request to the third url"
-        mc = deproxy.makeRequest(url: url3, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a third request to the third url"
-        mc = deproxy.makeRequest(url: url3, headers: headers)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
-
-
-
-        when: "we make one request to the fourth url"
-        mc = deproxy.makeRequest(url: url4, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a second request to the fourth url"
-        mc = deproxy.makeRequest(url: url4, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a third request to the fourth url"
-        mc = deproxy.makeRequest(url: url4, headers: headers)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
+    private void verifyRequests(String user, String path, List<String> expected, String group = 'group') {
+        def headers = ['X-PP-User': user, 'X-PP-Groups': group]
+        expected.each { status ->
+            def call = deproxy.makeRequest(url: "$reposeEndpoint$path", headers: headers)
+            assert call.receivedResponse.code == status
+            assert call.handlings.size() == (status == '200' ? 1 : 0)
+        }
     }
 
-    def "Captured values should make no difference when concatenated"() {
-
-        given:
-
-        // the uri-regex is "/servers/(.+)/instances/(.+)"
-        // if requests have different values for the captured part of the path,
-        // they should be considered separately, and not affect each other,
-        // even if they have the same combined string value when appended
-
-        def mc
-        String url1 = "$reposeEndpoint/servers/abc/instances/def"    // abc + def = abcdef
-        String url2 = "$reposeEndpoint/servers/abcde/instances/f"    // abcde + f = abcdef
-        def headers = ['X-PP-User': 'user2', 'X-PP-Groups': 'group']
-
-
-        when: "we make one request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-
-        when: "we make a second request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-
-        when: "we make one request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-
-        when: "we make a second request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-
-        then:
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-
-        when: "we make a third request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
-
-
-        when: "we make a third request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
+    def "different captured values have independent limits"() {
+        expect:
+        ['abc', 'def'].each { server ->
+            ['123', '456'].each { instance ->
+                verifyRequests('user1', "/servers/$server/instances/$instance", ['200', '200', '413'])
+            }
+        }
     }
 
-    def "Order of captured values should make no difference when concatenated"() {
+    def "the rate limit key preserves capture #property"() {
+        expect:
+        verifyRequests(user, first, ['200', '200'])
+        verifyRequests(user, second, ['200', '200'])
+        verifyRequests(user, first, ['413'])
+        verifyRequests(user, second, ['413'])
 
-        given:
-
-        def mc
-        String url1 = "$reposeEndpoint/servers/abc/instances/def"
-        String url2 = "$reposeEndpoint/servers/def/instances/abc"
-        def headers = ['X-PP-User': 'user8', 'X-PP-Groups': 'group']
-
-
-        when: "we make one request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-
-        when: "we make a second request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-
-        when: "we make one request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-
-        when: "we make a second request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-
-        then:
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-
-        when: "we make a third request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
-
-
-        when: "we make a third request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
+        where:
+        property     | user    | first                        | second
+        'boundaries' | 'user2' | '/servers/abc/instances/def' | '/servers/abcde/instances/f'
+        'order'      | 'user8' | '/servers/abc/instances/def' | '/servers/def/instances/abc'
     }
 
-    def "Separate users should have separate buckets"() {
-
-        given:
-
-        def mc
-        String url = "$reposeEndpoint/servers/abc/instances/123"
-        def headers1 = ['X-PP-User': 'user3', 'X-PP-Groups': 'group']
-        def headers2 = ['X-PP-User': 'user4', 'X-PP-Groups': 'group']
-
-
-        when: "we make one request as the first user"
-        mc = deproxy.makeRequest(url: url, headers: headers1)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a second request as the first user"
-        mc = deproxy.makeRequest(url: url, headers: headers1)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a third request as the first user"
-        mc = deproxy.makeRequest(url: url, headers: headers1)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
-
-
-
-        when: "we make one request as the second user"
-        mc = deproxy.makeRequest(url: url, headers: headers2)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a second request as the second user"
-        mc = deproxy.makeRequest(url: url, headers: headers2)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a third request as the second user"
-        mc = deproxy.makeRequest(url: url, headers: headers2)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
+    def "two users have separate limits for the same resource"() {
+        expect:
+        ['user3', 'user4'].each { user ->
+            verifyRequests(user, '/servers/abc/instances/123', ['200', '200', '413'])
+        }
     }
 
-    def "A pattern with no capture groups () should use the pattern as the key"() {
-
-        given:
-
-        def mc
-        String url1 = "$reposeEndpoint/objects/abc/things/123"
-        String url2 = "$reposeEndpoint/objects/def/things/456"
-        def headers = ['X-PP-User': 'user5', 'X-PP-Groups': 'no-captures']
-
-
-        when: "we make one request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a second request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a third request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
-
-
-
-        when: "we make one request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-        then: "it should be block as well"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
+    def "without captures the entire pattern shares one limit"() {
+        expect:
+        verifyRequests('user5', '/objects/abc/things/123', ['200', '200', '413'], 'no-captures')
+        verifyRequests('user5', '/objects/def/things/456', ['413'], 'no-captures')
     }
 
-    def "Limits in separate <limit>s should get separate buckets"() {
-
-        given:
-
-        def mc
-        String url1 = "$reposeEndpoint/v1/abc/servers"
-        String url2 = "$reposeEndpoint/v2/abc/images"
-        String url3 = "$reposeEndpoint/v1/def/servers"
-        String url4 = "$reposeEndpoint/v2/def/images"
-        def headers = ['X-PP-User': 'user7', 'X-PP-Groups': 'separate-limits']
-
-
-        when: "we make one request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a second request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a third request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
-
-
-
-        when: "we make one request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a second request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a third request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
-
-
-
-        when: "we make one request to the third url"
-        mc = deproxy.makeRequest(url: url3, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a second request to the third url"
-        mc = deproxy.makeRequest(url: url3, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a third request to the third url"
-        mc = deproxy.makeRequest(url: url3, headers: headers)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
-
-
-
-        when: "we make one request to the fourth url"
-        mc = deproxy.makeRequest(url: url4, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a second request to the fourth url"
-        mc = deproxy.makeRequest(url: url4, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a third request to the fourth url"
-        mc = deproxy.makeRequest(url: url4, headers: headers)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
+    def "different limits keep identical captures separate"() {
+        expect:
+        ['abc', 'def'].each { id ->
+            verifyRequests('user7', "/v1/$id/servers", ['200', '200', '413'], 'separate-limits')
+            verifyRequests('user7', "/v2/$id/images", ['200', '200', '413'], 'separate-limits')
+        }
     }
 
-    @Tag("scaffold.category.Bug")
-    def "Requests to an url and a percent-encoded equivalent form of that url should go into the same bucket"() {
+    // D-16373, RFC 3986 sections 2.1 and 2.3
+    def "equivalent paths share a limit across #encoding"() {
+        expect:
+        verifyRequests(user, first, ['200', '200', '413'])
+        verifyRequests(user, equivalent, ['413'])
 
-        // DEFECT: D-16373
-        // rfc 3986 § 2.3: "URIs that differ in the replacement of an
-        // unreserved character with its corresponding percent-encoded
-        // US-ASCII octet are equivalent: they identify the same resource."
-
-        given:
-
-        def mc
-        String url1 = "$reposeEndpoint/servers/abc/instances/123"
-        String url2 = "$reposeEndpoint/servers/abc/instances/%31%32%33"
-        def headers = ['X-PP-User': 'user9', 'X-PP-Groups': 'group']
-
-
-        when: "we make one request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a second request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a third request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
-
-
-
-        when: "we make one request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
-
-
-    }
-
-    @Tag("scaffold.category.Bug")
-    def "Capitalization of hex digits in percent-encoded octets should be treated as equivalent"() {
-
-        // DEFECT: D-16373
-        // rfc 3986 § 2.1: "The uppercase hexadecimal digits 'A' through 'F'
-        // are equivalent to the lowercase digits 'a' through 'f',
-        // respectively.  If two URIs differ only in the case of hexadecimal
-        // digits used in percent-encoded octets, they are equivalent."
-
-        given:
-
-        def mc
-        String url1 = "$reposeEndpoint/servers/%6a%6b%6c/instances/123"  //  /servers/jkl/instances/123
-        String url2 = "$reposeEndpoint/servers/%6A%6B%6C/instances/123"
-        def headers = ['X-PP-User': 'user10', 'X-PP-Groups': 'group']
-
-
-        when: "we make one request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a second request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should make it to the origin service"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-
-        when: "we make a third request to the first url"
-        mc = deproxy.makeRequest(url: url1, headers: headers)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
-
-
-
-        when: "we make one request to the second url"
-        mc = deproxy.makeRequest(url: url2, headers: headers)
-        then: "it should be blocked"
-        mc.receivedResponse.code == "413"
-        mc.handlings.size() == 0
-
+        where:
+        encoding                | user     | first                              | equivalent
+        'unreserved characters' | 'user9'  | '/servers/abc/instances/123'       | '/servers/abc/instances/%31%32%33'
+        'hex digit case'        | 'user10' | '/servers/%6a%6b%6c/instances/123' | '/servers/%6A%6B%6C/instances/123'
     }
 }

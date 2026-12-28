@@ -29,7 +29,7 @@ import java.util.Optional
 import com.codahale.metrics.MetricRegistry
 import jakarta.servlet._
 import jakarta.servlet.http.HttpServletResponse._
-import org.apache.http.{HttpVersion, ProtocolVersion}
+import org.apache.http.HttpVersion
 import org.apache.http.client.methods.{CloseableHttpResponse, HttpUriRequest}
 import org.apache.http.message.BasicHttpResponse
 import org.apache.http.protocol.HttpContext

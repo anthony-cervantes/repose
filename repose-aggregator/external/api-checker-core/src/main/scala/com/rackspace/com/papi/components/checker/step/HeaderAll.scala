@@ -25,11 +25,8 @@ import com.rackspace.com.papi.components.checker.util.HeaderUtil._
 
 import com.rackspace.com.papi.components.checker.util.TenantUtil._
 
-import org.xml.sax.SAXParseException
-
 import scala.util.matching.Regex
 import scala.annotation.tailrec
-
 
 class HeaderAll(id : String, label : String, val name : String, val valueTypes : Option[List[QName]],
                 schema : Option[Schema], val value : Option[Regex], val message : Option[String],

@@ -29,6 +29,8 @@ import org.openrepose.core.services.datastore.distributed.RemoteBehavior;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.URISyntaxException;
 
 public class CacheRequest {
 
@@ -64,16 +66,17 @@ public class CacheRequest {
     }
 
     public static String urlFor(InetSocketAddress remoteEndpoint, String key, boolean useHttps) {
-        // This originally used StringBuilder, but the byte code was the same as straight concatenation in this case.
-        // So, for clarity, concatenation was used.
-        // Refer to the following for a complete explanation:
-        //  - http://www.pellegrino.link/2015/08/22/string-concatenation-with-java-8.html
-        return "http" + (useHttps ? "s" : "") + "://" + remoteEndpoint.getAddress().getHostAddress() + ":" + remoteEndpoint.getPort() + CACHE_URI_PATH + key;
+        return urlFor(remoteEndpoint, useHttps) + key;
     }
 
     public static String urlFor(InetSocketAddress remoteEndpoint, boolean useHttps) {
-        // This too originally used StringBuilder.
-        return "http" + (useHttps ? "s" : "") + "://" + remoteEndpoint.getAddress().getHostAddress() + ":" + remoteEndpoint.getPort() + CACHE_URI_PATH;
+        // The TLS certificate identifies the configured host, which may differ from its resolved address.
+        try {
+            return new URI(useHttps ? "https" : "http", null, remoteEndpoint.getHostString(),
+                    remoteEndpoint.getPort(), CACHE_URI_PATH, null, null).toASCIIString();
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("Invalid datastore endpoint: " + remoteEndpoint, e);
+        }
     }
 
     public static RemoteBehavior getRequestedRemoteBehavior(HttpServletRequest request) {

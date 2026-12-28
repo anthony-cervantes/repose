@@ -29,11 +29,9 @@ import org.openrepose.core.services.reporting.metrics.MetricsService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.File;
-import java.net.MalformedURLException;
-import java.net.URL;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 /**
  * This class uses the <a href="http://en.wikipedia.org/wiki/Factory_method_pattern">factory pattern</a> to construct
@@ -46,12 +44,10 @@ public class ApiValidatorHandlerFactory implements UpdateListener<ValidatorConfi
     private static final Logger LOG = LoggerFactory.getLogger(ApiValidatorHandlerFactory.class);
     private final ConfigurationService configurationService;
     private final ApiValidatorWadlListener wadlListener;
-    private final Object wadlLock = new Object();
-    private final Object configLock = new Object();
     private final String configRoot;
     private final String config;
     private final Optional<MetricsService> metricsService;
-    private ValidatorConfiguration validatorConfiguration;
+    private boolean destroyed;
     private ValidatorInfo defaultValidator;
     private List<ValidatorInfo> validators;
     private volatile boolean initialized = false;
@@ -70,24 +66,26 @@ public class ApiValidatorHandlerFactory implements UpdateListener<ValidatorConfi
         this.wadlListener = new ApiValidatorWadlListener();
     }
 
-    public ApiValidatorHandler buildHandler() {
-        synchronized (configLock) {
-            initialize();
-            if (!initialized) {
-                return null;
-            }
-            return new ApiValidatorHandler(defaultValidator, validators, multiRoleMatch, delegatingMode, metricsService);
-        }
+    public synchronized ApiValidatorHandler buildHandler() {
+        return initialized ? new ApiValidatorHandler(defaultValidator, validators, multiRoleMatch, delegatingMode, metricsService) : null;
     }
 
     @Override
-    public void configurationUpdated(ValidatorConfiguration configurationObject) {
-        synchronized (configLock) {
-            validatorConfiguration = configurationObject;
-            unsubscribeAllWadlListeners();
-            initialize();
-            initialized = true;
+    public synchronized void configurationUpdated(ValidatorConfiguration configuration) {
+        if (destroyed) {
+            return;
         }
+        clearValidators();
+        ValidatorConfigurator configured = new ValidatorConfigurator(configuration, configRoot, config);
+        multiRoleMatch = configuration.isMultiRoleMatch();
+        defaultValidator = configured.getDefaultValidator();
+        validators = configured.getValidators();
+        delegatingMode = configuration.getDelegating() != null;
+
+        // A WADL update refreshes every validator using that resource.
+        wadls().forEach(wadl ->
+                configurationService.subscribeTo("api-validator", wadl, wadlListener, new GenericResourceConfigurationParser()));
+        initialized = true;
     }
 
     @Override
@@ -95,53 +93,22 @@ public class ApiValidatorHandlerFactory implements UpdateListener<ValidatorConfi
         return initialized;
     }
 
-    private void initialize() {
-        synchronized (wadlLock) {
-            if (initialized || validatorConfiguration == null) {
-                return;
-            }
-
-            ValidatorConfigurator validatorConfigurator = new ValidatorConfigurator(validatorConfiguration, configRoot, config);
-
-            multiRoleMatch = validatorConfiguration.isMultiRoleMatch();
-            defaultValidator = validatorConfigurator.getDefaultValidator();
-            validators = validatorConfigurator.getValidators();
-            delegatingMode = validatorConfiguration.getDelegating() != null;
-
-            for (ValidatorInfo validator : validators) {
-                LOG.debug("Adding listener for {} : {}", validator.getName(), validator.getUri());
-                addWadlListener(validator.getUri());
-            }
-
-            initialized = true;
-        }
+    synchronized void destroy() {
+        destroyed = true;
+        clearValidators();
     }
 
-    private void addWadlListener(String wadl) {
-        if (wadl == null) {
-            return;
-        }
-        //TODO: what if it's already subscribed? How do we know this?
-        LOG.info("Watching WADL: " + wadl);
-        configurationService.subscribeTo("api-validator", wadl, wadlListener, new GenericResourceConfigurationParser());
+    private Stream<String> wadls() {
+        return validators.stream().map(ValidatorInfo::getUri).filter(StringUtils::isNotBlank).distinct();
     }
 
-    private void unsubscribeAllWadlListeners() {
-        synchronized (wadlLock) {
-            initialized = false;
-            if (validators == null) {
-                return;
-            }
-
-            for (ValidatorInfo info : validators) {
-                if (StringUtils.isNotBlank(info.getUri())) {
-                    configurationService.unsubscribeFrom(info.getUri(), wadlListener);
-                }
-                if (info.getValidator() != null) {
-                    LOG.debug("DESTROYING VALIDATOR: {}", info.getName());
-                    info.getValidator().destroy();
-                }
-            }
+    private void clearValidators() {
+        initialized = false;
+        if (validators != null) {
+            wadls().forEach(wadl -> configurationService.unsubscribeFrom(wadl, wadlListener));
+            validators.forEach(ValidatorInfo::retire);
+            validators = null;
+            defaultValidator = null;
         }
     }
 
@@ -153,28 +120,14 @@ public class ApiValidatorHandlerFactory implements UpdateListener<ValidatorConfi
         this.validators = validators;
     }
 
-    String getWadlPath(String uri) {
-        return new File(configRoot, uri).toURI().toString();
-    }
-
     public class ApiValidatorWadlListener implements UpdateListener<ConfigurationResource> {
-        private boolean isInitialized = false;
-
-        private String getNormalizedPath(String uri) {
-            String path = uri;
-            try {
-                path = new URL(uri).toString();
-            } catch (MalformedURLException ex) {
-                LOG.warn("Invalid URL: " + uri, ex);
-            }
-            return path;
-        }
+        private volatile boolean isInitialized;
 
         @Override
         public void configurationUpdated(ConfigurationResource config) {
             LOG.info("WADL file changed: " + config.name());
 
-            synchronized (wadlLock) {
+            synchronized (ApiValidatorHandlerFactory.this) {
                 if (validators == null) {
                     return;
                 }
@@ -183,7 +136,7 @@ public class ApiValidatorHandlerFactory implements UpdateListener<ValidatorConfi
 
                 for (ValidatorInfo info : validators) {
                     LOG.debug("Checking config for validator: {}", info.getName());
-                    if (info.getUri() != null && getNormalizedPath(info.getUri()).equals(config.name())) {
+                    if (config.name().equals(info.getUri())) {
                         LOG.debug("REINIT validator: {}", info.getName());
                         allReloadedWADL = info.reinitValidator() && allReloadedWADL;
                         validatorForWADLFound = true;
@@ -193,8 +146,8 @@ public class ApiValidatorHandlerFactory implements UpdateListener<ValidatorConfi
                 if (!validatorForWADLFound) {
                     LOG.debug("Didn't match a particular config, so reinit *all* the validators");
                     for (ValidatorInfo info : validators) {
-                        LOG.debug("REINIT valdiator: {}", info.getName());
-                        info.reinitValidator();
+                        LOG.debug("REINIT validator: {}", info.getName());
+                        allReloadedWADL = info.reinitValidator() && allReloadedWADL;
                     }
                 }
 

@@ -20,47 +20,13 @@
 package features.filters.valkyrie
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.openrepose.framework.test.mocks.MockValkyrie
-import org.rackspace.deproxy.Deproxy
 
 import java.util.concurrent.TimeUnit
 
-/**
- * Update on 01/28/15
- *  - replace client-auth with keystone-v2
- */
 @Tag("scaffold.category.Filters")
-class TransitionGoodToBadConfigsTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static valkyrieEndpoint
-
-    def static MockIdentityV2Service fakeIdentityService
-    def static MockValkyrie fakeValkyrie
-    def static Map params = [:]
-
-    def static random = new Random()
-
+class TransitionGoodToBadConfigsTest extends ValkyrieSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-
-        params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie/accountadmin/enablebypass", params);
-
-        repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityService = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service', null, fakeIdentityService.handler)
-        fakeIdentityService.checkTokenValid = true
-
-        fakeValkyrie = new MockValkyrie(properties.valkyriePort)
-        valkyrieEndpoint = deproxy.addEndpoint(properties.valkyriePort, 'valkyrie service', null, fakeValkyrie.handler)
+        startValkyrie('valkyrie', 'valkyrie/accountadmin/enablebypass')
     }
 
     def setup() {
@@ -68,6 +34,7 @@ class TransitionGoodToBadConfigsTest extends ReposeValveTest {
         fakeIdentityService.resetDefaultParameters()
         fakeValkyrie.resetHandlers()
         fakeValkyrie.resetParameters()
+        def params = properties.defaultTemplateParams
         repose.configurationProvider.cleanConfigDirectory()
         repose.configurationProvider.applyConfigs("common", params);
         repose.configurationProvider.applyConfigs("features/filters/valkyrie", params);
@@ -79,7 +46,7 @@ class TransitionGoodToBadConfigsTest extends ReposeValveTest {
         fakeIdentityService.with {
             client_apikey = UUID.randomUUID().toString()
             client_token = UUID.randomUUID().toString()
-            client_tenantid = "hybrid:" + random.nextInt()
+            client_tenantid = randomTenant()
         }
 
         fakeValkyrie.with {
@@ -89,7 +56,7 @@ class TransitionGoodToBadConfigsTest extends ReposeValveTest {
         repose.waitForNon500FromUrl(reposeEndpoint + "/resource/99999")
 
         when: "the configs are changed to bad ones"
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie/collectionresources/methodempty", params)
+        repose.configurationProvider.applyConfigs("features/filters/valkyrie/collectionresources/methodempty", properties.defaultTemplateParams)
 
         then: "we should get an error message"
         def logSearch = reposeLogSearch.awaitByString(

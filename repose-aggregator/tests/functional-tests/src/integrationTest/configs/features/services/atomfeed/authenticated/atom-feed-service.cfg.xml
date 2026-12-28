@@ -1,0 +1,12 @@
+<?xml version="1.1" encoding="UTF-8"?>
+<atom-feed-service xmlns="http://docs.openrepose.org/repose/atom-feed-service/v1.0"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <feed id="identity-feed" uri="http://localhost:${atomPort}/feed" polling-frequency="1">
+        <!-- Allow the cold identity mock to start within the first poll's 15-second budget. -->
+        <authentication xsi:type="OpenStackIdentityV2AuthenticationType"
+                        uri="http://localhost:${identityPort2}"
+                        timeout="15000"
+                        username="admin_username"
+                        password="admin_password"/>
+    </feed>
+</atom-feed-service>

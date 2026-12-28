@@ -19,7 +19,7 @@
  */
 package org.openrepose.filters.openstackidentityv3.utilities
 
-import java.io.{InputStream, Serializable}
+import java.io.Serializable
 import java.util.concurrent.TimeUnit
 import java.util.{Calendar, GregorianCalendar}
 
@@ -41,8 +41,6 @@ import org.openrepose.filters.openstackidentityv3.utilities.Cache._
 import org.springframework.http.HttpHeaders
 import play.api.libs.json._
 
-import scala.Function.tupled
-import scala.io.Source
 import scala.util.{Failure, Success, Try}
 
 class OpenStackIdentityV3API(config: OpenstackIdentityV3Config, datastore: Datastore, httpClient: HttpClientServiceClient)
@@ -314,11 +312,6 @@ class OpenStackIdentityV3API(config: OpenstackIdentityV3Config, datastore: Datas
           case Failure(e) => Failure(e)
         }
     }
-  }
-
-  private def inputStreamToString(inputStream: InputStream) = {
-    inputStream.reset() // TODO: Remove this when we can. It relies on our implementation returning an InputStream that supports reset.
-    Source.fromInputStream(inputStream).mkString
   }
 
   private def buildIdentityServiceOverLimitException(closeableHttpResponse: CloseableHttpResponse): IdentityServiceOverLimitException = {

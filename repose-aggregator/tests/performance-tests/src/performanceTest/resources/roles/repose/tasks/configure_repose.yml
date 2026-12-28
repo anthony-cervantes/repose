@@ -18,71 +18,26 @@
 #=_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_=_
 #
 
-- name: Create config directory
-  file:
-    path: /etc/repose
-    state: directory
-    owner: repose
-    group: repose
-  become: yes
-
-- name: Copy the templated Repose configurations
+# Only the owner can traverse the temporary directory. The copied files must
+# also be readable by the non-root user in the image's private /etc/repose.
+- name: Render the test configurations
   template:
     src: config/{{ item }}.j2
-    dest: /etc/repose/{{ item | basename }}
-    mode: 0640
-    owner: repose
-    group: repose
-  with_items: "{{ repose.config_files.templates }}"
+    dest: "{{ repose_stage.path }}/{{ item | basename }}"
+    mode: "0644"
+  loop: "{{ repose.config_files.templates }}"
 
-- name: Copy the Repose configurations
+- name: Stage the test resources
   copy:
     src: config/{{ item }}
-    dest: /etc/repose/{{ item | basename }}
-    mode: 0640
-    owner: repose
-    group: repose
-  with_items: '{{ repose.config_files.files }}'
+    dest: "{{ repose_stage.path }}/{{ item | basename }}"
+    mode: "0644"
+  loop: "{{ repose.config_files.files }}"
 
-- name: Copy the Repose configuration directories
+- name: Stage the Saxon license for tests that require it
   copy:
-    src: config/{{ item }}
-    dest: /etc/repose/{{ item | basename }}
-    directory_mode: 0755
-    mode: 0640
-    owner: repose
-    group: repose
-  with_items: "{{ repose.config_files.dirs }}"
-
-- name: Create local systemd directory
-  file:
-    path: /lib/systemd/system/repose.service.d
-    state: directory
-    mode: 0755
-    owner: root
-    group: root
-  become: yes
-  when: repose.systemd_opts.use_saxon or repose.systemd_opts.java_opts is defined
-
-- name: Copy the Repose systemd unit file
-  template:
-    src: systemd/local.conf.j2
-    dest: /lib/systemd/system/repose.service.d/local.conf
-    mode: 0644
-    owner: root
-    group: root
-  when: repose.systemd_opts.use_saxon or repose.systemd_opts.java_opts is defined
-  register: repose_sysd_copy
-
-- name: Copy the Saxon license
-  copy:
-    src: "{{ hostvars['localhost']['ansible_env']['HOME'] }}/saxon_ee/saxon-license.lic"
-    dest: /etc/repose/saxon-license.lic
-    mode: 0640
-    owner: repose
-    group: repose
-  when: repose.systemd_opts.use_saxon
-
-- name: Ensure systemd is reloaded if Repose systemd unit file has changed
-  shell: systemctl daemon-reload
-  when: (repose.systemd_opts.use_saxon or repose.systemd_opts.java_opts is defined) and repose_sysd_copy|changed
+    src: "{{ lookup('env', 'HOME') }}/saxon_ee/saxon-license.lic"
+    dest: "{{ repose_stage.path }}/saxon-license.lic"
+    mode: "0644"
+  no_log: true
+  when: repose.use_saxon

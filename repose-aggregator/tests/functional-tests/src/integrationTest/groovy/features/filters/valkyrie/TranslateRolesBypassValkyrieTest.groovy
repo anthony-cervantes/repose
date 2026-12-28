@@ -20,59 +20,23 @@
 package features.filters.valkyrie
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.openrepose.framework.test.mocks.MockValkyrie
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 
 import static org.openrepose.commons.utils.http.OpenStackServiceHeader.ROLES
 
-/**
- * Created by jennyvo on 9/11/15.
- *  Bypass the calls to Valkyrie if configured roles exist.
- *    This also means we will not do culling, device authorization or role translation
- */
 @Tag("scaffold.category.Filters")
-class TranslateRolesBypassValkyrieTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static valkyrieEndpoint
-
-    def static MockIdentityV2Service fakeIdentityV2Service
-    def static MockValkyrie fakeValkyrie
-    def static Map params = [:]
-
-    def static random = new Random()
-
+class TranslateRolesBypassValkyrieTest extends ValkyrieSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-
-        params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie/bypassvalkyrie", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie/bypassvalkyrie/withtranslaterolesconfig", params);
-
-        repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityV2Service = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service', null, fakeIdentityV2Service.handler)
-        fakeIdentityV2Service.checkTokenValid = true
-
-        fakeValkyrie = new MockValkyrie(properties.valkyriePort)
-        valkyrieEndpoint = deproxy.addEndpoint(properties.valkyriePort, 'valkyrie service', null, fakeValkyrie.handler)
+        startValkyrie('valkyrie', 'valkyrie/bypassvalkyrie', 'valkyrie/bypassvalkyrie/withtranslaterolesconfig')
     }
 
     def setup() {
-        fakeIdentityV2Service.resetDefaultParameters()
+        fakeIdentityService.resetDefaultParameters()
     }
 
     def "Get Account level permissions and translate to roles"() {
         given:
-        fakeIdentityV2Service.with {
+        fakeIdentityService.with {
             client_apikey = UUID.randomUUID().toString()
             client_token = UUID.randomUUID().toString()
             client_tenantid = tenantID
@@ -85,7 +49,7 @@ class TranslateRolesBypassValkyrieTest extends ReposeValveTest {
         MessageChain mc = deproxy.makeRequest(url: reposeEndpoint + "/account/permissions", method: method,
                 headers: [
                         'content-type': 'application/json',
-                        'X-Auth-Token': fakeIdentityV2Service.client_token,
+                        'X-Auth-Token': fakeIdentityService.client_token,
                 ]
         )
 
@@ -116,7 +80,7 @@ class TranslateRolesBypassValkyrieTest extends ReposeValveTest {
 
     def "Bypass valkyrie test"() {
         given: "a list permission devices defined in Valkyrie token without tenantid associated with"
-        fakeIdentityV2Service.with {
+        fakeIdentityService.with {
             client_token = "rackerSSO"
             service_admin_role = "racker"
             client_userid = "rackerSSOUsername"
@@ -126,7 +90,7 @@ class TranslateRolesBypassValkyrieTest extends ReposeValveTest {
         MessageChain mc = deproxy.makeRequest(url: reposeEndpoint + "/account/permissions", method: "GET",
                 headers: [
                         'content-type': 'application/json',
-                        'X-Auth-Token': fakeIdentityV2Service.client_token,
+                        'X-Auth-Token': fakeIdentityService.client_token,
                 ]
         )
 
@@ -138,9 +102,5 @@ class TranslateRolesBypassValkyrieTest extends ReposeValveTest {
                 e -> assert !e.request.path.contains("/account")
             }
         }
-    }
-
-    def String randomTenant() {
-        "hybrid:" + random.nextInt()
     }
 }

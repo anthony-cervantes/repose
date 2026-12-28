@@ -17,7 +17,7 @@
  * limitations under the License.
  * =_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_=_
  */
-package features.filters.identityv3
+package features.filters.ipuser
 
 import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
@@ -27,8 +27,6 @@ import static jakarta.servlet.http.HttpServletResponse.SC_SERVICE_UNAVAILABLE
 
 @Tag("scaffold.category.Filters")
 class IpUserBadConfigTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
 
     def setupSpec() {
         deproxy = new Deproxy()

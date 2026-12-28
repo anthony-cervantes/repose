@@ -19,37 +19,15 @@
  */
 package features.filters.uristripper
 
-import groovy.json.JsonBuilder
-import groovy.json.JsonSlurper
 import spock.lang.Tag
 import org.openrepose.commons.utils.http.media.MimeType
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.Response
 import spock.lang.Unroll
 
 @Tag("scaffold.category.Filters")
-class UriStripperLinkResourceJsonTest extends ReposeValveTest {
-
-    def static String tenantId = "94828347"
-    def static jsonSlurper = new JsonSlurper()
-    def static responseHeaders = ["Content-Type": MimeType.APPLICATION_JSON.toString()]
-    def jsonBuilder
-
+class UriStripperLinkResourceJsonTest extends UriStripperJsonSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/linkresource/json", params)
-        repose.start()
-        waitUntilReadyToServiceRequests()
-    }
-
-    def setup() {
-        jsonBuilder = new JsonBuilder()
+        startUriStripper('linkresource/json')
     }
 
     def "when the uri does not match the configured uri-path-regex, the response body should not be modified"() {
@@ -61,7 +39,7 @@ class UriStripperLinkResourceJsonTest extends ReposeValveTest {
         jsonBuilder {
             link responseBodyLink
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, jsonBuilder.toString()) }
+        def responseHandler = { request -> new Response(200, null, jsonHeaders, jsonBuilder.toString()) }
 
         when: "a request is made and the JSON response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -79,7 +57,7 @@ class UriStripperLinkResourceJsonTest extends ReposeValveTest {
         jsonBuilder {
             link responseBodyLink
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, jsonBuilder.toString()) }
+        def responseHandler = { request -> new Response(200, null, jsonHeaders, jsonBuilder.toString()) }
 
         when: "a request is made and the JSON response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, method: method, defaultHandler: responseHandler)
@@ -119,7 +97,7 @@ class UriStripperLinkResourceJsonTest extends ReposeValveTest {
         jsonBuilder {
             link responseBodyLink
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, jsonBuilder.toString()) }
+        def responseHandler = { request -> new Response(200, null, jsonHeaders, jsonBuilder.toString()) }
 
         when: "a request is made and the JSON response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -141,7 +119,7 @@ class UriStripperLinkResourceJsonTest extends ReposeValveTest {
         jsonBuilder {
             link responseBodyLink
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, jsonBuilder.toString()) }
+        def responseHandler = { request -> new Response(200, null, jsonHeaders, jsonBuilder.toString()) }
 
         when: "a request is made and the JSON response body is parsed"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)
@@ -157,7 +135,7 @@ class UriStripperLinkResourceJsonTest extends ReposeValveTest {
         jsonBuilder {
             "not-the-link" "/foo/bar"
         }
-        def responseHandler = { request -> new Response(200, null, responseHeaders, jsonBuilder.toString()) }
+        def responseHandler = { request -> new Response(200, null, jsonHeaders, jsonBuilder.toString()) }
 
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl, defaultHandler: responseHandler)

@@ -68,7 +68,6 @@ class ScriptingLanguageTest extends ReposeValveTest {
         mc.receivedResponse.headers.getFirstValue("ya") == "hoo"
 
         where:
-        //language << ["scala"]
         language << ["python", "groovy", "javascript", "lua"]
     }
 }

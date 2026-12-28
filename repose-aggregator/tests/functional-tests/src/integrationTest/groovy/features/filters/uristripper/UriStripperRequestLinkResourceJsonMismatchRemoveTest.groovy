@@ -19,35 +19,12 @@
  */
 package features.filters.uristripper
 
-import groovy.json.JsonBuilder
-import groovy.json.JsonSlurper
 import spock.lang.Tag
-import org.openrepose.commons.utils.http.media.MimeType
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 
 @Tag("scaffold.category.Filters")
-class UriStripperRequestLinkResourceJsonMismatchRemoveTest extends ReposeValveTest {
-
-    def static String tenantId = "94828347"
-    def static jsonSlurper = new JsonSlurper()
-    def static requestHeaders = ["Content-Type": MimeType.APPLICATION_JSON.toString()]
-    def jsonBuilder
-
+class UriStripperRequestLinkResourceJsonMismatchRemoveTest extends UriStripperJsonSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/linkresource/request/json/mismatchremove", params)
-        repose.start()
-        waitUntilReadyToServiceRequests()
-    }
-
-    def setup() {
-        jsonBuilder = new JsonBuilder()
+        startUriStripper('linkresource/request/json/mismatchremove')
     }
 
     def "when configured to remove on mismatch, the request body alt-link is removed if the token index is too high for the link"() {
@@ -62,7 +39,7 @@ class UriStripperRequestLinkResourceJsonMismatchRemoveTest extends ReposeValveTe
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: jsonHeaders,
                 requestBody: jsonBuilder.toString())
 
         and: "the received request JSON is parsed"
@@ -83,7 +60,7 @@ class UriStripperRequestLinkResourceJsonMismatchRemoveTest extends ReposeValveTe
         when: "a request is made"
         def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl,
                 method: "POST",
-                headers: requestHeaders,
+                headers: jsonHeaders,
                 requestBody: jsonBuilder.toString())
 
         then: "the response body is not modified"

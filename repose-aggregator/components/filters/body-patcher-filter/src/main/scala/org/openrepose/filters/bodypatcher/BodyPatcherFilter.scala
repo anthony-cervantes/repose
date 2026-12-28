@@ -19,16 +19,16 @@
  */
 package org.openrepose.filters.bodypatcher
 
-import java.io.ByteArrayInputStream
+import java.io.{ByteArrayInputStream, InputStream}
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import jakarta.inject.{Inject, Named}
 import jakarta.servlet._
 import jakarta.servlet.http.HttpServletResponse.SC_BAD_REQUEST
 import jakarta.servlet.http.{HttpServletRequest, HttpServletResponse}
 
 import com.fasterxml.jackson.core.JsonParseException
-import com.typesafe.scalalogging.StrictLogging
 import cats.instances.try_._
 import diffson.jsonpatch.JsonPatch
 import diffson.playJson._
@@ -44,89 +44,64 @@ import play.api.libs.json.{JsValue, Json => PJson}
 
 import scala.jdk.CollectionConverters._
 import scala.util.matching.Regex
-import scala.util.{Failure, Success, Try}
+import scala.util.Try
 
-/**
-  * Created by adrian on 4/29/16.
-  */
 @Named
 class BodyPatcherFilter @Inject()(configurationService: ConfigurationService)
-  extends AbstractConfiguredFilter[BodyPatcherConfig](configurationService) with RegexStringOperators with StrictLogging {
+  extends AbstractConfiguredFilter[BodyPatcherConfig](configurationService) with RegexStringOperators {
   import BodyPatcherFilter._
 
   override val DEFAULT_CONFIG: String = "body-patcher.cfg.xml"
   override val SCHEMA_LOCATION: String = "/META-INF/schema/config/body-patcher.xsd"
 
   override def doWork(httpRequest: HttpServletRequest, httpResponse: HttpServletResponse, chain: FilterChain): Unit = {
-    val pathChanges: List[ChangeDetails] = filterPathChanges(httpRequest)
-    val requestPatches: List[Patch] = filterRequestChanges(pathChanges)
-    val responsePatches: List[Patch] = filterResponseChanges(pathChanges)
+    val changes = filterPathChanges(httpRequest)
+    val requestPatches = filterJsonPatches(filterRequestChanges(changes))
+    val responsePatches = filterJsonPatches(filterResponseChanges(changes))
 
-    //patch the request
-    val attemptedPatch: Try[HttpServletRequest] = Try(determineContentType(httpRequest.getContentType) match {
-      case Json =>
-        val jsonPatches: List[String] = filterJsonPatches(requestPatches)
-        if (jsonPatches.nonEmpty) {
-          logger.debug("Applying json patches on the request")
-          val originalValue: JsValue = Try(PJson.parse(httpRequest.getInputStream))
-            .recover({
-              case jpe: JsonParseException =>
-                logger.debug("Bad Json body", jpe)
-                throw BodyUnparseableException("Couldn't parse the body as json", jpe)
-            }).get
-          val patchedValue: JsValue = applyJsonPatches(originalValue, jsonPatches)
-          new HttpServletRequestWrapper(httpRequest, new ServletInputStreamWrapper(new ByteArrayInputStream(PJson.stringify(patchedValue).getBytes)))
-        } else {
-          httpRequest
-        }
-      case Xml =>
-        //todo: implement xml support
-        httpRequest
-      case Other =>
-        httpRequest
-    })
+    val request = if (requestPatches.nonEmpty && determineContentType(httpRequest.getContentType) == Json) {
+      try {
+        logger.debug("Applying json patches on the request")
+        val body = patchBody(httpRequest.getInputStream, requestPatches)
+        new HttpServletRequestWrapper(httpRequest, new ServletInputStreamWrapper(body))
+      } catch {
+        case _: BodyUnparseableException =>
+          httpResponse.sendError(SC_BAD_REQUEST, "Body was unparseable as specified content type")
+          return
+      }
+    } else {
+      httpRequest
+    }
 
-    attemptedPatch match {
-      case Success(patchedRequest) =>
-        //check if we might do work to the response
-        if (responsePatches.isEmpty) {
-          chain.doFilter(patchedRequest, httpResponse)
-        } else {
-          val wrappedResponse: HttpServletResponseWrapper = new HttpServletResponseWrapper(httpResponse, PASSTHROUGH, MUTABLE)
-          chain.doFilter(patchedRequest, wrappedResponse)
-          wrappedResponse.uncommit()
+    if (responsePatches.isEmpty) {
+      chain.doFilter(request, httpResponse)
+    } else {
+      val response = new HttpServletResponseWrapper(httpResponse, PASSTHROUGH, MUTABLE)
+      chain.doFilter(request, response)
+      response.uncommit()
 
-          determineContentType(wrappedResponse.getContentType) match {
-            case Json =>
-              val jsonPatches: List[String] = filterJsonPatches(responsePatches)
-              if (jsonPatches.nonEmpty) {
-                logger.debug("Applying json patches on the response")
-
-                val contentValue = Try(PJson.parse(wrappedResponse.getOutputStreamAsInputStream))
-                  .recover({
-                    case jpe: JsonParseException =>
-                      logger.debug("Bad Json body", jpe)
-                      throw BodyUnparseableException("Couldn't parse the body as json", jpe)
-                  }).get
-                val patchedValue: JsValue = applyJsonPatches(contentValue, jsonPatches)
-                wrappedResponse.setOutput(new ByteArrayInputStream(PJson.stringify(patchedValue).getBytes))
-              }
-            case Xml => //todo implement xml support
-            case Other =>
-          }
-          wrappedResponse.commitToResponse()
-        }
-      case Failure(rbue: BodyUnparseableException) =>
-        httpResponse.sendError(SC_BAD_REQUEST, "Body was unparseable as specified content type")
-      case Failure(e) =>
-        throw e
+      if (determineContentType(response.getContentType) == Json) {
+        logger.debug("Applying json patches on the response")
+        response.setOutput(patchBody(response.getOutputStreamAsInputStream, responsePatches))
+      }
+      response.commitToResponse()
     }
   }
 
+  private def patchBody(input: InputStream, patches: List[String]): ByteArrayInputStream = {
+    val body = try {
+      PJson.parse(input)
+    } catch {
+      case error: JsonParseException =>
+        logger.debug("Bad Json body", error)
+        throw BodyUnparseableException("Couldn't parse the body as json", error)
+    }
+    new ByteArrayInputStream(PJson.toBytes(applyJsonPatches(body, patches)))
+  }
+
   def filterPathChanges(request: HttpServletRequest): List[ChangeDetails] = {
-    val path: String = URLDecoder.decode(request.getRequestURI, StandardCharsets.UTF_8.toString)
-    configuration.getChange.asScala.toList
-        .filter(_.getPath =~ path)
+    val path = URLDecoder.decode(request.getRequestURI, StandardCharsets.UTF_8)
+    configuration.getChange.asScala.iterator.filter(_.getPath =~ path).toList
   }
 
   def filterRequestChanges(changes: List[ChangeDetails]): List[Patch] = {
@@ -138,7 +113,7 @@ class BodyPatcherFilter @Inject()(configurationService: ConfigurationService)
   }
 
   def determineContentType(contentType: String): ContentType = {
-    Option(contentType).getOrElse("").toLowerCase match {
+    Option(contentType).getOrElse("").toLowerCase(Locale.ROOT) match {
       case Json.regex() => Json
       case Xml.regex() => Xml
       case _ => Other

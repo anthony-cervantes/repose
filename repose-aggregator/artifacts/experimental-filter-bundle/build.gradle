@@ -1,39 +1,8 @@
-apply plugin: 'ear'
+apply from: rootProject.file('gradle/filter-bundle.gradle')
 
 dependencies {
     earlib project(":repose-aggregator:components:filters:servlet-contract-filter")
     earlib project(":repose-aggregator:components:filters:echo-filter")
     earlib project(":repose-aggregator:components:filters:exception-filter")
     earlib project(":repose-aggregator:components:filters:tightly-coupled-filter")
-}
-
-ear {
-    destinationDirectory = project.layout.buildDirectory.dir('distributions')
-    archiveFileName = "${project.name}-${project.version}.ear"
-    manifest {
-        attributes(
-                "Specification-Title": "Repose Components - $project.name",
-                "Specification-Vendor": "Rackspace US, Inc.",
-                "Specification-Version": version,
-                "Implementation-Title": "Repose Components - $project.name",
-                "Implementation-Version": version,
-                "Implementation-Vendor": "Rackspace US, Inc.",
-                "Implementation-Vendor-Id": project.group,
-                "Built-By": System.getProperty('user.name'),
-                "Build-Jdk": org.gradle.internal.jvm.Jvm.current(),
-                "Created-By": "Gradle $project.gradle.gradleVersion",
-        )
-    }
-}
-
-publishing {
-    publications {
-        nebula(MavenPublication) {
-            artifact source: ear, extension: 'ear'
-
-            pom.withXml {
-                asNode().appendNode('packaging', 'ear')
-            }
-        }
-    }
 }

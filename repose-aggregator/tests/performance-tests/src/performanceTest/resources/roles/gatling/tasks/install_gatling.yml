@@ -19,11 +19,11 @@
 #
 
 - name: Install the Java runtime
-  import_tasks: "{{ playbook_dir }}/tasks/install_java.yml"
+  import_tasks: "{{ role_path }}/../../tasks/install_java.yml"
 
 - name: Create the Gatling installation directories
   file:
-    path: "/root/gatling/current/{{ item }}"
+    path: "{{ gatling_home }}/{{ item }}"
     state: directory
     mode: '0755'
   loop: [bin, lib, conf, results]
@@ -32,19 +32,24 @@
 - name: Install the Gatling launcher
   copy:
     src: gatling.sh
-    dest: /root/gatling/current/bin/gatling.sh
+    dest: "{{ gatling_home }}/bin/gatling.sh"
     mode: '0755'
 
-- name: Create the Gatling command
-  file:
-    src: /root/gatling/current/bin/gatling.sh
-    dest: /usr/bin/gatling
-    state: link
-  become: yes
+- name: Copy the simulation JARs and dependencies
+  copy:
+    src: libs/
+    dest: "{{ gatling_home }}/lib/"
+    mode: "0644"
+
+- name: Configure the Gatling simulation
+  template:
+    src: application.conf.j2
+    dest: "{{ gatling_home }}/conf/application.conf"
+    mode: "0644"
 
 - name: Copy Gatling configuration
   template:
     src: gatling.conf
-    dest: /root/gatling/current/conf/gatling.conf
+    dest: "{{ gatling_home }}/conf/gatling.conf"
     mode: '0644'
     backup: yes

@@ -10,8 +10,8 @@ from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 LEGACY = ('saxon-ee', 'saxon-he', 'xerces-xsd11', 'xercesimpl', 'deproxy',
-          'http-delegation', 'scalac-scoverage', 'xml-apis', 'xpath2', 'java-cup', 'xml-resolver')
-MARKERS = ('net/sf/saxon/', 'com/saxonica/', 'org/apache/xerces/',
+          'http-delegation', 'scalac-scoverage', 'xml-apis', 'xpath2', 'icu4j', 'java-cup', 'xml-resolver')
+MARKERS = ('net/sf/saxon/', 'com/saxonica/', 'org/apache/xerces/', 'com/ibm/icu/',
            'org/rackspace/deproxy/', 'com/rackspace/httpdelegation/')
 
 

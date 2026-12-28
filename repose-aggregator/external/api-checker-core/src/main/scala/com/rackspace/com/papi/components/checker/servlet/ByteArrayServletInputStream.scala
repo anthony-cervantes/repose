@@ -24,11 +24,11 @@ import scala.xml.NodeSeq
 class ByteArrayServletInputStream (private val byteArray : Array[Byte]) extends ServletInputStream {
   val bin = new ByteArrayInputStream(byteArray)
 
-  def this(content : String) {
+  def this(content : String) = {
     this(content.getBytes(UTF_8))
   }
 
-  def this(n : NodeSeq) {
+  def this(n : NodeSeq) = {
     this(n.toString)
   }
 

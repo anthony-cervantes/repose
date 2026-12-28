@@ -3,32 +3,15 @@ dependencies {
     api project(":repose-aggregator:commons:commons-utilities")
     api project(":repose-aggregator:external:pjl-compressing-filter")
     api "org.springframework:spring-beans"
-    api "org.scala-lang:scala-library"
     api "com.typesafe.scala-logging:scala-logging_$scalaMajDotMin"
 
     compileOnly "jakarta.servlet:jakarta.servlet-api"
     compileOnly "jakarta.inject:jakarta.inject-api"
 
     testImplementation project(":repose-aggregator:commons:commons-test")
-    testImplementation "junit:junit"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
-    testImplementation "org.mockito:mockito-core"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.springframework:spring-test"
     testImplementation "org.slf4j:jcl-over-slf4j"
 }
 
-jacocoTestCoverageVerification {
-    violationRules {
-        rules.forEach { rule ->
-            rule.limits.forEach { limit ->
-                if (limit.counter == 'INSTRUCTION' && limit.value == 'COVEREDRATIO') {
-                    // todo: set to the current coverage
-                    // todo: the missing coverage is from the xjc-generated ObjectFactory
-                    limit.minimum = 0.73
-                }
-            }
-        }
-    }
-}
+ext.jacocoMinimum = 0.73

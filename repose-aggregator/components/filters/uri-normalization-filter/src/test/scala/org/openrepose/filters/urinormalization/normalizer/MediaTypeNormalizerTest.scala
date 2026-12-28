@@ -125,7 +125,7 @@ class MediaTypeNormalizerTest extends FunSpec with BeforeAndAfterEach with Match
 
       val wrappedRequest = new HttpServletRequestWrapper(request)
 
-      val identifiedMediaType = mediaTypeNormalizer.normalizeContentMediaType(wrappedRequest)
+      mediaTypeNormalizer.normalizeContentMediaType(wrappedRequest)
 
       wrappedRequest.getHeader(HttpHeaders.ACCEPT) shouldBe "application/xml"
     }
@@ -137,7 +137,7 @@ class MediaTypeNormalizerTest extends FunSpec with BeforeAndAfterEach with Match
 
       val wrappedRequest = new HttpServletRequestWrapper(request)
 
-      val identifiedMediaType = mediaTypeNormalizer.normalizeContentMediaType(wrappedRequest)
+      mediaTypeNormalizer.normalizeContentMediaType(wrappedRequest)
 
       wrappedRequest.getHeader(HttpHeaders.ACCEPT) shouldBe "application/json"
     }
@@ -148,7 +148,7 @@ class MediaTypeNormalizerTest extends FunSpec with BeforeAndAfterEach with Match
 
       val wrappedRequest = new HttpServletRequestWrapper(request)
 
-      val identifiedMediaType = mediaTypeNormalizer.normalizeContentMediaType(wrappedRequest)
+      mediaTypeNormalizer.normalizeContentMediaType(wrappedRequest)
 
       wrappedRequest.getHeader(HttpHeaders.ACCEPT) shouldBe "application/xml"
     }

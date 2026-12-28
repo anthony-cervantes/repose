@@ -219,7 +219,6 @@ class BasicAuthPasswordTest extends ReposeValveTest {
         mc.receivedResponse.getHeaders().findAll(WWW_AUTHENTICATE).contains("Basic realm=\"RAX-KEY\"")
     }
 
-    // This test was removed due to a current limitation of the MockIdentityService to not differentiate between the two services calling it.
     @Unroll("Sending request with admin response set to HTTP #identityStatusCode")
     def "when failing to authenticate admin client"() {
         given: "the HTTP Basic authentication header containing the User Name and password and the Mock Identity Service's generateTokenHandler"

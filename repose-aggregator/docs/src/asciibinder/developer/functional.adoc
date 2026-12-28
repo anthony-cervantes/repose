@@ -10,15 +10,15 @@ Groovy 5, Spock 2, JUnit Platform, and `spock.lang.Tag`.
 ----
 
 The default selection is `smoke`. A `--tests` class filter is applied in addition
-to the tag selection; use `-Prun=all` to select a specification outside the smoke tag.
+to the tag selection. Use `-Prun=all` to select a specification outside the smoke tag.
 
 == Tag Selection
 
 [cols="1,2",options="header"]
 |===
 | `-Prun` value | JUnit Platform selection
-| `all` | All specifications except `scaffold.category.Bug`
-| `bug` | `scaffold.category.Bug`
+| `all` | All specifications
+| `unlicensed` | The `all` selection without the three licensed Saxon EE specifications
 | `core` | `scaffold.category.Core`
 | `filters` | `scaffold.category.Filters`
 | `identity` | `scaffold.category.Identity`
@@ -29,7 +29,10 @@ to the tag selection; use `-Prun=all` to select a specification outside the smok
 | `smoke` or omitted | `scaffold.category.Smoke`
 |===
 
-For example:
+The former `bug` cases now run in the regular suite. An unknown `-Prun` value
+stops the build to prevent a typo from silently selecting only the smoke test.
+
+This specification belongs to the filter category.
 
 [source,groovy]
 ----
@@ -41,16 +44,27 @@ class MyFilterTest extends ReposeValveTest {
 }
 ----
 
-Tags can be combined; the build selects the tag requested by `run`.
-`xml` selects parser-related tests but does not install a Saxon license or
-run a second licensed pass automatically.
+Set `SAXON_HOME` to your licensed Saxon EE installation for the `all` and `xml` selections.
+Use `-Prun=unlicensed` to run the rest of the suite without a license. This option
+only changes test selection. It leaves the packaged Saxon edition unchanged.
 
 == Execution and Reports
 
 The default is one fork. Set `-PintegrationTestMaxParallelForks=<count>` to
-change the fork count, and `-PshowLog` to show standard output and error.
-Test homes are created below `build/test-homes` in the functional-tests project.
+change the fork count. Use `-PshowLog` to show standard output, standard error,
+and detailed Deproxy request logs. These logs can include test headers and bodies.
+Each specification unpacks the shared EARs into its own directory under `build/test-homes`
+so another worker can shut down and clean up safely.
 HTML reports are written to `build/reports/tests/integrationTest` and XML results
 to `build/test-results/integrationTest`.
+
+Valve starts without a debugger by default. To attach one during a single-node test,
+pass JVM options through `-PjavaArguments` and connect to the selected loopback port.
+
+[source,shell]
+----
+./gradlew :repose-aggregator:tests:functional-tests:integrationTest -Prun=smoke \
+  '-PjavaArguments=-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5005'
+----
 
 For framework setup, see <<../recipes/functional-test-framework.adoc#,Functional Test Framework>>.

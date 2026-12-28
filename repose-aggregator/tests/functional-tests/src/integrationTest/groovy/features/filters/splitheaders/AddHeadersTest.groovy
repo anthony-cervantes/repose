@@ -48,13 +48,12 @@ class AddHeadersTest extends ReposeValveTest {
         repose.configurationProvider.applyConfigs("features/filters/splitheaders", params)
         repose.configurationProvider.applyConfigs("features/filters/splitheaders/addHeader", params)
 
-        repose.enableDebug()
         repose.start(killOthersBeforeStarting: false, waitOnJmxAfterStarting: false)
         repose.waitForNon500FromUrl(url)
     }
 
     @Unroll
-    def "Requests - headers: #headerName with \"#headerValue\" keep its case"() {
+    def "request header #headerName preserves the case of #headerValues"() {
         when: "make a request with the given header and value"
         MessageChain mc = deproxy.makeRequest(url: url)
 
@@ -75,7 +74,7 @@ class AddHeadersTest extends ReposeValveTest {
     }
 
     @Unroll
-    def "Responses - headers: #headerName with \"#headerValue\" keep its case"() {
+    def "response header #headerName preserves the case of #headerValues"() {
         when: "make a request with the given header and value in the response"
         MessageChain mc = deproxy.makeRequest(url: url)
 

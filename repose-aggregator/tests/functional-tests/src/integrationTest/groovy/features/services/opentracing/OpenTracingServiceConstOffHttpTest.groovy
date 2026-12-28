@@ -20,164 +20,24 @@
 package features.services.opentracing
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockTracerCollector
-import org.rackspace.deproxy.Deproxy
-import spock.lang.Unroll
 
-/**
- * Tests that sampling const type is set to 0 (nothing gets traced)
- */
 @Tag("scaffold.category.Services")
-class OpenTracingServiceConstOffHttpTest extends ReposeValveTest {
-
-    def static originEndpoint
-    def static tracerEndpoint
-
-    static MockTracerCollector fakeTracer
-
-    def static slurper = new groovy.json.JsonSlurper()
-
-    static String TRACING_HEADER = "uber-trace-id"
-
+class OpenTracingServiceConstOffHttpTest extends TracePropagationSpec {
     def setupSpec() {
-
-        deproxy = new Deproxy()
-
-        def params = properties.defaultTemplateParams
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/opentracing/common", params)
-        repose.configurationProvider.applyConfigs(
-            "features/services/opentracing/constoff/http",
-            params + ['collectorTracingPort': properties.collectorTracingPort])
-
-        originEndpoint = deproxy.addEndpoint(params.targetPort, 'origin service')
-
-        fakeTracer = new MockTracerCollector(properties.collectorTracingPort)
-
-        tracerEndpoint = deproxy.addEndpoint(properties.collectorTracingPort,
-            'tracer http service', null, fakeTracer.handler)
-
-        repose.start([waitOnJmxAfterStarting: false])
-        repose.waitForNon500FromUrl(reposeEndpoint)
+        startTracing('constoff', 'http')
     }
 
-    @Unroll("When const sample=off, should return 200 with #method")
-    def "when OpenTracing config is enabled with const sample=off, new span is not created with HttpSender"() {
+    def "forward a trace to the origin with no additional calls for #method"() {
+        when:
+        def chain = send(method)
 
-        when: "Request is sent through repose"
-        def messageChain = deproxy.makeRequest(url: reposeEndpoint, method: method)
-
-        then: "The request should have reached the origin service"
-        messageChain.handlings.size() == 1
-
-        and: "There should be no calls anywhere else"
-        messageChain.orphanedHandlings.size() == 0
-
-        and: "request should have tracer header"
-        messageChain.handlings.get(0).request.headers.contains(TRACING_HEADER)
-
-        and: "Repose should return with a 200"
-        messageChain.receivedResponse.code == "200"
-
+        then:
+        chain.orphanedHandlings.empty
+        def span = getSpan(chain.handlings.first().request)
+        decodeSpan(span).split(':').last() == '0'
+        reposeLogSearch.searchByString(spanLog(span)).empty
 
         where:
-        method   | _
-        "GET"    | _
-        "PUT"    | _
-        "POST"   | _
-        "PATCH"  | _
-        "DELETE" | _
-        "TRACE"  | _
-        "HEAD"   | _
-    }
-
-    @Unroll("When const sample=off and invalid parent span, should return 200 with #method and #trace_id")
-    def "when OpenTracing config is enabled with const sample=off, with invalid parent span, trace information is passed in tracing header"() {
-
-        when: "Request is sent through repose"
-        def messageChain = deproxy.makeRequest(
-            url: reposeEndpoint,
-            headers: [(TRACING_HEADER): trace_id ],
-            method: method)
-
-        then: "The request should have reached the origin service"
-        messageChain.handlings.size() == 1
-
-        and: "request should have 1 tracer headers"
-        messageChain.handlings.get(0).request.headers.getCountByName(TRACING_HEADER) == 1
-
-        and: "Repose should return with a 200"
-        messageChain.receivedResponse.code == "200"
-
-        and: "trace id does not exist in the new trace"
-        def newTraceId = messageChain.handlings.get(0).request.headers.getFirstValue(TRACING_HEADER)
-        newTraceId != trace_id
-
-
-        where:
-        method   | trace_id
-        "HEAD"   | 'fake'
-        "GET"    | 'fake'
-        "PUT"    | 'fake'
-        "POST"   | 'fake'
-        "PATCH"  | 'fake'
-        "DELETE" | 'fake'
-        "TRACE"  | 'fake'
-        "HEAD"   | null
-        "GET"    | null
-        "PUT"    | null
-        "POST"   | null
-        "PATCH"  | null
-        "DELETE" | null
-        "TRACE"  | null
-        "HEAD"   | null
-    }
-
-    @Unroll("When const sample=off and parent span, should return 200 with #method and #trace_id")
-    def "when OpenTracing config is enabled with const sample=off, with parent span, trace information is passed in tracing header"() {
-
-        when: "Request is sent through repose"
-        def messageChain = deproxy.makeRequest(
-            url: reposeEndpoint,
-            headers: [(TRACING_HEADER): trace_id ],
-            method: method)
-
-        then: "The request should have reached the origin service"
-        messageChain.handlings.size() == 1
-
-        and: "request should have 1 tracer headers"
-        messageChain.handlings.get(0).request.headers.getCountByName(TRACING_HEADER) == 1
-
-        and: "trace id exists in the new trace"
-        def newTraceId = messageChain.handlings.get(0).request.headers.getFirstValue(TRACING_HEADER)
-        if (trace_id.contains(':')) {
-            def traceId = trace_id.split(":").first()
-            assert newTraceId.split("%3A").first() == traceId
-        } else {
-            def traceId = trace_id.split("%3A").first()
-            assert newTraceId.split("%3A").first() == traceId
-        }
-
-        and: "Repose should return with a 200"
-        messageChain.receivedResponse.code == "200"
-
-
-        where:
-        method   | trace_id
-        "GET"    | '5f074a7cedaff647%3A6cfe3defc2e78be5%3A5f074a7cedaff647%3A1'
-        "PUT"    | '5f074a7cedaff647%3A6cfe3defc2e78be5%3A5f074a7cedaff647%3A1'
-        "POST"   | '5f074a7cedaff647%3A6cfe3defc2e78be5%3A5f074a7cedaff647%3A1'
-        "PATCH"  | '5f074a7cedaff647%3A6cfe3defc2e78be5%3A5f074a7cedaff647%3A1'
-        "DELETE" | '5f074a7cedaff647%3A6cfe3defc2e78be5%3A5f074a7cedaff647%3A1'
-        "TRACE"  | '5f074a7cedaff647%3A6cfe3defc2e78be5%3A5f074a7cedaff647%3A1'
-        "HEAD"   | '5f074a7cedaff647%3A6cfe3defc2e78be5%3A5f074a7cedaff647%3A1'
-        "GET"    | '5f074a7cedaff647:6cfe3defc2e78be5:5f074a7cedaff647:1'
-        "PUT"    | '5f074a7cedaff647:6cfe3defc2e78be5:5f074a7cedaff647:1'
-        "POST"   | '5f074a7cedaff647:6cfe3defc2e78be5:5f074a7cedaff647:1'
-        "PATCH"  | '5f074a7cedaff647:6cfe3defc2e78be5:5f074a7cedaff647:1'
-        "DELETE" | '5f074a7cedaff647:6cfe3defc2e78be5:5f074a7cedaff647:1'
-        "TRACE"  | '5f074a7cedaff647:6cfe3defc2e78be5:5f074a7cedaff647:1'
+        method << METHODS
     }
 }
-

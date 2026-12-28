@@ -22,7 +22,7 @@ package org.openrepose.filters.keystonev2
 import java.io.{ByteArrayInputStream, IOException, InputStream}
 import org.scalatest.funspec.{AnyFunSpec => FunSpec}
 import java.net.URL
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{CountDownLatch, Executors, TimeUnit}
 
 import com.rackspace.httpdelegation.{HttpDelegationHeaderNames, HttpDelegationManager}
 import jakarta.servlet.http.HttpServletResponse.{SC_UNAUTHORIZED, _}
@@ -39,10 +39,9 @@ import org.hamcrest.Matchers.{both, greaterThanOrEqualTo, lessThanOrEqualTo}
 import org.hamcrest.{Matchers => HC}
 import org.joda.time.DateTime
 import org.junit.runner.RunWith
-import org.mockito.AdditionalMatchers._
 import org.mockito.ArgumentCaptor
-import org.mockito.ArgumentMatchers.{eq => mockitoEq, _}
-import org.mockito.Mockito._
+import org.mockito.ArgumentMatchers.{any, anyString, eq => mockitoEq, isA, nullable}
+import org.mockito.Mockito.{doAnswer, reset, times, verify, verifyNoInteractions, verifyNoMoreInteractions, when}
 import org.mockito.hamcrest.MockitoHamcrest.{argThat, intThat}
 import org.mockito.invocation.InvocationOnMock
 import org.mockito.stubbing.Answer
@@ -63,13 +62,13 @@ import org.openrepose.filters.keystonev2.config.{KeystoneV2AuthenticationConfig,
 import org.openrepose.nodeservice.atomfeed.AtomFeedService
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
-import org.scalatest.{BeforeAndAfterEach}
+import org.scalatest.BeforeAndAfterEach
 import org.springframework.mock.web.{MockFilterChain, MockHttpServletRequest, MockHttpServletResponse}
 import play.api.libs.json.Json
 
 import scala.jdk.CollectionConverters._
 import scala.language.implicitConversions
-import scala.util.Success
+import scala.util.{Success, Using}
 
 @RunWith(classOf[JUnitRunner])
 class KeystoneV2FilterTest extends FunSpec
@@ -82,7 +81,7 @@ with HttpDelegationManager {
   private final val dateTime = DateTime.now().plusHours(1)
   private val mockHttpClient = mock[HttpClientServiceClient]
   private val mockHttpClientService = mock[HttpClientService]
-  when(mockHttpClientService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(mockHttpClient)
+  when(mockHttpClientService.getClient(nullable(classOf[String]))).thenReturn(mockHttpClient)
   private val mockDatastore = mock[Datastore]
   private val mockDatastoreService = mock[DatastoreService]
   private val mockConfigurationService = mock[ConfigurationService]
@@ -92,6 +91,91 @@ with HttpDelegationManager {
   when(mockSystemModel.getTracingHeader).thenReturn(mockTracingHeader)
   when(mockTracingHeader.isEnabled).thenReturn(true, Nil: _*)
   private val mockFilterConfig = mock[FilterConfig]
+  private val expectedTenantHeaderName = "X-Expected-Tenant"
+  private val adminToken = "glibglob"
+
+  private def configuredFilter(configuration: => KeystoneV2AuthenticationConfig): KeystoneV2Filter = {
+    val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
+    filter.init(mockFilterConfig)
+    filter.configurationUpdated(configuration)
+    filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+    filter
+  }
+
+  private def requestWithToken(token: String = VALID_TOKEN): MockHttpServletRequest = {
+    val request = new MockHttpServletRequest()
+    request.addHeader(CommonHttpHeader.AUTH_TOKEN, token)
+    request
+  }
+
+  private def tenantRequest(tenant: String): MockHttpServletRequest = {
+    val request = new MockHttpServletRequest()
+    request.setServerName("www.sample.com")
+    request.addHeader(expectedTenantHeaderName, tenant)
+    request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+    request
+  }
+
+  private def runFilter(filter: KeystoneV2Filter, request: MockHttpServletRequest): (MockHttpServletResponse, MockFilterChain) = {
+    val response = new MockHttpServletResponse
+    val chain = new MockFilterChain()
+    filter.doFilter(request, response, chain)
+    (response, chain)
+  }
+
+  // An explicit empty varargs list selects the intended Mockito overload.
+  private def stubCachedAdminToken(): Unit =
+    when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(adminToken, Nil: _*)
+
+  private def stubCachedToken(token: ValidToken): Unit =
+    when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(token, Nil: _*)
+
+  private def textResponse(status: Int, body: String, headers: Array[Header] = Array.empty): CloseableHttpResponse =
+    makeResponse(status, EntityBuilder.create().setText(body).build(), headers)
+
+  private def stubIdentityGet(cacheKey: String, response: CloseableHttpResponse, token: String = adminToken): Unit =
+    when(mockHttpClient.execute(authenticatedGet(token), cachedBy(cacheKey))).thenReturn(response)
+
+  private def authenticatedGet(token: String = adminToken): HttpUriRequest =
+    argThat(HC.allOf[HttpUriRequest](
+      hasMethod(HttpGet.METHOD_NAME),
+      hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo(token))
+    ))
+
+  private def cachedBy(key: String): HttpContext =
+    argThat(hasAttribute(CachingHttpClientContext.CACHE_KEY, HC.equalTo(key)))
+
+  // Block the first response until both requests have observed the same datastore miss.
+  private def missTogether(key: String): CountDownLatch = {
+    val misses = new CountDownLatch(2)
+    when(mockDatastore.get(key)).thenAnswer(new Answer[java.io.Serializable] {
+      override def answer(invocation: InvocationOnMock): java.io.Serializable = {
+        misses.countDown()
+        null
+      }
+    })
+    misses
+  }
+
+  private def afterMisses(misses: CountDownLatch, body: String): Answer[CloseableHttpResponse] =
+    new Answer[CloseableHttpResponse] {
+      override def answer(invocation: InvocationOnMock): CloseableHttpResponse = {
+        assert(misses.await(10, TimeUnit.SECONDS))
+        textResponse(SC_OK, body)
+      }
+    }
+
+  private def assertForwardedTogether(filter: KeystoneV2Filter, first: String, second: String): Unit = {
+    Using.resource(Executors.newFixedThreadPool(2)) { pool =>
+      val clients = Seq(first, second).map { token =>
+        pool.submit[Boolean](() => {
+          val (_, chain) = runFilter(filter, requestWithToken(token))
+          chain.getRequest != null
+        })
+      }
+      clients.foreach(_.get(15, TimeUnit.SECONDS) shouldBe true)
+    }
+  }
 
   override def beforeEach(): Unit = {
     reset(mockDatastore)
@@ -140,7 +224,7 @@ with HttpDelegationManager {
   }
 
   describe("Configured connection pool id") {
-    it("asks the akka service client factory for an instance with the configured connection pool id") {
+    it("asks the HTTP client service for the configured connection pool") {
       def configuration = Marshaller.keystoneV2ConfigFromString(
         """<?xml version="1.0" encoding="UTF-8"?>
           |<keystone-v2 xmlns="http://docs.openrepose.org/repose/keystone-v2/v1.0">
@@ -148,9 +232,6 @@ with HttpDelegationManager {
           |</keystone-v2>
         """.stripMargin)
 
-      val mockHttpClient = mock[HttpClientServiceClient]
-      val mockHttpService = mock[HttpClientService]
-      when(mockHttpService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(mockHttpClient)
       val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
       filter.configurationUpdated(configuration)
 
@@ -159,7 +240,6 @@ with HttpDelegationManager {
   }
 
   describe("Configured simply to authenticate tokens") {
-    //Configure the filter
     def configuration = Marshaller.keystoneV2ConfigFromString(
       """<?xml version="1.0" encoding="UTF-8"?>
         |<keystone-v2 xmlns="http://docs.openrepose.org/repose/keystone-v2/v1.0">
@@ -173,36 +253,18 @@ with HttpDelegationManager {
         |</keystone-v2>
       """.stripMargin)
 
-    val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
-
-    filter.init(mockFilterConfig)
-    filter.configurationUpdated(configuration)
-    filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+    val filter = configuredFilter(configuration)
 
     it("Validates a token allowing through the filter") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, "glibglob")
+      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, adminToken)
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
-        .thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(adminAuthenticationTokenResponse())
-            .build()
-        ))
+        .thenReturn(textResponse(SC_OK, adminAuthenticationTokenResponse()))
       when(mockHttpClient.execute(argThat(hasMethod(HttpGet.METHOD_NAME)), any[HttpContext]))
-        .thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(validateTokenResponse())
-            .build()
-        ))
+        .thenReturn(textResponse(SC_OK, validateTokenResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
@@ -216,17 +278,14 @@ with HttpDelegationManager {
       keystoneFilter.configurationUpdated(modifiedConfig)
       keystoneFilter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
 
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
       when(mockHttpClient.execute(any[HttpUriRequest], any[HttpContext]))
-        .thenReturn(makeResponse(SC_OK, EntityBuilder.create().setText(validateTokenResponse()).build()))
+        .thenReturn(textResponse(SC_OK, validateTokenResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      keystoneFilter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(keystoneFilter, request)
 
       val requestCaptor = ArgumentCaptor.forClass(classOf[HttpUriRequest])
       verify(mockHttpClient).execute(
@@ -241,40 +300,29 @@ with HttpDelegationManager {
       capturedRequest.getURI.toString shouldEqual s"https://some.identity.com$TOKEN_ENDPOINT/$VALID_TOKEN"
     }
 
-    it("caches the admin token request for 10 minutes") {
-      //Can only make sure it was put into the cache with a 10 minute timeout...
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+    it("shares one sign-in when different tokens miss the admin cache together") {
+      val misses = missTogether(ADMIN_TOKEN_KEY)
+      when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
+        .thenAnswer(afterMisses(misses, adminAuthenticationTokenResponse()))
+      when(mockHttpClient.execute(authenticatedGet(), any[HttpContext]))
+        .thenReturn(textResponse(SC_OK, validateTokenResponse()))
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, "glibglob")
+      assertForwardedTogether(filter, "client-one", "client-two")
+
+      verify(mockHttpClient).execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext])
+      verify(mockDatastore).put(ADMIN_TOKEN_KEY, "glibglob")
+    }
+
+    it("stores the admin token after a successful sign-in") {
+      val request = requestWithToken()
+
+      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, adminToken)
 
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
-        .thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(adminAuthenticationTokenResponse())
-            .build()
-        ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
+        .thenReturn(textResponse(SC_OK, adminAuthenticationTokenResponse()))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       verify(mockDatastore).put(ADMIN_TOKEN_KEY, "glibglob")
 
@@ -283,42 +331,17 @@ with HttpDelegationManager {
     }
 
     it("caches a valid token for 10 minutes") {
-      //Can only make sure it was put into the cache with a 10 minute timeout...
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, "glibglob")
+      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, adminToken)
 
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
-        .thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(adminAuthenticationTokenResponse())
-            .build()
-        ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
+        .thenReturn(textResponse(SC_OK, adminAuthenticationTokenResponse()))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       verify(mockDatastore).put(ADMIN_TOKEN_KEY, "glibglob")
-      //Have to cache the result of the stuff
       verify(mockDatastore).put(mockitoEq(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"),
         any(classOf[ValidToken]),
         mockitoEq(600),
@@ -329,53 +352,32 @@ with HttpDelegationManager {
     }
 
     it("Makes no other calls if the token is already cached with a valid result") {
-      //Can only make sure it was put into the cache with a 10 minute timeout...
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
+      stubCachedToken(createValidToken(roles = Vector(Role("compute:admin"), Role("object-store:admin"))))
 
-      //When the user's token details are cached, no calls to identity should take place
+      val (_, filterChain) = runFilter(filter, request)
 
-      //When we ask the cache for our token, it works
-      // Note: Nil was passed to resolve the ambiguity between Mockito's multiple method signatures
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(roles = Vector(Role("compute:admin"), Role("object-store:admin"))), Nil: _*)
-      // Doesn't update the User to Token cache.
-      verify(mockDatastore, never()).put(any(), any(), mockitoEq(600), mockitoEq(TimeUnit.SECONDS))
-
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
-
+      verify(mockDatastore).get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
+      verifyNoMoreInteractions(mockDatastore)
+      verifyNoInteractions(mockHttpClient)
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
     }
 
     it("rejects with 401 an invalid token") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, "notValidToken")
+      val request = requestWithToken("notValidToken")
 
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
-        .thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(adminAuthenticationTokenResponse())
-            .build()
-        ))
+        .thenReturn(textResponse(SC_OK, adminAuthenticationTokenResponse()))
       when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
+        authenticatedGet(),
         argThat(hasAttribute(
           CachingHttpClientContext.CACHE_KEY,
           HC.equalTo(s"${TOKEN_KEY_PREFIX}notValidToken")
         ))
       )).thenReturn(makeResponse(SC_NOT_FOUND))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldBe null
       filterChain.getResponse shouldBe null
@@ -385,12 +387,10 @@ with HttpDelegationManager {
     }
 
     it("rejects with 403 if no x-auth-token is present") {
-      //No auth token, no interactions with identity at all!
+      // A missing token should never reach Identity.
       val request = new MockHttpServletRequest()
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldBe null
       filterChain.getResponse shouldBe null
@@ -400,12 +400,9 @@ with HttpDelegationManager {
     }
 
     it("rejects with 403 if an empty x-auth-token is present") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, "")
+      val request = requestWithToken("")
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldBe null
       filterChain.getResponse shouldBe null
@@ -415,84 +412,35 @@ with HttpDelegationManager {
     }
 
     it("retries authentication as the admin user if the admin token is not valid") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
         .thenReturn(
-          makeResponse(
-            SC_OK,
-            EntityBuilder.create()
-              .setText(adminAuthenticationTokenResponse())
-              .build()
-          ),
-          makeResponse(
-            SC_OK,
-            EntityBuilder.create()
-              .setText(adminAuthenticationTokenResponse(token = "morty"))
-              .build()
-          ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(SC_UNAUTHORIZED))
+          textResponse(SC_OK, adminAuthenticationTokenResponse()),
+          textResponse(SC_OK, adminAuthenticationTokenResponse(token = "morty")))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", makeResponse(SC_UNAUTHORIZED))
       when(mockHttpClient.execute(
         argThat(HC.allOf[HttpUriRequest](
           hasMethod(HttpGet.METHOD_NAME),
           hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("morty"))
         )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
+        cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
+      )).thenReturn(textResponse(SC_OK, validateTokenResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
     }
 
     it("rejects with 500 if the admin token is not authorized to validate tokens (401)") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
-        .thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(adminAuthenticationTokenResponse())
-            .build()
-        ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(SC_UNAUTHORIZED))
+        .thenReturn(textResponse(SC_OK, adminAuthenticationTokenResponse()))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", makeResponse(SC_UNAUTHORIZED))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_INTERNAL_SERVER_ERROR
 
@@ -501,31 +449,13 @@ with HttpDelegationManager {
     }
 
     it("rejects with 500 if the admin token is not authorized to validate tokens (403)") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
-        .thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(adminAuthenticationTokenResponse())
-            .build()
-        ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(SC_FORBIDDEN))
+        .thenReturn(textResponse(SC_OK, adminAuthenticationTokenResponse()))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", makeResponse(SC_FORBIDDEN))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_INTERNAL_SERVER_ERROR
 
@@ -534,16 +464,12 @@ with HttpDelegationManager {
     }
 
     it("rejects with 500 if we cannot reach identity") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
       when(mockHttpClient.execute(argThat(hasMethod(HttpGet.METHOD_NAME)), any[HttpContext]))
         .thenThrow(new IOException("Unable to reach identity!"))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_INTERNAL_SERVER_ERROR
 
@@ -552,31 +478,13 @@ with HttpDelegationManager {
     }
 
     it("rejects with 500 if we cannot authenticate as the admin user") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
-        .thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(adminAuthenticationTokenResponse())
-            .build()
-        ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenThrow(new IOException("Unable to talk to identity!"))
+        .thenReturn(textResponse(SC_OK, adminAuthenticationTokenResponse()))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenThrow(new IOException("Unable to talk to identity!"))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_INTERNAL_SERVER_ERROR
 
@@ -587,21 +495,12 @@ with HttpDelegationManager {
     it("rejects with 503 if we are rate limited by identity (413)") {
       val retryValue = DateUtils.formatDate(new DateTime().plusHours(1).toDate)
 
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
-        .thenReturn(makeResponse(
-          SC_REQUEST_ENTITY_TOO_LARGE,
-          EntityBuilder.create()
-            .setText("Rate limited by identity!")
-            .build(),
-          Array[Header](RETRY_AFTER -> retryValue)
-        ))
+        .thenReturn(textResponse(SC_REQUEST_ENTITY_TOO_LARGE, "Rate limited by identity!", Array[Header](RETRY_AFTER -> retryValue)))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_SERVICE_UNAVAILABLE
       response.getHeader(RETRY_AFTER) shouldBe retryValue
@@ -613,21 +512,12 @@ with HttpDelegationManager {
     it("rejects with 503 if we are rate limited by identity (429)") {
       val retryValue = DateUtils.formatDate(new DateTime().plusHours(1).toDate)
 
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
-        .thenReturn(makeResponse(
-          SC_TOO_MANY_REQUESTS,
-          EntityBuilder.create()
-            .setText("Rate limited by identity!")
-            .build(),
-          Array[Header](RETRY_AFTER -> retryValue)
-        ))
+        .thenReturn(textResponse(SC_TOO_MANY_REQUESTS, "Rate limited by identity!", Array[Header](RETRY_AFTER -> retryValue)))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_SERVICE_UNAVAILABLE
       response.getHeader(RETRY_AFTER) shouldBe retryValue
@@ -637,30 +527,13 @@ with HttpDelegationManager {
     }
 
     it("does not forward the authenticatedBy field if it is an empty array") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponseAuthenticatedBy())
-          .build()
-      ))
+      stubCachedAdminToken()
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponseAuthenticatedBy()))
 
-      val response = new MockHttpServletResponse()
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest should not be null
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(OpenStackServiceHeader.AUTHENTICATED_BY) shouldBe null
@@ -668,29 +541,15 @@ with HttpDelegationManager {
 
     it("forwards the authenticatedBy field if present and non-empty") {
       val authMethods = Seq("password")
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponseAuthenticatedBy(authenticatedBy = authMethods))
-          .build()
-      ))
+      stubCachedAdminToken()
+      stubIdentityGet(
+        s"$TOKEN_KEY_PREFIX$VALID_TOKEN",
+        textResponse(SC_OK, validateTokenResponseAuthenticatedBy(authenticatedBy = authMethods))
+      )
 
-      val response = new MockHttpServletResponse()
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest should not be null
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(OpenStackServiceHeader.AUTHENTICATED_BY) shouldBe "password"
@@ -698,29 +557,15 @@ with HttpDelegationManager {
 
     it("forwards all values from the authenticatedBy field") {
       val authMethods = Seq("PASSWORD", "PASSCODE")
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponseAuthenticatedBy(authenticatedBy = authMethods))
-          .build()
-      ))
+      stubCachedAdminToken()
+      stubIdentityGet(
+        s"$TOKEN_KEY_PREFIX$VALID_TOKEN",
+        textResponse(SC_OK, validateTokenResponseAuthenticatedBy(authenticatedBy = authMethods))
+      )
 
-      val response = new MockHttpServletResponse()
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest should not be null
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeaders(OpenStackServiceHeader.AUTHENTICATED_BY).asScala.toSeq should contain only("PASSWORD", "PASSCODE")
@@ -738,33 +583,12 @@ with HttpDelegationManager {
       }).when(mockServlet).service(any[ServletRequest](), any[ServletResponse]())
       val filterChain = new MockFilterChain(mockServlet)
 
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, "glibglob")
+      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, adminToken)
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
-        .thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(adminAuthenticationTokenResponse())
-            .build()
-        ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
+        .thenReturn(textResponse(SC_OK, adminAuthenticationTokenResponse()))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
 
       filter.doFilter(request, response, filterChain)
 
@@ -794,55 +618,31 @@ with HttpDelegationManager {
         |</keystone-v2>
       """.stripMargin)
 
-    val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
+    val filter = configuredFilter(configuration)
 
-    filter.init(mockFilterConfig)
-    filter.configurationUpdated(configuration)
-    filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+    it("shares one endpoint lookup when two requests miss the same token's cache") {
+      val key = s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"
+      val misses = missTogether(key)
+      stubCachedAdminToken()
+      stubCachedToken(createValidToken())
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(key)))
+        .thenAnswer(afterMisses(misses, endpointsResponse()))
+
+      assertForwardedTogether(filter, VALID_TOKEN, VALID_TOKEN)
+
+      verify(mockHttpClient).execute(authenticatedGet(), cachedBy(key))
+      verify(mockDatastore).put(mockitoEq(key), any(classOf[EndpointsData]), mockitoEq(600), mockitoEq(TimeUnit.SECONDS))
+    }
 
     it("allows a user through if they have the endpoint configured in their endpoints list") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(endpointsResponse())
-          .build()
-      ))
+      stubCachedAdminToken()
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
+      stubIdentityGet(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, endpointsResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
-      //Continues with the chain
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
     }
@@ -867,110 +667,45 @@ with HttpDelegationManager {
       testFilter.configurationUpdated(configurationDos)
       testFilter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(endpointsResponse())
-          .build()
-      ))
+      stubCachedAdminToken()
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
+      stubIdentityGet(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, endpointsResponse()))
 
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      testFilter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(testFilter, request)
 
-      //Continues with the chain
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
     }
 
     it("handles 203 response from endpoints call") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(), Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_NON_AUTHORITATIVE_INFORMATION,
-        EntityBuilder.create()
-          .setText(endpointsResponse())
-          .build()
-      ))
+      stubCachedToken(createValidToken())
+      stubIdentityGet(
+        s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN",
+        textResponse(SC_NON_AUTHORITATIVE_INFORMATION, endpointsResponse())
+      )
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
-      //Continues with the chain
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
     }
 
     it("handles 403 response from endpoints call") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
-        .thenReturn(createValidToken(), Nil: _*)
+      stubCachedToken(createValidToken())
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(SC_FORBIDDEN))
+      stubIdentityGet(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN", makeResponse(SC_FORBIDDEN))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldBe null
       filterChain.getResponse shouldBe null
@@ -979,69 +714,35 @@ with HttpDelegationManager {
     }
 
     it("handles 401 response from endpoints call") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
-        .thenReturn(createValidToken(), Nil: _*)
+      stubCachedToken(createValidToken())
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(
-        makeResponse(
-          SC_UNAUTHORIZED,
-          EntityBuilder.create()
-            .setText(endpointsResponse())
-            .build()),
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(
+        textResponse(SC_UNAUTHORIZED, endpointsResponse()),
         makeResponse(
           SC_UNAUTHORIZED
         )
       )
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, _) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_INTERNAL_SERVER_ERROR
     }
 
     it("handles akka service client call failing") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
-        .thenReturn(createValidToken(), Nil: _*)
+      stubCachedToken(createValidToken())
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenThrow(new IOException("Unable to reach identity!"))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenThrow(new IOException("Unable to reach identity!"))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
-      //Continues with the chain
       filterChain.getRequest shouldBe null
       filterChain.getResponse shouldBe null
 
@@ -1049,30 +750,15 @@ with HttpDelegationManager {
     }
 
     it("handles unexpected response from endpoints call") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
-        .thenReturn(createValidToken(), Nil: _*)
+      stubCachedToken(createValidToken())
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(SC_NOT_IMPLEMENTED))
+      stubIdentityGet(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN", makeResponse(SC_NOT_IMPLEMENTED))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldBe null
       filterChain.getResponse shouldBe null
@@ -1081,83 +767,29 @@ with HttpDelegationManager {
     }
 
     it("rejects with 403 if the user does not have the required endpoint") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
-        .thenReturn(createValidToken(), Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(oneEndpointResponse())
-          .build()
-      ))
+      stubCachedToken(createValidToken())
+      stubIdentityGet(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, oneEndpointResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_FORBIDDEN
-      //Continues with the chain
       filterChain.getRequest shouldBe null
       filterChain.getResponse shouldBe null
     }
 
     it("bypasses validation if the user has the role listed in pre-authorized-roles") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateRackerTokenResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(oneEndpointResponse())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateRackerTokenResponse()))
+      stubIdentityGet(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, oneEndpointResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
@@ -1168,69 +800,34 @@ with HttpDelegationManager {
       modifiedConfig.getIdentityService.setSetCatalogInHeader(true)
       filter.configurationUpdated(modifiedConfig)
 
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
-        .thenReturn(createValidToken(), Nil: _*)
+      stubCachedToken(createValidToken())
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(SC_NOT_FOUND))
+      stubIdentityGet(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN", makeResponse(SC_NOT_FOUND))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
       filter.configurationUpdated(configuration)
 
       response.getStatus shouldBe SC_UNAUTHORIZED
-      //Continues with the chain
       filterChain.getRequest shouldBe null
       filterChain.getResponse shouldBe null
     }
 
     describe("when endpoints are cached") {
       it("will reject if the user doesn't have the endpoint") {
-        //make a request and validate that it called the akka service client?
-        val request = new MockHttpServletRequest()
-        request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+        val request = requestWithToken()
 
-        //Pretend like the admin token is cached all the time
-        when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+        stubCachedAdminToken()
 
-        when(mockHttpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-          ))
-        )).thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(validateTokenResponse())
-            .build()
-        ))
+        stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
 
         val endpointsList = Vector(Endpoint(Some("DERP"), Some("Compute"), Some("compute"), "https://compute.north.public.com/v1"))
         when(mockDatastore.get(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")).thenReturn(EndpointsData("", endpointsList), Nil: _*)
 
-        val response = new MockHttpServletResponse
-        val filterChain = new MockFilterChain()
-        filter.doFilter(request, response, filterChain)
+        val (response, filterChain) = runFilter(filter, request)
 
         response.getStatus shouldBe SC_FORBIDDEN
         filterChain.getRequest shouldBe null
@@ -1238,70 +835,32 @@ with HttpDelegationManager {
       }
 
       it("will allow through if the user has the endpoint") {
-        //make a request and validate that it called the akka service client?
-        val request = new MockHttpServletRequest()
-        request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+        val request = requestWithToken()
 
-        //Pretend like the admin token is cached all the time
-        when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+        stubCachedAdminToken()
 
-        when(mockHttpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-          ))
-        )).thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(validateTokenResponse())
-            .build()
-        ))
+        stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
 
         val endpointsList = Vector(Endpoint(Some("Global"), Some("Compute"), Some("compute"), "https://compute.north.public.com/v1"))
         when(mockDatastore.get(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")).thenReturn(EndpointsData("", endpointsList), Nil: _*)
 
-        val response = new MockHttpServletResponse
-        val filterChain = new MockFilterChain()
-        filter.doFilter(request, response, filterChain)
+        val (_, filterChain) = runFilter(filter, request)
 
         filterChain.getRequest shouldNot be(null)
         filterChain.getResponse shouldNot be(null)
       }
 
       it("will allow through if the user matches the bypass roles") {
-        //make a request and validate that it called the akka service client?
-        val request = new MockHttpServletRequest()
-        request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+        val request = requestWithToken()
 
-        //Pretend like the admin token is cached all the time
-        when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+        stubCachedAdminToken()
 
-        when(mockHttpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-          ))
-        )).thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(validateRackerTokenResponse())
-            .build()
-        ))
+        stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateRackerTokenResponse()))
 
         val endpointsList = Vector(Endpoint(Some("DERP"), Some("LOLNOPE"), Some("compute"), "https://compute.north.public.com/v1"))
         when(mockDatastore.get(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")).thenReturn(EndpointsData("", endpointsList), Nil: _*)
 
-        val response = new MockHttpServletResponse
-        val filterChain = new MockFilterChain()
-        filter.doFilter(request, response, filterChain)
+        val (_, filterChain) = runFilter(filter, request)
 
         filterChain.getRequest shouldNot be(null)
         filterChain.getResponse shouldNot be(null)
@@ -1310,33 +869,18 @@ with HttpDelegationManager {
       it("rejects with 503 if we are rate limited by identity (413)") {
         val retryValue = DateUtils.formatDate(new DateTime().plusHours(1).toDate)
 
-        val request = new MockHttpServletRequest()
-        request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+        val request = requestWithToken()
 
-        when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+        stubCachedAdminToken()
 
-        when(mockHttpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-          ))
-        )).thenReturn(makeResponse(
-          SC_REQUEST_ENTITY_TOO_LARGE,
-          EntityBuilder.create()
-            .setText("Rate limited by identity!")
-            .build(),
-          Array[Header](RETRY_AFTER -> retryValue)
-        ))
+        stubIdentityGet(
+          s"$TOKEN_KEY_PREFIX$VALID_TOKEN",
+          textResponse(SC_REQUEST_ENTITY_TOO_LARGE, "Rate limited by identity!", Array[Header](RETRY_AFTER -> retryValue))
+        )
 
         when(mockDatastore.get(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")).thenReturn(EndpointsData("", Vector.empty), Nil: _*)
 
-        val response = new MockHttpServletResponse
-        val filterChain = new MockFilterChain()
-        filter.doFilter(request, response, filterChain)
+        val (response, filterChain) = runFilter(filter, request)
 
         response.getStatus shouldBe SC_SERVICE_UNAVAILABLE
         response.getHeader(RETRY_AFTER) shouldBe retryValue
@@ -1348,33 +892,18 @@ with HttpDelegationManager {
       it("rejects with 503 if we are rate limited by identity (429)") {
         val retryValue = DateUtils.formatDate(new DateTime().plusHours(1).toDate)
 
-        val request = new MockHttpServletRequest()
-        request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+        val request = requestWithToken()
 
-        when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+        stubCachedAdminToken()
 
-        when(mockHttpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-          ))
-        )).thenReturn(makeResponse(
-          SC_TOO_MANY_REQUESTS,
-          EntityBuilder.create()
-            .setText("Rate limited by identity!")
-            .build(),
-          Array[Header](RETRY_AFTER -> retryValue)
-        ))
+        stubIdentityGet(
+          s"$TOKEN_KEY_PREFIX$VALID_TOKEN",
+          textResponse(SC_TOO_MANY_REQUESTS, "Rate limited by identity!", Array[Header](RETRY_AFTER -> retryValue))
+        )
 
         when(mockDatastore.get(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")).thenReturn(EndpointsData("", Vector.empty), Nil: _*)
 
-        val response = new MockHttpServletResponse
-        val filterChain = new MockFilterChain()
-        filter.doFilter(request, response, filterChain)
+        val (response, filterChain) = runFilter(filter, request)
 
         response.getStatus shouldBe SC_SERVICE_UNAVAILABLE
         response.getHeader(RETRY_AFTER) shouldBe retryValue
@@ -1397,42 +926,19 @@ with HttpDelegationManager {
         |</keystone-v2>
       """.stripMargin)
 
-    val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
-
-    filter.init(mockFilterConfig)
-    filter.configurationUpdated(configuration)
-    filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+    val filter = configuredFilter(configuration)
 
     it("will allow through if the user has the group cached") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
 
       val groupsList = Vector("DERP")
       when(mockDatastore.get(s"$GROUPS_KEY_PREFIX$VALID_TOKEN")).thenReturn(groupsList, Nil: _*)
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
@@ -1441,224 +947,124 @@ with HttpDelegationManager {
     }
 
     it("handles when serviceClientResponse.getStatus fails") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
-        .thenReturn(createValidToken(userId = VALID_USER_ID), Nil: _*)
+      stubCachedToken(createValidToken(userId = VALID_USER_ID))
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenThrow(new IOException("Unable to reach identity!"))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$VALID_USER_ID"))).thenThrow(new IOException("Unable to reach identity!"))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_INTERNAL_SERVER_ERROR
       filterChain.getRequest shouldBe null
     }
 
     it("handles 401 response from groups call") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
-        .thenReturn(createValidToken(userId = VALID_USER_ID), Nil: _*)
+      stubCachedToken(createValidToken(userId = VALID_USER_ID))
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(SC_UNAUTHORIZED))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", makeResponse(SC_UNAUTHORIZED))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_INTERNAL_SERVER_ERROR
       filterChain.getRequest shouldBe null
     }
 
     it("handles 403 response from groups call") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
-        .thenReturn(createValidToken(userId = VALID_USER_ID), Nil: _*)
+      stubCachedToken(createValidToken(userId = VALID_USER_ID))
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(SC_FORBIDDEN))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", makeResponse(SC_FORBIDDEN))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_INTERNAL_SERVER_ERROR
       filterChain.getRequest shouldBe null
     }
 
     it("handles 413 response from groups call") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
-        .thenReturn(createValidToken(userId = VALID_USER_ID), Nil: _*)
+      stubCachedToken(createValidToken(userId = VALID_USER_ID))
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_REQUEST_ENTITY_TOO_LARGE,
-        EntityBuilder.create()
-          .setText("Rate limited by identity!")
-          .build()
-      ))
+      stubIdentityGet(
+        s"$GROUPS_KEY_PREFIX$VALID_USER_ID",
+        textResponse(SC_REQUEST_ENTITY_TOO_LARGE, "Rate limited by identity!")
+      )
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_SERVICE_UNAVAILABLE
       filterChain.getRequest shouldBe null
     }
 
     it("handles 429 response from groups call") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
-        .thenReturn(createValidToken(userId = VALID_USER_ID), Nil: _*)
+      stubCachedToken(createValidToken(userId = VALID_USER_ID))
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_TOO_MANY_REQUESTS,
-        EntityBuilder.create()
-          .setText("Rate limited by identity!")
-          .build()
-      ))
+      stubIdentityGet(
+        s"$GROUPS_KEY_PREFIX$VALID_USER_ID",
+        textResponse(SC_TOO_MANY_REQUESTS, "Rate limited by identity!")
+      )
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_SERVICE_UNAVAILABLE
       filterChain.getRequest shouldBe null
     }
 
     it("handles unexpected response from groups call") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
-        .thenReturn(createValidToken(userId = VALID_USER_ID), Nil: _*)
+      stubCachedToken(createValidToken(userId = VALID_USER_ID))
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(SC_NOT_IMPLEMENTED))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", makeResponse(SC_NOT_IMPLEMENTED))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_BAD_GATEWAY
       filterChain.getRequest shouldBe null
     }
 
     it("handles 404s from groups call by allowing users through with no X-PP-Groups") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))
-        .thenReturn(createValidToken(userId = VALID_USER_ID, roles = Seq(Role("Racker"))), Nil: _*)
+      stubCachedToken(createValidToken(userId = VALID_USER_ID, roles = Seq(Role("Racker"))))
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(SC_NOT_FOUND))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", makeResponse(SC_NOT_FOUND))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(PowerApiHeader.GROUPS) shouldBe null
     }
   }
 
   describe("Configured to delegate") {
-    //Configure the filter
+    def delegationRequest(): MockHttpServletRequest = {
+      val request = new MockHttpServletRequest()
+      request.setServerName("www.sample.com")
+      request.setRequestURI("/some/path/application.wadl")
+      request
+    }
+
     def configuration = Marshaller.keystoneV2ConfigFromString(
       """<?xml version="1.0" encoding="UTF-8"?>
         |<keystone-v2 xmlns="http://docs.openrepose.org/repose/keystone-v2/v1.0">
@@ -1673,34 +1079,23 @@ with HttpDelegationManager {
         |</keystone-v2>
       """.stripMargin)
 
-    val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
-
-    filter.init(mockFilterConfig)
-    filter.configurationUpdated(configuration)
-    filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+    val filter = configuredFilter(configuration)
 
     it("delegates with an invalid token and adds the header") {
-      val request = new MockHttpServletRequest
-      request.setServerName("www.sample.com")
-      request.setRequestURI("/some/path/application.wadl")
+      val request = delegationRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, "INVALID_TOKEN")
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
       when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
+        authenticatedGet(),
         argThat(hasAttribute(
           CachingHttpClientContext.CACHE_KEY,
           HC.equalTo(s"${TOKEN_KEY_PREFIX}INVALID_TOKEN")
         ))
       )).thenReturn(makeResponse(SC_NOT_FOUND))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       val delegationHeader = parseDelegationHeader(filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(HttpDelegationHeaderNames.Delegated))
       delegationHeader shouldBe a[Success[_]]
@@ -1712,18 +1107,14 @@ with HttpDelegationManager {
       modifiedConfig.setRequireServiceEndpoint(new ServiceEndpointType().withPublicUrl("http://google.com/"))
       filter.configurationUpdated(modifiedConfig)
 
-      val request = new MockHttpServletRequest
-      request.setServerName("www.sample.com")
-      request.setRequestURI("/some/path/application.wadl")
+      val request = delegationRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(), Nil: _*)
+      stubCachedAdminToken()
+      stubCachedToken(createValidToken())
       when(mockDatastore.get(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")).thenReturn(EndpointsData("", Vector.empty[Endpoint]), Nil: _*)
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
       filter.configurationUpdated(configuration)
 
       val lastRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
@@ -1736,32 +1127,14 @@ with HttpDelegationManager {
     }
 
     it("delegates if identity doesn't respond properly") {
-      val request = new MockHttpServletRequest
-      request.setServerName("www.sample.com")
-      request.setRequestURI("/some/path/application.wadl")
+      val request = delegationRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText("butts")
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, "butts"))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       val delegationHeader = parseDelegationHeader(filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(HttpDelegationHeaderNames.Delegated))
       delegationHeader shouldBe a[Success[_]]
@@ -1769,9 +1142,7 @@ with HttpDelegationManager {
     }
 
     it("delegates if the admin token is invalid") {
-      val request = new MockHttpServletRequest
-      request.setServerName("www.sample.com")
-      request.setRequestURI("/some/path/application.wadl")
+      val request = delegationRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
       when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("invalid", null)
@@ -1781,17 +1152,12 @@ with HttpDelegationManager {
           hasMethod(HttpGet.METHOD_NAME),
           hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("invalid"))
         )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
+        cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
       )).thenReturn(makeResponse(SC_UNAUTHORIZED))
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
         .thenReturn(makeResponse(SC_NOT_FOUND))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       val delegationHeader = parseDelegationHeader(filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(HttpDelegationHeaderNames.Delegated))
       delegationHeader shouldBe a[Success[_]]
@@ -1799,42 +1165,31 @@ with HttpDelegationManager {
     }
 
     it("forwards the identity status as Confirmed in the x-identity-status header when delegating success") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(), Nil: _*)
+      stubCachedAdminToken()
+      stubCachedToken(createValidToken())
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(OpenStackServiceHeader.IDENTITY_STATUS) shouldBe IdentityStatus.CONFIRMED
     }
 
     it("forwards the identity status as Indeterminate in the x-identity-status header when delegating failure") {
-      val request = new MockHttpServletRequest
-      request.setServerName("www.sample.com")
-      request.setRequestURI("/some/path/application.wadl")
+      val request = delegationRequest()
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, "INVALID_TOKEN")
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
       when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
+        authenticatedGet(),
         argThat(hasAttribute(
           CachingHttpClientContext.CACHE_KEY,
           HC.equalTo(s"${TOKEN_KEY_PREFIX}INVALID_TOKEN")
         ))
       )).thenReturn(makeResponse(SC_NOT_FOUND))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(OpenStackServiceHeader.IDENTITY_STATUS) shouldBe IdentityStatus.INDETERMINATE
     }
@@ -1851,15 +1206,11 @@ with HttpDelegationManager {
       }).when(mockServlet).service(any[ServletRequest](), any[ServletResponse]())
       val filterChain = new MockFilterChain(mockServlet)
 
-      val request = new MockHttpServletRequest
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, "notValidToken")
+      val request = requestWithToken("notValidToken")
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
       when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
+        authenticatedGet(),
         argThat(hasAttribute(
           CachingHttpClientContext.CACHE_KEY,
           HC.equalTo(s"${TOKEN_KEY_PREFIX}notValidToken")
@@ -1890,22 +1241,15 @@ with HttpDelegationManager {
         |</keystone-v2>
       """.stripMargin)
 
-    val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
-
-    filter.init(mockFilterConfig)
-    filter.configurationUpdated(configuration)
-    filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+    val filter = configuredFilter(configuration)
 
     val testUris = Seq("/some/path/application.wadl", "/some/other/path/application.wadl", "/some/endpoint")
     testUris foreach { uri =>
       it(s"will not perform authentication or authorization if the URI matches the whitelist: $uri") {
-        //make a request and validate that it called the akka service client?
         val request = new MockHttpServletRequest
         request.setRequestURI(uri)
 
-        val response = new MockHttpServletResponse
-        val filterChain = new MockFilterChain()
-        filter.doFilter(request, response, filterChain)
+        val (_, filterChain) = runFilter(filter, request)
 
         filterChain.getRequest shouldNot be(null)
         filterChain.getResponse shouldNot be(null)
@@ -1934,74 +1278,20 @@ with HttpDelegationManager {
       """.stripMargin)
 
     val userId = "TestUser123"
-    val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
-
-    filter.init(mockFilterConfig)
-    filter.configurationUpdated(configuration)
-    filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+    val filter = configuredFilter(configuration)
 
     it("passes through the values to the distributed datastore for the proper cache timeouts") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, "glibglob")
+      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, adminToken)
 
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
-        .thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(adminAuthenticationTokenResponse())
-            .build()
-        ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse(userId = userId))
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(endpointsResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$userId")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(groupsResponse())
-          .build()
-      ))
+        .thenReturn(textResponse(SC_OK, adminAuthenticationTokenResponse()))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse(userId = userId)))
+      stubIdentityGet(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, endpointsResponse()))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$userId"))).thenReturn(textResponse(SC_OK, groupsResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
@@ -2017,67 +1307,17 @@ with HttpDelegationManager {
       modifiedConfig.getCache.getTimeouts.setVariability(1)
       filter.configurationUpdated(modifiedConfig)
 
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, "glibglob")
+      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, adminToken)
 
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
-        .thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(adminAuthenticationTokenResponse())
-            .build()
-        ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse(userId = userId))
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(endpointsResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$userId")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(groupsResponse())
-          .build()
-      ))
+        .thenReturn(textResponse(SC_OK, adminAuthenticationTokenResponse()))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse(userId = userId)))
+      stubIdentityGet(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, endpointsResponse()))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$userId"))).thenReturn(textResponse(SC_OK, groupsResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
       filter.configurationUpdated(configuration)
 
       filterChain.getRequest shouldNot be(null)
@@ -2105,67 +1345,17 @@ with HttpDelegationManager {
       modifiedConfig.getCache.setTimeouts(null)
       filter.configurationUpdated(modifiedConfig)
 
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, "glibglob")
+      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, adminToken)
 
       when(mockHttpClient.execute(argThat(hasMethod(HttpPost.METHOD_NAME)), any[HttpContext]))
-        .thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(adminAuthenticationTokenResponse())
-            .build()
-        ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse(userId = userId))
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(endpointsResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$userId")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(groupsResponse())
-          .build()
-      ))
+        .thenReturn(textResponse(SC_OK, adminAuthenticationTokenResponse()))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse(userId = userId)))
+      stubIdentityGet(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, endpointsResponse()))
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$GROUPS_KEY_PREFIX$userId"))).thenReturn(textResponse(SC_OK, groupsResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
@@ -2180,8 +1370,6 @@ with HttpDelegationManager {
   }
 
   describe("Tenant handling is enabled") {
-    val expectedTenantHeaderName = "X-Expected-Tenant"
-
     def configuration = Marshaller.keystoneV2ConfigFromString(
       s"""<?xml version="1.0" encoding="UTF-8"?>
         |<keystone-v2 xmlns="http://docs.openrepose.org/repose/keystone-v2/v1.0">
@@ -2204,87 +1392,62 @@ with HttpDelegationManager {
         |</keystone-v2>
       """.stripMargin)
 
-    val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
-
-    filter.init(mockFilterConfig)
-    filter.configurationUpdated(configuration)
-    filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+    val filter = configuredFilter(configuration)
 
     it("will not require a default tenant ID") {
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "tenant")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("tenant")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(roles = Seq(Role("role1", Some("tenant"))), tenantIds = Seq("tenant")), Nil: _*)
+      stubCachedToken(createValidToken(roles = Seq(Role("role1", Some("tenant"))), tenantIds = Seq("tenant")))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
     }
 
     it("will extract the tenant from a header and validate that the user has that tenant in their list") {
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "tenant")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("tenant")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(defaultTenantId = Some("tenant")), Nil: _*)
+      stubCachedToken(createValidToken(defaultTenantId = Some("tenant")))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
     }
 
     it("will extract the tenant from a header and validate that the user has a prefixed tenant as the default") {
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "tenant")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("tenant")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(defaultTenantId = Some("foo:tenant")), Nil: _*)
+      stubCachedToken(createValidToken(defaultTenantId = Some("foo:tenant")))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
     }
 
     it("will extract the tenant from a header and validate that the user has a prefixed tenant in their roles") {
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "tenant")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("tenant")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(defaultTenantId = Some("oof"), roles = Seq(Role("role1", Some("foo:tenant")), Role("role2", Some("rab"))), tenantIds = Seq("foo:tenant", "rab")), Nil: _*)
+      stubCachedToken(createValidToken(
+        defaultTenantId = Some("oof"),
+        roles = Seq(Role("role1", Some("foo:tenant")), Role("role2", Some("rab"))),
+        tenantIds = Seq("foo:tenant", "rab")
+      ))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
     }
 
     it("will extract the tenant from a header and reject if the user does not have that tenant in their list") {
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "tenant")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("tenant")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(defaultTenantId = Some("not-tenant")), Nil: _*)
+      stubCachedToken(createValidToken(defaultTenantId = Some("not-tenant")))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, _) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_UNAUTHORIZED
       response.getErrorMessage shouldBe "A tenant from the configured header does not match any of the user's tenants"
@@ -2308,39 +1471,15 @@ with HttpDelegationManager {
           |</keystone-v2>
         """.stripMargin)
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponseTenantedRoles())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponseTenantedRoles()))
 
-      val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
+      val filter = configuredFilter(configuration)
 
-      filter.init(mockFilterConfig)
-      filter.configurationUpdated(configuration)
-      filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+      val request = tenantRequest("678")
 
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "678")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
-
-      val response = new MockHttpServletResponse()
-      val chain = new MockFilterChain()
-
-      filter.doFilter(request, response, chain)
+      val (response, _) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_UNAUTHORIZED
       response.getErrorMessage shouldBe "A tenant from the configured header does not match any of the user's tenants"
@@ -2364,39 +1503,15 @@ with HttpDelegationManager {
           |</keystone-v2>
         """.stripMargin)
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponseTenantedRoles())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponseTenantedRoles()))
 
-      val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
+      val filter = configuredFilter(configuration)
 
-      filter.init(mockFilterConfig)
-      filter.configurationUpdated(configuration)
-      filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+      val request = tenantRequest("234")
 
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "234")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
-
-      val response = new MockHttpServletResponse()
-      val chain = new MockFilterChain()
-
-      filter.doFilter(request, response, chain)
+      val (response, _) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_UNAUTHORIZED
       response.getErrorMessage shouldBe "A tenant from the configured header does not match any of the user's tenants"
@@ -2407,16 +1522,15 @@ with HttpDelegationManager {
       modifiedConfig.getTenantHandling.setSendTenantIdQuality(null)
       filter.configurationUpdated(modifiedConfig)
 
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "tenant")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("tenant")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(defaultTenantId = Some("tenant"), roles = Seq(Role("role1", Some("rick")), Role("role2", Some("morty"))), tenantIds = Seq("rick", "morty")), Nil: _*)
+      stubCachedToken(createValidToken(
+        defaultTenantId = Some("tenant"),
+        roles = Seq(Role("role1", Some("rick")), Role("role2", Some("morty"))),
+        tenantIds = Seq("rick", "morty")
+      ))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
       filter.configurationUpdated(configuration)
 
       val processedRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
@@ -2428,16 +1542,15 @@ with HttpDelegationManager {
     }
 
     it("sends all tenant IDs with a quality when all three are configured") {
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "rick")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("rick")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(defaultTenantId = Some("tenant"), roles = Seq(Role("role1", Some("rick")), Role("role2", Some("morty"))), tenantIds = Seq("rick", "morty")), Nil: _*)
+      stubCachedToken(createValidToken(
+        defaultTenantId = Some("tenant"),
+        roles = Seq(Role("role1", Some("rick")), Role("role2", Some("morty"))),
+        tenantIds = Seq("rick", "morty")
+      ))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       val processedRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
       processedRequest.getHeader(OpenStackServiceHeader.TENANT_ID) should include("tenant;q=0.9")
@@ -2450,16 +1563,14 @@ with HttpDelegationManager {
       modifiedConfig.getTenantHandling.setSendAllTenantIds(false)
       filter.configurationUpdated(modifiedConfig)
 
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "rick")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("rick")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(roles = Seq(Role("role1", Some("rick")), Role("role2", Some("morty"))), tenantIds = Seq("rick", "morty")), Nil: _*)
+      stubCachedToken(createValidToken(
+        roles = Seq(Role("role1", Some("rick")), Role("role2", Some("morty"))),
+        tenantIds = Seq("rick", "morty")
+      ))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
       filter.configurationUpdated(configuration)
 
       val processedRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
@@ -2468,16 +1579,15 @@ with HttpDelegationManager {
     }
 
     it("bypasses the header tenant validation check when a user has a role in the pre-authorized-roles list") {
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "tenant")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("tenant")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(defaultTenantId = Some("not-tenant"), roles = Seq(Role("racker")), tenantIds = Seq("racker")), Nil: _*)
+      stubCachedToken(createValidToken(
+        defaultTenantId = Some("not-tenant"),
+        roles = Seq(Role("racker")),
+        tenantIds = Seq("racker")
+      ))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
@@ -2489,16 +1599,15 @@ with HttpDelegationManager {
       modifiedConfig.getTenantHandling.setSendTenantIdQuality(null)
       filter.configurationUpdated(modifiedConfig)
 
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "morty")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("morty")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(defaultTenantId = Some("tenant"), roles = Seq(Role("role1", Some("rick")), Role("role2", Some("morty"))), tenantIds = Seq("rick", "morty")), Nil: _*)
+      stubCachedToken(createValidToken(
+        defaultTenantId = Some("tenant"),
+        roles = Seq(Role("role1", Some("rick")), Role("role2", Some("morty"))),
+        tenantIds = Seq("rick", "morty")
+      ))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
       filter.configurationUpdated(configuration)
 
       val processedRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
@@ -2521,11 +1630,13 @@ with HttpDelegationManager {
       request.addHeader("Tenant-Out", "rick")
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(defaultTenantId = Some("tenant"), roles = Seq(Role("role1", Some("rick")), Role("role2", Some("morty"))), tenantIds = Seq("rick", "morty")), Nil: _*)
+      stubCachedToken(createValidToken(
+        defaultTenantId = Some("tenant"),
+        roles = Seq(Role("role1", Some("rick")), Role("role2", Some("morty"))),
+        tenantIds = Seq("rick", "morty")
+      ))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
       filter.configurationUpdated(configuration)
 
       val processedRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
@@ -2540,16 +1651,15 @@ with HttpDelegationManager {
       modifiedConfig.getTenantHandling.setSendTenantIdQuality(null)
       filter.configurationUpdated(modifiedConfig)
 
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "years")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("years")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(defaultTenantId = Some("one"), roles = Seq(Role("role1", Some("hundred")), Role("role2", Some("years"))), tenantIds = Seq("hundred", "years")), Nil: _*)
+      stubCachedToken(createValidToken(
+        defaultTenantId = Some("one"),
+        roles = Seq(Role("role1", Some("hundred")), Role("role2", Some("years"))),
+        tenantIds = Seq("hundred", "years")
+      ))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
       filter.configurationUpdated(configuration)
 
       val processedRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
@@ -2558,16 +1668,14 @@ with HttpDelegationManager {
     }
 
     it("should send the X-Authorization header with the tenant in the header") {
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "years")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("years")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(roles = Seq(Role("role1", Some("hundred")), Role("role2", Some("years"))), tenantIds = Seq("hundred", "years")), Nil: _*)
+      stubCachedToken(createValidToken(
+        roles = Seq(Role("role1", Some("hundred")), Role("role2", Some("years"))),
+        tenantIds = Seq("hundred", "years")
+      ))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       val processedRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
       processedRequest.getHeader(OpenStackServiceHeader.EXTENDED_AUTHORIZATION) shouldBe "Proxy years"
@@ -2578,16 +1686,11 @@ with HttpDelegationManager {
       modifiedConfig.getTenantHandling.setValidateTenant(null)
       filter.configurationUpdated(modifiedConfig)
 
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "foo")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("foo")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(tenantIds = Seq("hundred", "years"), defaultTenantId = Some("defaultTenant")), Nil: _*)
+      stubCachedToken(createValidToken(tenantIds = Seq("hundred", "years"), defaultTenantId = Some("defaultTenant")))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
       filter.configurationUpdated(configuration)
 
       val processedRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
@@ -2605,11 +1708,12 @@ with HttpDelegationManager {
       request.addHeader(OpenStackServiceHeader.TENANT_ID, "headerTenant")
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(roles = Seq(Role("role1", Some("expectedHeaderTenant")), Role("role2", Some("headerTenant")), Role("role3", Some("nonMatchingTenant"))), tenantIds = Seq("expectedHeaderTenant", "headerTenant", "nonMatchingTenant")), Nil: _*)
+      stubCachedToken(createValidToken(
+        roles = Seq(Role("role1", Some("expectedHeaderTenant")), Role("role2", Some("headerTenant")), Role("role3", Some("nonMatchingTenant"))),
+        tenantIds = Seq("expectedHeaderTenant", "headerTenant", "nonMatchingTenant")
+      ))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
       filter.configurationUpdated(configuration)
 
       val processedRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
@@ -2621,16 +1725,11 @@ with HttpDelegationManager {
       modifiedConfig.setTenantHandling(null)
       filter.configurationUpdated(modifiedConfig)
 
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "years")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("years")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(tenantIds = Seq("hundred", "years")), Nil: _*)
+      stubCachedToken(createValidToken(tenantIds = Seq("hundred", "years")))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
       filter.configurationUpdated(configuration)
 
       val processedRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
@@ -2642,16 +1741,11 @@ with HttpDelegationManager {
       modifiedConfig.getTenantHandling.setValidateTenant(null)
       filter.configurationUpdated(modifiedConfig)
 
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "years")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = tenantRequest("years")
 
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(tenantIds = Seq("hundred", "years")), Nil: _*)
+      stubCachedToken(createValidToken(tenantIds = Seq("hundred", "years")))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
       filter.configurationUpdated(configuration)
 
       val processedRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
@@ -2660,7 +1754,6 @@ with HttpDelegationManager {
   }
 
   describe("Forwarding information enabled") {
-    //Configure the filter
     def configuration = Marshaller.keystoneV2ConfigFromString(
       """<?xml version="1.0" encoding="UTF-8"?>
         |<keystone-v2 xmlns="http://docs.openrepose.org/repose/keystone-v2/v1.0">
@@ -2672,55 +1765,19 @@ with HttpDelegationManager {
         |</keystone-v2>
       """.stripMargin)
 
-    val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
-
-    filter.init(mockFilterConfig)
-    filter.configurationUpdated(configuration)
-    filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+    val filter = configuredFilter(configuration)
 
     it("forwards the user information in the x-pp-user, x-user-name, and x-user-id headers") {
       val loggingContext = mock[HttpLoggingContext]
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
       request.setAttribute(CommonRequestAttributes.HTTP_LOGGING_CONTEXT, loggingContext)
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(groupsResponse())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", textResponse(SC_OK, groupsResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(PowerApiHeader.USER) shouldBe "testuser"
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(OpenStackServiceHeader.USER_NAME) shouldBe "testuser"
@@ -2730,46 +1787,14 @@ with HttpDelegationManager {
     }
 
     it("forwards the user's roles information in the x-roles header") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(groupsResponse())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", textResponse(SC_OK, groupsResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(OpenStackServiceHeader.ROLES) should include("compute:admin")
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(OpenStackServiceHeader.ROLES) should include("object-store:admin")
@@ -2785,16 +1810,13 @@ with HttpDelegationManager {
       val token = createValidToken(
         roles = tenantToRoleMap.flatMap({ case (tenantId, roleNames) => roleNames.map(role => Role(role, tenantId)) }).toSeq,
         defaultTenantId = Some(defaultTenantId))
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(token, Nil: _*)
+      stubCachedAdminToken()
+      stubCachedToken(token)
       when(mockDatastore.get(s"$GROUPS_KEY_PREFIX$VALID_TOKEN")).thenReturn(Vector("group"), Nil: _*)
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       val tenantRolesMapHeader = filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(OpenStackServiceHeader.TENANT_ROLES_MAP)
       val headerMap = Json.parse(Base64Helper.base64DecodeUtf8(tenantRolesMapHeader))
@@ -2803,93 +1825,29 @@ with HttpDelegationManager {
     }
 
     it("forwards the user's contact id information in the x-contact-id header") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(groupsResponse())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", textResponse(SC_OK, groupsResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(OpenStackServiceHeader.CONTACT_ID) shouldBe "abc123"
     }
 
     it("forwards the user's impersonator information in the x-impersonator-id, x-impersonator-name, and x-impersonator roles headers") {
       val loggingContext = mock[HttpLoggingContext]
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
       request.setAttribute(CommonRequestAttributes.HTTP_LOGGING_CONTEXT, loggingContext)
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateImpersonatedTokenResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(groupsResponse())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateImpersonatedTokenResponse()))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", textResponse(SC_OK, groupsResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(OpenStackServiceHeader.IMPERSONATOR_ID) shouldBe "567"
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(OpenStackServiceHeader.IMPERSONATOR_NAME) shouldBe "rick"
@@ -2900,136 +1858,43 @@ with HttpDelegationManager {
     }
 
     it("forwards the user's domain ID information in the x-domain-id header") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(groupsResponse())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", textResponse(SC_OK, groupsResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(OpenStackServiceHeader.DOMAIN_ID) shouldBe "909989"
     }
 
     it("forwards the user's default region information in the x-default-region header") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(groupsResponse())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", textResponse(SC_OK, groupsResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(OpenStackServiceHeader.DEFAULT_REGION) shouldBe "DFW"
     }
 
     it("forwards the expiration date information in the x-expiration header") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse(expires = dateTime))
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(groupsResponse())
-          .build()
-      ))
+      stubIdentityGet(
+        s"$TOKEN_KEY_PREFIX$VALID_TOKEN",
+        textResponse(SC_OK, validateTokenResponse(expires = dateTime))
+      )
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", textResponse(SC_OK, groupsResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
 
       filterChain.getRequest.asInstanceOf[HttpServletRequest]
@@ -3037,91 +1902,30 @@ with HttpDelegationManager {
     }
 
     it("forwards the groups in the x-pp-groups header by default") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(groupsResponse())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", textResponse(SC_OK, groupsResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(PowerApiHeader.GROUPS) should include("test-group-id")
     }
 
     it("should not add the groups in the x-pp-groups header when RAX-KSGRP:groups not defined") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse(expires = dateTime))
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
+      stubIdentityGet(
+        s"$TOKEN_KEY_PREFIX$VALID_TOKEN",
+        textResponse(SC_OK, validateTokenResponse(expires = dateTime))
+      )
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", textResponse(SC_OK, validateTokenResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(PowerApiHeader.GROUPS) shouldBe null
     }
@@ -3130,46 +1934,14 @@ with HttpDelegationManager {
       val modifiedConfig = configuration
       modifiedConfig.getIdentityService.setSetRolesInHeader(false)
       filter.configurationUpdated(modifiedConfig)
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      //Pretend like the admin token is cached all the time
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", textResponse(SC_OK, validateTokenResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(OpenStackServiceHeader.ROLES) shouldBe null
     }
@@ -3181,16 +1953,13 @@ with HttpDelegationManager {
       modifiedConfig.setRequireServiceEndpoint(new ServiceEndpointType().withPublicUrl("example.com"))
       filter.configurationUpdated(modifiedConfig)
 
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(), Nil: _*)
+      stubCachedAdminToken()
+      stubCachedToken(createValidToken())
       when(mockDatastore.get(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")).thenReturn(EndpointsData(endpointsResponse(), Vector(Endpoint(None, None, None, "example.com"))), Nil: _*)
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
       filter.configurationUpdated(configuration)
 
       val encodedEndpoints = Base64Helper.base64EncodeUtf8(endpointsResponse())
@@ -3198,53 +1967,20 @@ with HttpDelegationManager {
     }
 
     it("forwards the data store key for the parsed user token") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponse()))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", textResponse(SC_OK, validateTokenResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader(KeystoneV2Filter.AuthTokenKey) shouldBe s"$TOKEN_KEY_PREFIX$VALID_TOKEN"
     }
   }
 
   describe("Handling tenanted roles") {
-    val expectedTenantHeaderName = "X-Expected-Tenant"
-
     it("should forward all roles that are not ignored if not in tenanted mode") {
       def configuration = Marshaller.keystoneV2ConfigFromString(
         """<?xml version="1.0" encoding="UTF-8"?>
@@ -3258,39 +1994,18 @@ with HttpDelegationManager {
           |</keystone-v2>
         """.stripMargin)
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponseTenantedRoles())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponseTenantedRoles()))
 
-      val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
-
-      filter.init(mockFilterConfig)
-      filter.configurationUpdated(configuration)
-      filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+      val filter = configuredFilter(configuration)
 
       val request = new MockHttpServletRequest()
       request.setServerName("www.sample.com")
       request.setRequestURI("/567/foo")
       request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
 
-      val response = new MockHttpServletResponse()
-      val chain = new MockFilterChain()
-
-      filter.doFilter(request, response, chain)
+      val (_, chain) = runFilter(filter, request)
 
       val postFilterRequest = chain.getRequest.asInstanceOf[HttpServletRequest]
       postFilterRequest.getHeader(OpenStackServiceHeader.ROLES) should include("role:123")
@@ -3317,39 +2032,15 @@ with HttpDelegationManager {
           |</keystone-v2>
         """.stripMargin)
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponseTenantedRoles())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponseTenantedRoles()))
 
-      val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
+      val filter = configuredFilter(configuration)
 
-      filter.init(mockFilterConfig)
-      filter.configurationUpdated(configuration)
-      filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+      val request = tenantRequest("456")
 
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "456")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
-
-      val response = new MockHttpServletResponse()
-      val chain = new MockFilterChain()
-
-      filter.doFilter(request, response, chain)
+      val (_, chain) = runFilter(filter, request)
 
       val postFilterRequest = chain.getRequest.asInstanceOf[HttpServletRequest]
       postFilterRequest.getHeader(OpenStackServiceHeader.ROLES) should include("role:123")
@@ -3376,39 +2067,15 @@ with HttpDelegationManager {
           |</keystone-v2>
         """.stripMargin)
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponseTenantedRoles())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponseTenantedRoles()))
 
-      val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
+      val filter = configuredFilter(configuration)
 
-      filter.init(mockFilterConfig)
-      filter.configurationUpdated(configuration)
-      filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+      val request = tenantRequest("345")
 
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "345")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
-
-      val response = new MockHttpServletResponse()
-      val chain = new MockFilterChain()
-
-      filter.doFilter(request, response, chain)
+      val (_, chain) = runFilter(filter, request)
 
       val postFilterRequest = chain.getRequest.asInstanceOf[HttpServletRequest]
       postFilterRequest.getHeader(OpenStackServiceHeader.ROLES) should include("role:123")
@@ -3437,39 +2104,15 @@ with HttpDelegationManager {
           |</keystone-v2>
         """.stripMargin)
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponseTenantedRoles())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponseTenantedRoles()))
 
-      val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
+      val filter = configuredFilter(configuration)
 
-      filter.init(mockFilterConfig)
-      filter.configurationUpdated(configuration)
-      filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+      val request = tenantRequest("345")
 
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "345")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
-
-      val response = new MockHttpServletResponse()
-      val chain = new MockFilterChain()
-
-      filter.doFilter(request, response, chain)
+      val (_, chain) = runFilter(filter, request)
 
       val postFilterRequest = chain.getRequest.asInstanceOf[HttpServletRequest]
       postFilterRequest.getHeader(OpenStackServiceHeader.ROLES) should include("role:123")
@@ -3498,39 +2141,15 @@ with HttpDelegationManager {
           |</keystone-v2>
         """.stripMargin)
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
+      stubCachedAdminToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponseTenantedRoles())
-          .build()
-      ))
+      stubIdentityGet(s"$TOKEN_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, validateTokenResponseTenantedRoles()))
 
-      val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
+      val filter = configuredFilter(configuration)
 
-      filter.init(mockFilterConfig)
-      filter.configurationUpdated(configuration)
-      filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+      val request = tenantRequest("345")
 
-      val request = new MockHttpServletRequest()
-      request.setServerName("www.sample.com")
-      request.addHeader(expectedTenantHeaderName, "345")
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
-
-      val response = new MockHttpServletResponse()
-      val chain = new MockFilterChain()
-
-      filter.doFilter(request, response, chain)
+      val (_, chain) = runFilter(filter, request)
 
       val postFilterRequest = chain.getRequest.asInstanceOf[HttpServletRequest]
       postFilterRequest.getHeader(OpenStackServiceHeader.ROLES) should include("role:123")
@@ -3556,38 +2175,20 @@ with HttpDelegationManager {
         |</keystone-v2>
       """.stripMargin)
 
-    val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
-
-    filter.init(mockFilterConfig)
-    filter.configurationUpdated(configuration)
-    filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+    val filter = configuredFilter(configuration)
 
     Seq("One", "Two", "Too") foreach { header =>
       it(s"will authenticate and authorize if able to extract a tenant from the header: X-Expected-Tenant-$header") {
-        //make a request and validate that it called the akka service client?
-        val request = new MockHttpServletRequest
-        request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+        val request = requestWithToken()
         request.addHeader(s"X-Expected-Tenant-$header", "345")
 
-        when(mockHttpClient.execute(
-          argThat(HC.allOf[HttpUriRequest](
-            hasMethod(HttpGet.METHOD_NAME),
-            hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo(VALID_TOKEN))
-          )),
-          argThat(hasAttribute(
-            CachingHttpClientContext.CACHE_KEY,
-            HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-          ))
-        )).thenReturn(makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(validateTokenResponseTenantedRoles())
-            .build()
-        ))
+        stubIdentityGet(
+          s"$TOKEN_KEY_PREFIX$VALID_TOKEN",
+          textResponse(SC_OK, validateTokenResponseTenantedRoles()),
+          token = VALID_TOKEN
+        )
 
-        val response = new MockHttpServletResponse
-        val filterChain = new MockFilterChain()
-        filter.doFilter(request, response, filterChain)
+        val (_, filterChain) = runFilter(filter, request)
 
         val postFilterRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
         postFilterRequest.getHeader(OpenStackServiceHeader.ROLES) should include("role:123")
@@ -3596,30 +2197,16 @@ with HttpDelegationManager {
     }
 
     it(s"will neither authenticate nor authorize if not able to extract a tenant from the header: X-Expected-Tenant-Bad") {
-      //make a request and validate that it called the akka service client?
-      val request = new MockHttpServletRequest
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
       request.addHeader("X-Expected-Tenant-Bad", "345")
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo(VALID_TOKEN))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponseTenantedRoles())
-          .build()
-      ))
+      stubIdentityGet(
+        s"$TOKEN_KEY_PREFIX$VALID_TOKEN",
+        textResponse(SC_OK, validateTokenResponseTenantedRoles()),
+        token = VALID_TOKEN
+      )
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, _) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_UNAUTHORIZED
       response.getErrorMessage shouldBe "Could not parse tenant from the configured header"
@@ -3640,53 +2227,18 @@ with HttpDelegationManager {
         |</keystone-v2>
       """.stripMargin)
 
-    val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
-
-    filter.init(mockFilterConfig)
-    filter.configurationUpdated(configuration)
-    filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+    val filter = configuredFilter(configuration)
 
     it("should forward the x-trans-d header if enabled") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
       request.addHeader(CommonHttpHeader.TRACE_GUID, "test-guid")
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, "glibglob")
+      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, adminToken)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(endpointsResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(groupsResponse())
-          .build()
-      ))
+      stubIdentityGet(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, endpointsResponse()))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", textResponse(SC_OK, groupsResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      runFilter(filter, request)
 
       val requestCaptor = ArgumentCaptor.forClass(classOf[HttpUriRequest])
       verify(mockHttpClient).execute(
@@ -3704,46 +2256,15 @@ with HttpDelegationManager {
       when(mockTracingHeaderConfig.isEnabled).thenReturn(false)
       filter.SystemModelConfigListener.configurationUpdated(mockSystemModelNoTracing)
 
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
       request.addHeader(CommonHttpHeader.TRACE_GUID, "test-guid")
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, "glibglob")
+      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn(null, adminToken)
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(endpointsResponse())
-          .build()
-      ))
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$GROUPS_KEY_PREFIX$VALID_USER_ID")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(groupsResponse())
-          .build()
-      ))
+      stubIdentityGet(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN", textResponse(SC_OK, endpointsResponse()))
+      stubIdentityGet(s"$GROUPS_KEY_PREFIX$VALID_USER_ID", textResponse(SC_OK, groupsResponse()))
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      runFilter(filter, request)
       filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
 
       val requestCaptor = ArgumentCaptor.forClass(classOf[HttpUriRequest])
@@ -3767,63 +2288,33 @@ with HttpDelegationManager {
         |</keystone-v2>
       """.stripMargin)
 
-    val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
-
-    filter.init(mockFilterConfig)
-    filter.configurationUpdated(configuration)
-    filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+    val filter = configuredFilter(configuration)
 
     it("should validate a token without using an admin token") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo(VALID_TOKEN))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_OK,
-        EntityBuilder.create()
-          .setText(validateTokenResponse())
-          .build()
-      ))
+      stubIdentityGet(
+        s"$TOKEN_KEY_PREFIX$VALID_TOKEN",
+        textResponse(SC_OK, validateTokenResponse()),
+        token = VALID_TOKEN
+      )
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (_, filterChain) = runFilter(filter, request)
 
       filterChain.getRequest shouldNot be(null)
       filterChain.getResponse shouldNot be(null)
     }
 
     it("rejects with 401 if we receive unauthorized from Identity (401)") {
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo(VALID_TOKEN))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_UNAUTHORIZED,
-        EntityBuilder.create()
-          .setText("Unauthorized from Identity!")
-          .build()
-      ))
+      stubIdentityGet(
+        s"$TOKEN_KEY_PREFIX$VALID_TOKEN",
+        textResponse(SC_UNAUTHORIZED, "Unauthorized from Identity!"),
+        token = VALID_TOKEN
+      )
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_UNAUTHORIZED
       response.getHeader(WWW_AUTHENTICATE) shouldBe "Keystone uri=https://some.identity.com"
@@ -3835,29 +2326,15 @@ with HttpDelegationManager {
     it("rejects with 413 if we are rate limited by identity (413)") {
       val retryValue = DateUtils.formatDate(new DateTime().plusHours(1).toDate)
 
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo(VALID_TOKEN))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_REQUEST_ENTITY_TOO_LARGE,
-        EntityBuilder.create()
-          .setText("Rate limited by identity!")
-          .build(),
-        Array[Header](RETRY_AFTER -> retryValue)
-      ))
+      stubIdentityGet(
+        s"$TOKEN_KEY_PREFIX$VALID_TOKEN",
+        textResponse(SC_REQUEST_ENTITY_TOO_LARGE, "Rate limited by identity!", Array[Header](RETRY_AFTER -> retryValue)),
+        token = VALID_TOKEN
+      )
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_REQUEST_ENTITY_TOO_LARGE
       response.getHeader(RETRY_AFTER) shouldBe retryValue
@@ -3869,29 +2346,15 @@ with HttpDelegationManager {
     it("rejects with 429 if we are rate limited by identity (429)") {
       val retryValue = DateUtils.formatDate(new DateTime().plusHours(1).toDate)
 
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo(VALID_TOKEN))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(makeResponse(
-        SC_TOO_MANY_REQUESTS,
-        EntityBuilder.create()
-          .setText("Rate limited by identity!")
-          .build(),
-        Array[Header](RETRY_AFTER -> retryValue)
-      ))
+      stubIdentityGet(
+        s"$TOKEN_KEY_PREFIX$VALID_TOKEN",
+        textResponse(SC_TOO_MANY_REQUESTS, "Rate limited by identity!", Array[Header](RETRY_AFTER -> retryValue)),
+        token = VALID_TOKEN
+      )
 
-      val response = new MockHttpServletResponse
-      val filterChain = new MockFilterChain()
-      filter.doFilter(request, response, filterChain)
+      val (response, filterChain) = runFilter(filter, request)
 
       response.getStatus shouldBe SC_TOO_MANY_REQUESTS
       response.getHeader(RETRY_AFTER) shouldBe retryValue
@@ -3915,41 +2378,20 @@ with HttpDelegationManager {
         |</keystone-v2>
       """.stripMargin)
 
-    val filter = new KeystoneV2Filter(mockConfigurationService, mockHttpClientService, mock[AtomFeedService], mockDatastoreService)
-
-    filter.init(mockFilterConfig)
-    filter.configurationUpdated(configuration)
-    filter.SystemModelConfigListener.configurationUpdated(mockSystemModel)
+    val filter = configuredFilter(configuration)
 
     it("does not use the retry cache for token validation") {
-      val filterChain = new MockFilterChain()
-      val response = new MockHttpServletResponse
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(
+      stubCachedAdminToken()
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$TOKEN_KEY_PREFIX$VALID_TOKEN"))).thenReturn(
         makeResponse(SC_UNAUTHORIZED),
-        makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(validateTokenResponse())
-            .build()
-        )
+        textResponse(SC_OK, validateTokenResponse())
       )
       when(mockDatastore.get(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")).thenReturn(EndpointsData("", Vector.empty[Endpoint]), Nil: _*)
       when(mockDatastore.get(s"$GROUPS_KEY_PREFIX$VALID_TOKEN")).thenReturn(Vector("group"), Nil: _*)
 
-      filter.doFilter(request, response, filterChain)
+      runFilter(filter, request)
 
       val contextCaptor = ArgumentCaptor.forClass(classOf[CachingHttpClientContext])
       verify(mockHttpClient, times(2)).execute(
@@ -3962,34 +2404,17 @@ with HttpDelegationManager {
     }
 
     it("does not use the retry cache for endpoint retrieval") {
-      val filterChain = new MockFilterChain()
-      val response = new MockHttpServletResponse
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(), Nil: _*)
-      when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
-        argThat(hasAttribute(
-          CachingHttpClientContext.CACHE_KEY,
-          HC.equalTo(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")
-        ))
-      )).thenReturn(
+      stubCachedAdminToken()
+      stubCachedToken(createValidToken())
+      when(mockHttpClient.execute(authenticatedGet(), cachedBy(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN"))).thenReturn(
         makeResponse(SC_UNAUTHORIZED),
-        makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(oneEndpointResponse())
-            .build()
-        )
+        textResponse(SC_OK, oneEndpointResponse())
       )
       when(mockDatastore.get(s"$GROUPS_KEY_PREFIX$VALID_TOKEN")).thenReturn(Vector("group"), Nil: _*)
 
-      filter.doFilter(request, response, filterChain)
+      runFilter(filter, request)
 
       val contextCaptor = ArgumentCaptor.forClass(classOf[CachingHttpClientContext])
       verify(mockHttpClient, times(2)).execute(
@@ -4002,34 +2427,23 @@ with HttpDelegationManager {
     }
 
     it("does not use the retry cache for groups retrieval") {
-      val filterChain = new MockFilterChain()
-      val response = new MockHttpServletResponse
-      val request = new MockHttpServletRequest()
-      request.addHeader(CommonHttpHeader.AUTH_TOKEN, VALID_TOKEN)
+      val request = requestWithToken()
 
-      when(mockDatastore.get(ADMIN_TOKEN_KEY)).thenReturn("glibglob", Nil: _*)
-      when(mockDatastore.get(s"$TOKEN_KEY_PREFIX$VALID_TOKEN")).thenReturn(createValidToken(userId = "userId"), Nil: _*)
+      stubCachedAdminToken()
+      stubCachedToken(createValidToken(userId = "userId"))
       when(mockDatastore.get(s"$ENDPOINTS_KEY_PREFIX$VALID_TOKEN")).thenReturn(EndpointsData("", Vector.empty[Endpoint]), Nil: _*)
       when(mockHttpClient.execute(
-        argThat(HC.allOf[HttpUriRequest](
-          hasMethod(HttpGet.METHOD_NAME),
-          hasHeader(CommonHttpHeader.AUTH_TOKEN, HC.equalTo("glibglob"))
-        )),
+        authenticatedGet(),
         argThat(hasAttribute(
           CachingHttpClientContext.CACHE_KEY,
           HC.equalTo(s"${GROUPS_KEY_PREFIX}userId")
         ))
       )).thenReturn(
         makeResponse(SC_UNAUTHORIZED),
-        makeResponse(
-          SC_OK,
-          EntityBuilder.create()
-            .setText(groupsResponse())
-            .build()
-        )
+        textResponse(SC_OK, groupsResponse())
       )
 
-      filter.doFilter(request, response, filterChain)
+      runFilter(filter, request)
 
       val contextCaptor = ArgumentCaptor.forClass(classOf[CachingHttpClientContext])
       verify(mockHttpClient, times(2)).execute(

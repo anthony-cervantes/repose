@@ -20,47 +20,13 @@
 package features.filters.valkyrie
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.openrepose.framework.test.mocks.MockValkyrie
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import spock.lang.Unroll
 
-/**
- * Created by jennyvo on 4/21/15.
- * Update on 01/28/15
- *  - replace client-auth with keystone-v2
- */
 @Tag("scaffold.category.Filters")
-class Masked404RespTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static valkyrieEndpoint
-
-    def static MockIdentityV2Service fakeIdentityService
-    def static MockValkyrie fakeValkyrie
-    def static Map params = [:]
-
-    def static random = new Random()
-
+class Masked404RespTest extends ValkyrieSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-
-        params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie/masked404resp", params);
-        repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityService = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service', null, fakeIdentityService.handler)
-        fakeIdentityService.checkTokenValid = true
-
-        fakeValkyrie = new MockValkyrie(properties.valkyriePort)
-        valkyrieEndpoint = deproxy.addEndpoint(properties.valkyriePort, 'valkyrie service', null, fakeValkyrie.handler)
+        startValkyrie('valkyrie', 'valkyrie/masked404resp')
     }
 
     @Unroll("permission: #permission for #method with tenant: #tenantID and deviceID: #deviceID should return a #responseCode")
@@ -152,37 +118,33 @@ class Masked404RespTest extends ReposeValveTest {
 
         where:
         method   | tenantID                        | deviceID | permission      | responseCode
-        "GET"    | random.nextInt()                | "520707" | "view_product"  | "404"
-        "HEAD"   | random.nextInt()                | "520707" | "view_product"  | "404"
-        "GET"    | random.nextInt()                | "520707" | "admin_product" | "404"
-        "HEAD"   | random.nextInt()                | "520707" | "admin_product" | "404"
-        "PUT"    | random.nextInt()                | "520707" | "admin_product" | "404"
-        "POST"   | random.nextInt()                | "520707" | "admin_product" | "404"
-        "PATCH"  | random.nextInt()                | "520707" | "admin_product" | "404"
-        "DELETE" | random.nextInt()                | "520707" | "admin_product" | "404"
-        "GET"    | random.nextInt()                | "520707" | "edit_product"  | "404"
-        "HEAD"   | random.nextInt()                | "520707" | "edit_product"  | "404"
-        "PUT"    | random.nextInt()                | "520707" | "edit_product"  | "404"
-        "POST"   | random.nextInt()                | "520707" | "edit_product"  | "404"
-        "PATCH"  | random.nextInt()                | "520707" | "edit_product"  | "404"
-        "DELETE" | "dedicated:" + random.nextInt() | "520707" | "edit_product"  | "404"
-        "GET"    | "dedicated:" + random.nextInt() | "520707" | "view_product"  | "404"
-        "HEAD"   | "dedicated:" + random.nextInt() | "520707" | "view_product"  | "404"
-        "GET"    | "dedicated:" + random.nextInt() | "520707" | "admin_product" | "404"
-        "HEAD"   | "dedicated:" + random.nextInt() | "520707" | "admin_product" | "404"
-        "PUT"    | "dedicated:" + random.nextInt() | "520707" | "admin_product" | "404"
-        "POST"   | "dedicated:" + random.nextInt() | "520707" | "admin_product" | "404"
-        "PATCH"  | "dedicated:" + random.nextInt() | "520707" | "admin_product" | "404"
-        "DELETE" | "dedicated:" + random.nextInt() | "520707" | "admin_product" | "404"
-        "GET"    | "dedicated:" + random.nextInt() | "520707" | "edit_product"  | "404"
-        "HEAD"   | "dedicated:" + random.nextInt() | "520707" | "edit_product"  | "404"
-        "PUT"    | "dedicated:" + random.nextInt() | "520707" | "edit_product"  | "404"
-        "POST"   | "dedicated:" + random.nextInt() | "520707" | "edit_product"  | "404"
-        "PATCH"  | "dedicated:" + random.nextInt() | "520707" | "edit_product"  | "404"
-        "DELETE" | "dedicated:" + random.nextInt() | "520707" | "edit_product"  | "404"
-    }
-
-    def String randomTenant() {
-        "hybrid:" + random.nextInt()
+        "GET"    | randomAccount()                | "520707" | "view_product"  | "404"
+        "HEAD"   | randomAccount()                | "520707" | "view_product"  | "404"
+        "GET"    | randomAccount()                | "520707" | "admin_product" | "404"
+        "HEAD"   | randomAccount()                | "520707" | "admin_product" | "404"
+        "PUT"    | randomAccount()                | "520707" | "admin_product" | "404"
+        "POST"   | randomAccount()                | "520707" | "admin_product" | "404"
+        "PATCH"  | randomAccount()                | "520707" | "admin_product" | "404"
+        "DELETE" | randomAccount()                | "520707" | "admin_product" | "404"
+        "GET"    | randomAccount()                | "520707" | "edit_product"  | "404"
+        "HEAD"   | randomAccount()                | "520707" | "edit_product"  | "404"
+        "PUT"    | randomAccount()                | "520707" | "edit_product"  | "404"
+        "POST"   | randomAccount()                | "520707" | "edit_product"  | "404"
+        "PATCH"  | randomAccount()                | "520707" | "edit_product"  | "404"
+        "DELETE" | "dedicated:" + randomAccount() | "520707" | "edit_product"  | "404"
+        "GET"    | "dedicated:" + randomAccount() | "520707" | "view_product"  | "404"
+        "HEAD"   | "dedicated:" + randomAccount() | "520707" | "view_product"  | "404"
+        "GET"    | "dedicated:" + randomAccount() | "520707" | "admin_product" | "404"
+        "HEAD"   | "dedicated:" + randomAccount() | "520707" | "admin_product" | "404"
+        "PUT"    | "dedicated:" + randomAccount() | "520707" | "admin_product" | "404"
+        "POST"   | "dedicated:" + randomAccount() | "520707" | "admin_product" | "404"
+        "PATCH"  | "dedicated:" + randomAccount() | "520707" | "admin_product" | "404"
+        "DELETE" | "dedicated:" + randomAccount() | "520707" | "admin_product" | "404"
+        "GET"    | "dedicated:" + randomAccount() | "520707" | "edit_product"  | "404"
+        "HEAD"   | "dedicated:" + randomAccount() | "520707" | "edit_product"  | "404"
+        "PUT"    | "dedicated:" + randomAccount() | "520707" | "edit_product"  | "404"
+        "POST"   | "dedicated:" + randomAccount() | "520707" | "edit_product"  | "404"
+        "PATCH"  | "dedicated:" + randomAccount() | "520707" | "edit_product"  | "404"
+        "DELETE" | "dedicated:" + randomAccount() | "520707" | "edit_product"  | "404"
     }
 }

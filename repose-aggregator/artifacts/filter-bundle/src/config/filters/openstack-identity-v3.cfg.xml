@@ -16,10 +16,7 @@
     <send-project-id-quality default-project-quality="0.9" roles-project-quality="0.7"/>
 
     <cache>
-        <timeouts variance="10">
-            <token>300</token>
-            <group>300</group>
-        </timeouts>
+        <timeouts token="300" group="300" variance="10"/>
         <atom-feed id="feed-one-id"/>
         <atom-feed id="feed-two-id"/>
     </cache>

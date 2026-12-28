@@ -1,24 +1,15 @@
 dependencies {
-
-    api project(":repose-aggregator:commons:commons-configuration")
-    api project(":repose-aggregator:core:repose-core")
     api project(":repose-aggregator:core:repose-core-api")
     api project(":repose-aggregator:commons:commons-utilities")
-    api "org.scala-lang:scala-library"
     api "com.typesafe.scala-logging:scala-logging_$scalaMajDotMin"
     api "io.dropwizard.metrics:metrics-core"
     api "org.slf4j:slf4j-api"
 
-    generatedImplementation "org.jvnet.jaxb:jaxb-plugins-runtime"
-
+    compileOnly "jakarta.ws.rs:jakarta.ws.rs-api"
     compileOnly "jakarta.servlet:jakarta.servlet-api"
     compileOnly "jakarta.inject:jakarta.inject-api"
 
-    testImplementation "junit:junit"
-    testImplementation "org.mockito:mockito-core"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.springframework:spring-test"
 }
 
@@ -26,15 +17,4 @@ xjc {
     extraArgs = ["-Xfluent-api", "-XtoString"]
 }
 
-jacocoTestCoverageVerification {
-    violationRules {
-        rules.forEach { rule ->
-            rule.limits.forEach { limit ->
-                if (limit.counter == 'INSTRUCTION' && limit.value == 'COVEREDRATIO') {
-                    // todo: set to the current coverage -- need more coverage, but we don't want the build to fail for the baseline
-                    limit.minimum = 0.32
-                }
-            }
-        }
-    }
-}
+ext.jacocoMinimum = 0.32

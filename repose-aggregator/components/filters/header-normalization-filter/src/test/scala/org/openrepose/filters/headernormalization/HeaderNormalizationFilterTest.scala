@@ -29,8 +29,8 @@ import jakarta.servlet.{FilterChain, FilterConfig, ServletRequest, ServletRespon
 import com.codahale.metrics.Meter
 import org.junit.runner.RunWith
 import org.mockito.ArgumentCaptor
-import org.mockito.ArgumentMatchers._
-import org.mockito.Mockito._
+import org.mockito.ArgumentMatchers.{any, anyString}
+import org.mockito.Mockito.{doAnswer, never, verify, when}
 import org.mockito.invocation.InvocationOnMock
 import org.mockito.stubbing.Answer
 import org.openrepose.commons.utils.servlet.http.HttpServletRequestWrapper
@@ -70,7 +70,7 @@ class HeaderNormalizationFilterTest extends FunSpec with BeforeAndAfterEach with
     summingMeterFactory = mock[AggregateMeterFactory]
     meter = mock[Meter]
 
-    when(filterConfig.getInitParameterNames).thenReturn(List.empty[String].toIterator.asJavaEnumeration)
+    when(filterConfig.getInitParameterNames).thenReturn(java.util.Collections.emptyEnumeration[String]())
     when(metricsService.createSummingMeterFactory(anyString())).thenReturn(summingMeterFactory)
     when(summingMeterFactory.createMeter(anyString())).thenReturn(meter)
 
@@ -78,9 +78,7 @@ class HeaderNormalizationFilterTest extends FunSpec with BeforeAndAfterEach with
     filter.init(filterConfig)
   }
 
-  // TODO for v10.0.0.0: Only the New Style config should be tested.
   Seq((RequestTarget, false), (RequestTarget, true), (ResponseTarget, true)) foreach { case (target, newStyle) =>
-    //Seq((RequestTarget.asInstanceOf[TargetType], false)) foreach { case (target, newStyle) =>
     describe("white list") {
       it(s"will keep white listed headers and remove non-white listed headers on the ${requestResponseTypeWithStyleToString(target, newStyle)}") {
         val preHeaders = Seq(("legit-header", "such-value"), ("cool-header", "so-contents"))
@@ -496,73 +494,59 @@ class HeaderNormalizationFilterTest extends FunSpec with BeforeAndAfterEach with
     }
   }
 
-  def createConfig(newStyle: Boolean, configuredTargets: List[ConfigTarget]): HeaderNormalizationConfig = {
-    if (newStyle) createConfig(configuredTargets)
-    else createOldConfig(configuredTargets)
-  }
+  it("uses the same rules for a request and its response during a reload") {
+    val responseRule = ConfigTarget(ResponseTarget, BlackList, List("X-Private"), None, None)
+    filter.configurationUpdated(createConfig(true, List(responseRule)))
 
-  def createConfig(configuredTargets: List[ConfigTarget]): HeaderNormalizationConfig = {
-    val config = new HeaderNormalizationConfig
-    // each "target" in config
-    config.getTarget.asScala ++= configuredTargets.map { configTarget =>
-      val target = new Target
-
-      // list will either be "blacklist" or "whitelist"
-      val httpHeaderList = new HttpHeaderList
-      httpHeaderList.getHeader.asScala ++= configTarget.headers.map { headerName =>
-        val httpHeader = new HttpHeader
-        httpHeader.setId(headerName)
-        httpHeader
-      }
-
-      // The RequestResponse the "blacklist" or "whitelist" belongs to
-      val requestResponse = new RequestResponse
-      configTarget.access match {
-        case WhiteList => requestResponse.setWhitelist(httpHeaderList)
-        case BlackList => requestResponse.setBlacklist(httpHeaderList)
-      }
-
-      configTarget.targetType match {
-        case RequestTarget => target.setRequest(requestResponse)
-        case ResponseTarget => target.setResponse(requestResponse)
-      }
-
-      configTarget.uri.foreach(target.setUriRegex)
-
-      configTarget.methods.foreach(target.getHttpMethods.asScala ++= _.map(HttpMethod.fromValue))
-
-      target
+    val reload: FilterChain = (_, response) => {
+      filter.configurationUpdated(createConfig(true, Nil))
+      response.asInstanceOf[HttpServletResponse].setHeader("X-Private", "sensitive")
     }
-    config
+
+    filter.doFilter(servletRequest, servletResponse, reload)
+    servletResponse.containsHeader("X-Private") shouldBe false
+
+    val nextResponse = new MockHttpServletResponse
+    filter.doFilter(servletRequest, nextResponse, reload)
+    nextResponse.getHeader("X-Private") shouldBe "sensitive"
   }
 
-  def createOldConfig(configuredTargets: List[ConfigTarget]): HeaderNormalizationConfig = {
+  def createConfig(newStyle: Boolean, configuredTargets: List[ConfigTarget]): HeaderNormalizationConfig = {
     val config = new HeaderNormalizationConfig
-    val headerFilterList = new HeaderFilterList
-    config.setHeaderFilters(headerFilterList)
-
-    // each "target" in config
-    headerFilterList.getTarget.asScala ++= configuredTargets.map { configTarget =>
+    val targets = if (newStyle) {
+      config.getTarget
+    } else {
+      config.setHeaderFilters(new HeaderFilterList)
+      config.getHeaderFilters.getTarget
+    }
+    configuredTargets.foreach { rule =>
       val target = new Target
-
-      // list will either be "blacklist" or "whitelist"
-      val httpHeaderList = new HttpHeaderList
-      httpHeaderList.getHeader.asScala ++= configTarget.headers.map { headerName =>
-        val httpHeader = new HttpHeader
-        httpHeader.setId(headerName)
-        httpHeader
+      rule.uri.foreach(target.setUriRegex)
+      rule.methods.foreach(target.getHttpMethods.asScala ++= _.map(HttpMethod.fromValue))
+      val list = new HttpHeaderList
+      rule.headers.foreach { name =>
+        val header = new HttpHeader
+        header.setId(name)
+        list.getHeader.add(header)
       }
 
-      configTarget.access match {
-        case WhiteList => target.getWhitelist.add(httpHeaderList)
-        case BlackList => target.getBlacklist.add(httpHeaderList)
+      if (newStyle) {
+        val direction = new RequestResponse
+        rule.access match {
+          case WhiteList => direction.setWhitelist(list)
+          case BlackList => direction.setBlacklist(list)
+        }
+        rule.targetType match {
+          case RequestTarget => target.setRequest(direction)
+          case ResponseTarget => target.setResponse(direction)
+        }
+      } else {
+        rule.access match {
+          case WhiteList => target.getWhitelist.add(list)
+          case BlackList => target.getBlacklist.add(list)
+        }
       }
-
-      configTarget.uri.foreach(target.setUriRegex)
-
-      configTarget.methods.foreach(target.getHttpMethods.asScala ++= _.map(HttpMethod.fromValue))
-
-      target
+      targets.add(target)
     }
     config
   }

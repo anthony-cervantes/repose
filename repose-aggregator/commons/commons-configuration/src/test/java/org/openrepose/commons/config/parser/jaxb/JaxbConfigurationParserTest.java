@@ -19,57 +19,109 @@
  */
 package org.openrepose.commons.config.parser.jaxb;
 
-import org.junit.Test;
-import org.openrepose.commons.config.parser.common.ConfigurationParser;
-import org.openrepose.commons.config.resource.ConfigurationResource;
-
 import jakarta.xml.bind.JAXBContext;
-import jakarta.xml.bind.JAXBException;
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.openrepose.commons.config.parser.jaxb.test.UnmarshallerValidatorTestImpl;
+import org.openrepose.commons.config.resource.ConfigurationResource;
+import org.openrepose.commons.config.resource.impl.ByteArrayConfigurationResource;
+import org.xml.sax.SAXException;
 
-import static org.junit.Assert.assertNotNull;
+import java.io.FileNotFoundException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.stream.IntStream;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.Assert.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 public class JaxbConfigurationParserTest {
 
+    @Rule
+    public final TemporaryFolder directory = new TemporaryFolder();
+
+    private static ConfigurationResource xml(String value) {
+        return new ByteArrayConfigurationResource("test.xml", value.getBytes(UTF_8));
+    }
+
+    private static ConfigurationResource greeting(String name) {
+        return xml("<element><hello>" + name + "</hello></element>");
+    }
+
     @Test
-    public void shouldReadConfigurationResource() throws JAXBException, IOException {
-        final JAXBContext jaxbContext = JAXBContext.newInstance(Element.class);
-        ConfigurationParser<Element> parser = new JaxbConfigurationParser<>(Element.class, jaxbContext, null);
-
-        ConfigurationResource cfgResource = mock(ConfigurationResource.class);
-        ByteArrayInputStream cfgStream = new ByteArrayInputStream(createConfig().getBytes());
-        when(cfgResource.newInputStream()).thenReturn(cfgStream);
-
-        Element element = parser.read(cfgResource);
-
-        assertNotNull(element);
+    public void shouldReadConfigurationResource() throws Exception {
+        var parser = new JaxbConfigurationParser<>(Element.class, JAXBContext.newInstance(Element.class), null);
+        assertEquals("World", parser.read(greeting("World")).hello);
     }
 
-    @Test(expected = ClassCastException.class)
-    public void testRead() throws JAXBException, IOException {
-        final JAXBContext jaxbContext = JAXBContext.newInstance(Element.class);
-        ConfigurationParser<String> parser = new JaxbConfigurationParser<>(String.class, jaxbContext, null);
-
-        ConfigurationResource cfgResource = mock(ConfigurationResource.class);
-        ByteArrayInputStream cfgStream = new ByteArrayInputStream(createConfig().getBytes());
-        when(cfgResource.newInputStream()).thenReturn(cfgStream);
-
-        parser.read(cfgResource);
+    @Test
+    public void shouldUnwrapAJaxbElementCreatedByThePackageFactory() throws Exception {
+        var parser = new JaxbConfigurationParser<>(UnmarshallerValidatorTestImpl.class, null, getClass().getClassLoader());
+        assertNotNull(parser.read(xml("<unmarshaller-test xmlns='http://docs.openrepose.org/repose/unmarshaller-test/v0.0' "
+                + "unmarshaller-test-attribute='value'/>")));
     }
 
-    private static String createConfig() {
-        return createConfig("World");
+    @Test
+    public void shouldReportTheActualClassForAMismatchedResource() throws Exception {
+        var parser = new JaxbConfigurationParser<>(String.class, JAXBContext.newInstance(Element.class), null);
+        var ex = assertThrows(ClassCastException.class, () -> parser.read(greeting("World")));
+        assertTrue(ex.getMessage().contains("Expected: java.lang.String"));
+        assertTrue(ex.getMessage().contains("Actual: " + Element.class.getName()));
     }
 
-    private static String createConfig(String helloMsg) {
-        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
-            "\n" +
-            "<element>\n" +
-            "    <hello>" + helloMsg + "</hello>\n" +
-            "    <goodbye>See ya.</goodbye>\n" +
-            "</element>\n";
+    @Test
+    public void shouldPreserveTheMissingFileExceptionForConfigurationListeners() throws Exception {
+        var parser = new JaxbConfigurationParser<>(Element.class, JAXBContext.newInstance(Element.class), null);
+        ConfigurationResource missing = mock(ConfigurationResource.class);
+        var cause = new FileNotFoundException("test.xml");
+        when(missing.newInputStream()).thenThrow(cause);
+        assertSame(cause, assertThrows(ClassCastException.class, () -> parser.read(missing)).getCause());
+    }
+
+    @Test
+    public void shouldRejectInvalidDocumentsAndReuseTheSchemaAcrossConcurrentReads() throws Exception {
+        Path schema = directory.newFile("test.xsd").toPath();
+        Files.writeString(schema, """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                    <xs:element name="element">
+                        <xs:complexType>
+                            <xs:sequence><xs:element name="hello" type="xs:string"/></xs:sequence>
+                            <xs:assert test="hello != 'invalid'"/>
+                        </xs:complexType>
+                    </xs:element>
+                </xs:schema>
+                """);
+        var context = JAXBContext.newInstance(Element.class);
+        var url = schema.toUri().toURL();
+        var parsers = List.of(new JaxbConfigurationParser<>(Element.class, context, url),
+                new JaxbConfigurationParser<>(Element.class, context, url));
+        for (var parser : parsers) {
+            assertInvalidGreeting(parser);
+        }
+        Files.delete(schema);
+        try (var workers = Executors.newFixedThreadPool(4)) {
+            var reads = IntStream.range(0, 20)
+                    .mapToObj(i -> workers.submit(() -> {
+                        var parser = parsers.get(i % parsers.size());
+                        if (i % 5 == 0) {
+                            assertInvalidGreeting(parser);
+                        }
+                        return parser.read(greeting("reader-" + i)).hello;
+                    }))
+                    .toList();
+            for (int i = 0; i < reads.size(); i++) {
+                assertEquals("reader-" + i, reads.get(i).get());
+            }
+        }
+    }
+
+    private static void assertInvalidGreeting(JaxbConfigurationParser<Element> parser) {
+        var failure = assertThrows(ClassCastException.class, () -> parser.read(greeting("invalid")));
+        assertTrue(failure.getCause() instanceof SAXException);
     }
 }

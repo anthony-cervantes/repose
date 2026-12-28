@@ -19,62 +19,37 @@
  */
 package features.core.startup
 
-import org.apache.commons.io.FileUtils
-import spock.lang.Tag
-import org.openrepose.framework.test.PortFinder
+import groovy.xml.XmlParser
+import groovy.xml.XmlUtil
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
+import spock.lang.Tag
 
-import java.util.concurrent.TimeoutException
-
-/**
- * D-15183 Ensure passwords are not logged when in DEBUG mode and config files are updated.
- */
 @Tag("scaffold.category.Core")
 class ReposeStartupTest extends ReposeValveTest {
-
-    def setupSpec() {
+    def "start with the installation configs and route to a local origin"() {
+        given:
         deproxy = new Deproxy()
         deproxy.addEndpoint(properties.targetPort)
-    }
-
-    static def params
-
-    def "repose should start with installation configs"() {
-        setup:
-        def params = properties.getDefaultTemplateParams()
-        def nextPort = PortFinder.instance.getNextOpenPort()
-
-        //note: Order matters here. The common directory overwrites some of the configs from the core directory.
-        //      This means that the core configs we provide may not get tested, but due to the structure of our tests,
-        //      this is currently "hard" to fix.
-        repose.configurationProvider.applyConfigs("../../../../artifacts/valve/src/config/filters", params)
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("../../../../artifacts/extensions-filter-bundle/src/config/filters", params)
-        repose.configurationProvider.applyConfigs("../../../../artifacts/filter-bundle/src/config/filters", params)
-        String systemModelTemp = "${repose.configurationProvider.reposeConfigDir}/system-model.cfg.xml.${nextPort}"
-        String systemModelSource = "${repose.configurationProvider.reposeConfigDir}/system-model.cfg.xml"
-        new File(systemModelTemp).withWriter {
-            out ->
-                new File(systemModelSource).eachLine {
-                    line ->
-                        out << line.replaceAll("http-port=\"8080\"", "http-port=\"${nextPort}\"")
-                }
+        def provider = repose.configurationProvider
+        def params = properties.defaultTemplateParams
+        ['valve', 'extensions-filter-bundle', 'filter-bundle'].each { artifact ->
+            provider.applyConfigs("../../../../artifacts/$artifact/src/config/filters", params)
         }
-        FileUtils.copyFile(new File(systemModelTemp), new File(systemModelSource))
-
-        repose.start()
-
+        // Use the test deployment directories and send requests only to Deproxy.
+        provider.applyConfigs('common', params)
+        def model = new XmlParser().parse(provider.systemModel)
+        model.nodes.node[0].@'http-port' = properties.reposePort.toString()
+        model.destinations.endpoint[0].@hostname = 'localhost'
+        model.destinations.endpoint[0].@port = properties.targetPort.toString()
+        provider.systemModel.setText(XmlUtil.serialize(model), 'UTF-8')
 
         when:
-        //todo: use a dynamic port (will require tinkering with [a copy of] the installation system-model).
-        repose.waitForNon500FromUrl("http://localhost:${nextPort}")
+        repose.start()
+        def chain = deproxy.makeRequest(url: reposeEndpoint)
 
         then:
-        notThrown(TimeoutException)
-
-        cleanup:
-        repose.stop([throwExceptionOnKill: false])
+        chain.receivedResponse.code == '200'
+        chain.handlings.size() == 1
     }
 }
-

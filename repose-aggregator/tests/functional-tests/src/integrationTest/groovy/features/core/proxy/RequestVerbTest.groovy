@@ -20,47 +20,19 @@
 package features.core.proxy
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.Handling
-import org.rackspace.deproxy.MessageChain
-import spock.lang.Unroll
 
 @Tag("scaffold.category.Core")
-class RequestVerbTest extends ReposeValveTest {
+class RequestVerbTest extends ProxySpec {
 
-    def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
+    def "forward #verb to the origin"() {
+        when:
+        def chain = deproxy.makeRequest(url: reposeEndpoint, method: verb)
 
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/core/proxy", params)
-        repose.start()
-        waitUntilReadyToServiceRequests()
-    }
-
-    @Unroll("When sending a request through repose with a verb of #verb")
-    def "sending a simple request with a specific verb"() {
-
-        when: "Request is sent with a specific verb"
-        def messageChain = deproxy.makeRequest([url: reposeEndpoint, method: verb])
-        def sentRequest = ((MessageChain) messageChain).getHandlings()[0]
-
-        then: "Pass a request with the proper verb"
-        ((Handling) sentRequest).request.method.equalsIgnoreCase(verb)
+        then:
+        chain.handlings.size() == 1
+        chain.handlings.first().request.method == verb
 
         where:
-        verb << ["GET",
-                 "PUT",
-                 "POST",
-                 "PATCH",
-                 "OPTIONS",
-                 "DELETE",
-                 "TRACE",
-                 "HEAD"]
-
-
+        verb << ['GET', 'PUT', 'POST', 'PATCH', 'OPTIONS', 'DELETE', 'TRACE', 'HEAD']
     }
-
 }

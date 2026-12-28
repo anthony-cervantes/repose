@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
-# Install the patched Temurin runtime from its signed repository. The official
-# 27-jre container tag does not yet include this out-of-cycle patch.
+# Match the signed Temurin repository to the Ubuntu base image.
 ARG TEMURIN_VERSION=27.0.1.1.0+4-0
 RUN apt-get update -qq && apt-get install -qq -y --no-install-recommends ca-certificates wget \
     && wget -q -O /usr/share/keyrings/adoptium.asc https://packages.adoptium.net/artifactory/api/gpg/key/public \
-    && echo 'deb [signed-by=/usr/share/keyrings/adoptium.asc] https://packages.adoptium.net/artifactory/deb noble main' > /etc/apt/sources.list.d/adoptium.list \
+    && . /etc/os-release \
+    && echo "deb [signed-by=/usr/share/keyrings/adoptium.asc] https://packages.adoptium.net/artifactory/deb ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/adoptium.list \
     && apt-get update -qq && apt-get install -qq -y --no-install-recommends "temurin-27-jre=${TEMURIN_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
 
@@ -22,16 +22,14 @@ ENV APP_LOGS=/var/log/repose
 # host init-system files are built or installed.
 RUN groupadd --system repose \
     && useradd --system --gid repose --home-dir /usr/share/repose --shell /usr/sbin/nologin repose
-COPY rootfs/usr/share/repose/ /usr/share/repose/
-COPY rootfs/usr/share/doc/ /usr/share/doc/
+# Apply file modes on copy to avoid duplicating the archives in a later layer.
+# Set directory traversal explicitly since symbolic X varies across builders.
+COPY --chmod=0444 rootfs/usr/share/repose/ /usr/share/repose/
+COPY --chmod=0444 rootfs/usr/share/doc/ /usr/share/doc/
 COPY rootfs/etc/repose/ /etc/repose/
 RUN set -eu; \
+    find /usr/share/repose /usr/share/doc/repose* -type d -exec chmod 0555 {} +; \
     mkdir -p "$APP_VARS" "$APP_LOGS"; \
-    chmod 0755 /usr/share/repose /usr/share/repose/filters; \
-    chmod 0555 /usr/share/repose/repose.jar /usr/share/repose/filters/*.ear; \
-    chmod 0755 /usr/share/repose/clean-repose-deploy; \
-    ln -s /usr/share/repose/clean-repose-deploy /usr/bin/clean-repose-deploy; \
-    find /usr/share/doc/repose* -type f -exec chmod 0444 {} +; \
     find "$APP_ROOT" -type d -exec chmod 0755 {} +; \
     find "$APP_ROOT" -type f -exec chmod 0640 {} +; \
     chmod 0770 "$APP_ROOT"; \

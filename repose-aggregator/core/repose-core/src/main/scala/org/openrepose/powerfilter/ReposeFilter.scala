@@ -47,10 +47,10 @@ import org.openrepose.core.services.healthcheck.HealthCheckService
 import org.openrepose.core.services.reporting.metrics.MetricsService
 import org.openrepose.core.services.uriredaction.UriRedactionService
 import org.openrepose.core.spring.ReposeSpringProperties
-import org.openrepose.core.systemmodel.config.{Filter => _}
 import org.openrepose.nodeservice.containerconfiguration.ContainerConfigurationService
 import org.openrepose.nodeservice.response.ResponseHeaderService
 import org.openrepose.powerfilter.ReposeFilter._
+import org.openrepose.powerfilter.ReposeFilterLoader.FilterContextList
 import org.slf4j.{Logger, LoggerFactory, MDC}
 import org.springframework.beans.factory.annotation.Value
 
@@ -92,128 +92,131 @@ class ReposeFilter @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) nodeId:
   private def processRequest(request: HttpServletRequest, response: HttpServletResponse, chain: FilterChain): Unit = {
     reposeFilterLoader.getFilterContextList match {
       case Some(filterContextList) =>
-        logger.trace("ReposeFilter processing request...")
-        val startTime = System.currentTimeMillis
-        if (Option(request.getHeader(TRACE_REQUEST)).isDefined) {
-          MDC.put(TRACE_REQUEST, "true")
-        }
-
-        val requestBodyInputStream =
-          Option(containerConfigurationService
-            .getContentBodyReadLimit
-            .orElse(null)) match {
-            case Some(readLimit) => new LimitedReadInputStream(readLimit, request.getInputStream)
-            case _ => request.getInputStream
-          }
-
-        val wrappedResponse = new HttpServletResponseWrapper(response, MUTABLE, MUTABLE)
-        val bufferedInputStream = new BufferedServletInputStream(requestBodyInputStream)
-
-        // Since getParameterMap may read the body, we must reset the InputStream so that we aren't stripping
-        // the body when form parameters are sent.
-        bufferedInputStream.mark(Integer.MAX_VALUE)
-        val paramaterMap = new HttpServletRequestWrapper(request, bufferedInputStream).getParameterMap
-        bufferedInputStream.reset()
-
-        // Wrapping the request to reset the inputStream/Reader flag
-        val wrappedRequest = new HttpServletRequestWrapper(request, bufferedInputStream)
-
-        // Added so HERP has the Original Request URL and the Query Params available for logging.
-        wrappedRequest.setAttribute(REQUEST_URL, wrappedRequest.getRequestURL().toString)
-        wrappedRequest.setAttribute(QUERY_PARAMS, paramaterMap)
-
-        // Add the start time to be used by the ResponseTimeHandler/HttpLogFormatter.
-        wrappedRequest.setAttribute(START_TIME_ATTRIBUTE, startTime)
-
-        val scope = startSpan(wrappedRequest, tracer, logger.underlying, Tags.SPAN_KIND_CLIENT, reposeVersion, uriRedactionService)
-
-        // Conditionally remove the tracing header so it will be overwritten
-        val tracingHeaderConfig = reposeFilterLoader.getTracingHeaderConfig
-        if (tracingHeaderConfig.exists(_.isRewriteHeader)) wrappedRequest.removeHeader(TRACE_GUID)
-
-        //Grab the traceGUID from the request if there is one, else create one
-        val traceGUID = Option(wrappedRequest.getHeader(TRACE_GUID)) match {
-          case Some(string) if StringUtils.isNotBlank(string) => TracingHeaderHelper.getTraceGuid(string)
-          case _ => UUID.randomUUID.toString
-        }
-
-        MDC.put(TracingKey.TRACING_KEY, traceGUID)
-
-        try {
-          // Ensure that the method name is supported
-          // todo: HTTP request methods are case-sensitive, so this check should not upper case the request method
-          if (!SupportedHttpMethods.contains(request.getMethod.toUpperCase)) {
-            throw new InvalidMethodException(wrappedRequest.getMethod + " method not supported")
-          }
-
-          // Ensure the request URI is a valid URI
-          // This object is only being created to ensure its validity.
-          new URI(wrappedRequest.getRequestURI)
-
-          if (tracingHeaderConfig.forall(_.isEnabled)) {
-            if (StringUtils.isBlank(wrappedRequest.getHeader(TRACE_GUID))) {
-              wrappedRequest.replaceHeader(TRACE_GUID, TracingHeaderHelper.createTracingHeader(traceGUID, wrappedRequest.getHeader(VIA)))
-            }
-            if (tracingHeaderConfig.exists(_.isSecondaryPlainText)) {
-              TraceIdLogger.trace("Adding plain text trans id to request: {}", traceGUID)
-              wrappedRequest.replaceHeader(REQUEST_ID, traceGUID)
-            }
-            val tracingHeader = wrappedRequest.getHeader(TRACE_GUID)
-            TraceIdLogger.info("Tracing header: {}", TracingHeaderHelper.decode(tracingHeader))
-            wrappedResponse.addHeader(TRACE_GUID, tracingHeader)
-          }
-
-          new ReposeFilterChain(
-            filterContextList.filterContexts,
-            chain,
-            filterContextList.bypassUriRegex,
-            optMetricRegistry,
-            tracer
-          ).doFilter(wrappedRequest, wrappedResponse)
-
-          logger.trace("{} -- Successfully processed request", nodeId)
-        } catch {
-          // Handle Throwables that arose while processing
-          case ime: InvalidMethodException =>
-            logger.debug(s"$nodeId -- Invalid HTTP method requested: ${wrappedRequest.getMethod}", ime)
-            wrappedResponse.sendError(HttpServletResponse.SC_METHOD_NOT_ALLOWED, "Error processing request", true)
-          case use: URISyntaxException =>
-            logger.debug(s"$nodeId -- Invalid URI requested: ${wrappedRequest.getRequestURI}", use)
-            wrappedResponse.sendError(SC_BAD_REQUEST, "Error processing request", true)
-          case e: Exception =>
-            logger.error(s"$nodeId -- Issue encountered while processing filter chain.", e)
-            wrappedResponse.sendError(SC_BAD_GATEWAY, "Error processing request", true)
-          case t: Throwable =>
-            logger.error(s"$nodeId -- Error encountered while processing filter chain.", t)
-            wrappedResponse.sendError(SC_BAD_GATEWAY, "Error processing request", true)
-            throw t
-        } finally {
-          // Set the Via header
-          if (wrappedResponse.isCommitted) {
-            wrappedResponse.uncommit()
-          }
-          responseHeaderService.setVia(wrappedRequest, wrappedResponse)
-
-          // Commit the response and record metrics for the request and response
-          wrappedResponse.commitToResponse()
-          closeSpan(wrappedResponse, scope)
-          optMetricRegistry.foreach { mr =>
-            markResponseCodeHelper(
-              mr,
-              wrappedResponse.getStatus,
-              System.currentTimeMillis - startTime,
-              logger.underlying)
-          }
-
-          logger.trace("ReposeFilter returning response...")
+        try runChain(request, response, chain, filterContextList)
+        finally {
           MDC.clear()
-
           filterContextList.close()
         }
 
       case None =>
         logger.error("ReposeFilter has not yet initialized...")
         response.sendError(SC_INTERNAL_SERVER_ERROR, "ReposeFilter not initialized")
+    }
+  }
+
+  private def runChain(request: HttpServletRequest, response: HttpServletResponse, chain: FilterChain, filterContextList: FilterContextList): Unit = {
+    logger.trace("ReposeFilter processing request...")
+    val startTime = System.currentTimeMillis
+    if (Option(request.getHeader(TRACE_REQUEST)).isDefined) {
+      MDC.put(TRACE_REQUEST, "true")
+    }
+
+    val requestBodyInputStream =
+      Option(containerConfigurationService
+        .getContentBodyReadLimit
+        .orElse(null)) match {
+        case Some(readLimit) => new LimitedReadInputStream(readLimit, request.getInputStream)
+        case _ => request.getInputStream
+      }
+
+    val wrappedResponse = new HttpServletResponseWrapper(response, MUTABLE, MUTABLE)
+    val bufferedInputStream = new BufferedServletInputStream(requestBodyInputStream)
+
+    // Since getParameterMap may read the body, we must reset the InputStream so that we aren't stripping
+    // the body when form parameters are sent.
+    bufferedInputStream.mark(Integer.MAX_VALUE)
+    val parameterMap = new HttpServletRequestWrapper(request, bufferedInputStream).getParameterMap
+    bufferedInputStream.reset()
+    val wrappedRequest = new HttpServletRequestWrapper(request, bufferedInputStream)
+
+    // Added so HERP has the Original Request URL and the Query Params available for logging.
+    wrappedRequest.setAttribute(REQUEST_URL, wrappedRequest.getRequestURL().toString)
+    wrappedRequest.setAttribute(QUERY_PARAMS, parameterMap)
+
+    // Add the start time to be used by the ResponseTimeHandler/HttpLogFormatter.
+    wrappedRequest.setAttribute(START_TIME_ATTRIBUTE, startTime)
+
+    val scope = startSpan(wrappedRequest, tracer, logger.underlying, Tags.SPAN_KIND_CLIENT, reposeVersion, uriRedactionService)
+
+    // Conditionally remove the tracing header so it will be overwritten
+    val tracingHeaderConfig = reposeFilterLoader.getTracingHeaderConfig
+    if (tracingHeaderConfig.exists(_.isRewriteHeader)) wrappedRequest.removeHeader(TRACE_GUID)
+
+    //Grab the traceGUID from the request if there is one, else create one
+    val traceGUID = Option(wrappedRequest.getHeader(TRACE_GUID)) match {
+      case Some(string) if StringUtils.isNotBlank(string) => TracingHeaderHelper.getTraceGuid(string)
+      case _ => UUID.randomUUID.toString
+    }
+
+    MDC.put(TracingKey.TRACING_KEY, traceGUID)
+
+    try {
+      // Ensure that the method name is supported
+      // todo: HTTP request methods are case-sensitive, so this check should not upper case the request method
+      if (!SupportedHttpMethods.contains(request.getMethod.toUpperCase)) {
+        throw new InvalidMethodException(wrappedRequest.getMethod + " method not supported")
+      }
+
+      // Ensure the request URI is a valid URI
+      // This object is only being created to ensure its validity.
+      new URI(wrappedRequest.getRequestURI)
+
+      if (tracingHeaderConfig.forall(_.isEnabled)) {
+        if (StringUtils.isBlank(wrappedRequest.getHeader(TRACE_GUID))) {
+          wrappedRequest.replaceHeader(TRACE_GUID, TracingHeaderHelper.createTracingHeader(traceGUID, wrappedRequest.getHeader(VIA)))
+        }
+        if (tracingHeaderConfig.exists(_.isSecondaryPlainText)) {
+          TraceIdLogger.trace("Adding plain text trans id to request: {}", traceGUID)
+          wrappedRequest.replaceHeader(REQUEST_ID, traceGUID)
+        }
+        val tracingHeader = wrappedRequest.getHeader(TRACE_GUID)
+        TraceIdLogger.info("Tracing header: {}", TracingHeaderHelper.decode(tracingHeader))
+        wrappedResponse.addHeader(TRACE_GUID, tracingHeader)
+      }
+
+      new ReposeFilterChain(
+        filterContextList.filterContexts,
+        chain,
+        filterContextList.bypassUriRegex,
+        optMetricRegistry,
+        tracer
+      ).doFilter(wrappedRequest, wrappedResponse)
+
+      logger.trace("{} -- Successfully processed request", nodeId)
+    } catch {
+      // Handle Throwables that arose while processing
+      case ime: InvalidMethodException =>
+        logger.debug(s"$nodeId -- Invalid HTTP method requested: ${wrappedRequest.getMethod}", ime)
+        wrappedResponse.sendError(HttpServletResponse.SC_METHOD_NOT_ALLOWED, "Error processing request", true)
+      case use: URISyntaxException =>
+        logger.debug(s"$nodeId -- Invalid URI requested: ${wrappedRequest.getRequestURI}", use)
+        wrappedResponse.sendError(SC_BAD_REQUEST, "Error processing request", true)
+      case e: Exception =>
+        logger.error(s"$nodeId -- Issue encountered while processing filter chain.", e)
+        wrappedResponse.sendError(SC_BAD_GATEWAY, "Error processing request", true)
+      case t: Throwable =>
+        logger.error(s"$nodeId -- Error encountered while processing filter chain.", t)
+        wrappedResponse.sendError(SC_BAD_GATEWAY, "Error processing request", true)
+        throw t
+    } finally {
+      try {
+        if (wrappedResponse.isCommitted) {
+          wrappedResponse.uncommit()
+        }
+        responseHeaderService.setVia(wrappedRequest, wrappedResponse)
+        wrappedResponse.commitToResponse()
+      } finally {
+        closeSpan(wrappedResponse, scope)
+      }
+      optMetricRegistry.foreach { mr =>
+        markResponseCodeHelper(
+          mr,
+          wrappedResponse.getStatus,
+          System.currentTimeMillis - startTime,
+          logger.underlying)
+      }
+
+      logger.trace("ReposeFilter returning response...")
     }
   }
 }

@@ -19,198 +19,140 @@
  */
 package org.openrepose.nodeservice.atomfeed.impl.actors
 
-import org.apache.pekko.actor.{ActorRef, ActorSystem}
-import org.scalatest.funsuite.{AnyFunSuiteLike => FunSuiteLike}
-import org.scalatest.matchers.should.Matchers
-import org.apache.pekko.testkit.{TestActorRef, TestKit, TestProbe}
-import org.apache.pekko.util.Timeout
 import org.apache.logging.log4j.LogManager
 import org.apache.logging.log4j.core.LoggerContext
 import org.apache.logging.log4j.core.test.appender.ListAppender
+import org.apache.pekko.actor.{ActorRef, ActorSystem}
+import org.apache.pekko.testkit.{TestActorRef, TestKit, TestProbe}
 import org.junit.runner.RunWith
-import org.mockito.Mockito.{never, reset, verify}
+import org.openrepose.nodeservice.atomfeed.LifecycleEvents.{LISTENER_REGISTERED, LISTENER_UNREGISTERED}
+import org.openrepose.nodeservice.atomfeed.impl.AtomFeedTestKit
 import org.openrepose.nodeservice.atomfeed.impl.actors.FeedReader.{CancelScheduledReading, ScheduleReading}
-import org.openrepose.nodeservice.atomfeed.impl.actors.Notifier.{FeedReaderActivated, FeedReaderCreated, FeedReaderDeactivated, FeedReaderDestroyed}
 import org.openrepose.nodeservice.atomfeed.impl.actors.NotifierManager._
-import org.openrepose.nodeservice.atomfeed.{AtomFeedListener, LifecycleEvents}
-import org.scalatest.concurrent.Eventually
+import org.scalatest.BeforeAndAfterEach
+import org.scalatest.funsuite.AnyFunSuiteLike
+import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.junit.JUnitRunner
-import org.scalatestplus.mockito.MockitoSugar
-import org.scalatest.{BeforeAndAfterEach}
 
 import scala.jdk.CollectionConverters._
-import scala.concurrent.duration._
-import scala.language.postfixOps
 
 @RunWith(classOf[JUnitRunner])
-class NotifierManagerTest
-  extends TestKit(ActorSystem("TestNotifier"))
-    with FunSuiteLike with BeforeAndAfterEach with MockitoSugar with Matchers with Eventually {
+class NotifierManagerTest extends TestKit(ActorSystem("TestNotifierManager"))
+  with AnyFunSuiteLike with BeforeAndAfterEach with Matchers with AtomFeedTestKit {
 
-  implicit val timeout: Timeout = Timeout(5 seconds)
+  private val ctx = LogManager.getContext(false).asInstanceOf[LoggerContext]
+  private val appender = ctx.getConfiguration.getAppender("serviceList").asInstanceOf[ListAppender]
+  private var manager: TestActorRef[NotifierManager] = _
+  private var reader: TestProbe = _
 
-  val ctx = LogManager.getContext(false).asInstanceOf[LoggerContext]
-  val serviceListAppender = ctx.getConfiguration.getAppender("serviceList").asInstanceOf[ListAppender]
-  val probe = TestProbe()
-  val mockListener = mock[AtomFeedListener]
-
-  var actorRef: TestActorRef[NotifierManager] = _
-
-  override def beforeEach() = {
-    reset(mockListener)
-    actorRef = TestActorRef[NotifierManager]
+  override protected def beforeEach(): Unit = {
+    super.beforeEach()
+    appender.clear()
+    reader = TestProbe()
+    manager = TestActorRef[NotifierManager]
   }
 
-  test("a feed reader will be scheduled once bound if there is at least one listener registered and the service is enabled") {
-    actorRef ! ServiceEnabled
-    actorRef ! AddNotifier("test-id", mockListener)
-    actorRef ! BindFeedReader(probe.ref)
+  override protected def afterEach(): Unit = {
+    try manager.stop()
+    finally super.afterEach()
+  }
 
-    probe.expectMsg(ScheduleReading)
+  private def add(id: String = "test-id"): Listener = {
+    val listener = new Listener
+    manager ! AddNotifier(id, listener)
+    listener.events.expectMsg(LISTENER_REGISTERED)
+    listener
+  }
+
+  private def logged(message: String): Boolean =
+    appender.getEvents.asScala.exists(_.getMessage.getFormattedMessage.contains(message))
+
+  test("a feed reader will be scheduled once bound if there is at least one listener registered and the service is enabled") {
+    manager ! ServiceEnabled
+    add()
+    manager ! BindFeedReader(reader.ref)
+    reader.expectMsg(ScheduleReading)
+  }
+
+  test("a late shutdown from the previous reader cannot detach its replacement") {
+    val next = TestProbe()
+    manager ! BindFeedReader(reader.ref)
+    manager ! BindFeedReader(next.ref)
+    manager.tell(Notifier.FeedReaderDestroyed, reader.ref)
+    manager ! ServiceEnabled
+    add()
+    next.expectMsg(ScheduleReading)
   }
 
   test("adding a notifier creates a child actor and logs") {
-    actorRef ! AddNotifier("test-id", mockListener)
-
-    actorRef.getSingleChild("test-idNotifier") shouldBe an[ActorRef]
-    serviceListAppender.getEvents.asScala.exists(_.getMessage.getFormattedMessage.contains("Registered")) shouldBe true
+    add()
+    manager.getSingleChild("test-idNotifier") shouldBe an[ActorRef]
+    logged("Registered a listener with id: test-id") shouldBe true
   }
 
   test("adding the first notifier for a feed schedules reading if the service is enabled") {
-    actorRef ! ServiceEnabled
-    actorRef ! BindFeedReader(probe.ref)
-    actorRef ! AddNotifier("test-id", mockListener)
-
-    probe.expectMsg(ScheduleReading)
+    manager ! ServiceEnabled
+    manager ! BindFeedReader(reader.ref)
+    add()
+    reader.expectMsg(ScheduleReading)
   }
 
-  test("removing a registered notifier terminates it and and logs") {
-    actorRef ! AddNotifier("test-id", mockListener)
-    actorRef ! RemoveNotifier("test-id")
-
-    serviceListAppender.getEvents.asScala.exists(_.getMessage.getFormattedMessage.contains("Unregistered")) shouldBe true
+  test("removing a registered notifier terminates it and logs") {
+    val listener = add()
+    manager ! RemoveNotifier("test-id")
+    listener.events.expectMsg(LISTENER_UNREGISTERED)
+    logged("Unregistered a listener with id: test-id") shouldBe true
   }
 
   test("removing the last registered notifier cancels the feed reader schedule") {
-    actorRef ! BindFeedReader(probe.ref)
-    actorRef ! ServiceEnabled
-    actorRef ! AddNotifier("test-id", mockListener)
-    actorRef ! RemoveNotifier("test-id")
-
-    probe.fishForMessage(hint = "cancel the feed reader schedule") {
-      case CancelScheduledReading => true
-      case _ => false
-    }
+    manager ! BindFeedReader(reader.ref)
+    manager ! ServiceEnabled
+    add()
+    reader.expectMsg(ScheduleReading)
+    manager ! RemoveNotifier("test-id")
+    reader.expectMsg(CancelScheduledReading)
   }
 
   test("all notifiers for a feed should be notified of an update") {
-    val fakeListenerOne = new FakeAtomFeedListener
-    val fakeListenerTwo = new FakeAtomFeedListener
-    actorRef ! AddNotifier("test-id1", fakeListenerOne)
-    actorRef ! AddNotifier("test-id2", fakeListenerTwo)
-
-    actorRef ! Notify("test-entry")
-
-    eventually {
-      fakeListenerOne.lastAtomEntry shouldBe "test-entry"
-      fakeListenerTwo.lastAtomEntry shouldBe "test-entry"
-    }
+    val listeners = List(add("one"), add("two"))
+    manager ! Notify("test-entry")
+    listeners.foreach(_.events.expectMsg("test-entry"))
   }
 
   test("a removed notifier should not be notified of an update") {
-    actorRef ! AddNotifier("test-id1", mockListener)
-    actorRef ! RemoveNotifier("test-id1")
-
-    actorRef ! Notify("test-entry")
-
-    verify(mockListener, never()).onNewAtomEntry("test-entry")
+    val removed = add("one")
+    val active = add("two")
+    manager ! RemoveNotifier("one")
+    removed.events.expectMsg(LISTENER_UNREGISTERED)
+    manager ! Notify("test-entry")
+    active.events.expectMsg("test-entry")
+    removed.events.expectNoMessage()
   }
 
   test("should schedule feed readers when the service is enabled if any notifiers are registered") {
-    actorRef ! BindFeedReader(probe.ref)
-    actorRef ! AddNotifier("test-id", mockListener)
-    actorRef ! ServiceEnabled
-
-    probe.expectMsg(ScheduleReading)
+    manager ! BindFeedReader(reader.ref)
+    add()
+    manager ! ServiceEnabled
+    reader.expectMsg(ScheduleReading)
   }
 
   test("should not schedule feed readers when the service is enabled if no notifiers are registered") {
-    actorRef ! BindFeedReader(probe.ref)
-    actorRef ! ServiceEnabled
-
-    probe.expectNoMessage()
+    manager ! BindFeedReader(reader.ref)
+    manager ! ServiceEnabled
+    reader.expectNoMessage()
   }
 
   test("should cancel feed reader schedules when the service is disabled") {
-    actorRef ! BindFeedReader(probe.ref)
-    actorRef ! ServiceDisabled
-
-    probe.expectMsg(CancelScheduledReading)
+    manager ! BindFeedReader(reader.ref)
+    manager ! ServiceDisabled
+    reader.expectMsg(CancelScheduledReading)
   }
 
-  test("should notify all registered notifiers of feed reader creation") {
-    val fakeListenerOne = new FakeAtomFeedListener
-    val fakeListenerTwo = new FakeAtomFeedListener
-    actorRef ! AddNotifier("test-id1", fakeListenerOne)
-    actorRef ! AddNotifier("test-id2", fakeListenerTwo)
-
-    actorRef ! FeedReaderCreated
-
-    eventually {
-      fakeListenerOne.lastLifecycleEvent shouldBe LifecycleEvents.FEED_CREATED
-      fakeListenerTwo.lastLifecycleEvent shouldBe LifecycleEvents.FEED_CREATED
+  lifecycleEvents.foreach { case (name, message, expected) =>
+    test(s"should notify all registered notifiers of feed reader $name") {
+      val listeners = List(add("one"), add("two"))
+      manager ! message
+      listeners.foreach(_.events.expectMsg(expected))
     }
   }
-
-  test("should notify all registered notifiers of feed reader activation") {
-    val fakeListenerOne = new FakeAtomFeedListener
-    val fakeListenerTwo = new FakeAtomFeedListener
-    actorRef ! AddNotifier("test-id1", fakeListenerOne)
-    actorRef ! AddNotifier("test-id2", fakeListenerTwo)
-
-    actorRef ! FeedReaderActivated
-
-    eventually {
-      fakeListenerOne.lastLifecycleEvent shouldBe LifecycleEvents.FEED_ACTIVATED
-      fakeListenerTwo.lastLifecycleEvent shouldBe LifecycleEvents.FEED_ACTIVATED
-    }
-  }
-
-  test("should notify all registered notifiers of feed reader deactivation") {
-    val fakeListenerOne = new FakeAtomFeedListener
-    val fakeListenerTwo = new FakeAtomFeedListener
-    actorRef ! AddNotifier("test-id1", fakeListenerOne)
-    actorRef ! AddNotifier("test-id2", fakeListenerTwo)
-
-    actorRef ! FeedReaderDeactivated
-
-    eventually {
-      fakeListenerOne.lastLifecycleEvent shouldBe LifecycleEvents.FEED_DEACTIVATED
-      fakeListenerTwo.lastLifecycleEvent shouldBe LifecycleEvents.FEED_DEACTIVATED
-    }
-  }
-
-  test("should notify all registered notifiers of feed reader destruction") {
-    val fakeListenerOne = new FakeAtomFeedListener
-    val fakeListenerTwo = new FakeAtomFeedListener
-    actorRef ! AddNotifier("test-id1", fakeListenerOne)
-    actorRef ! AddNotifier("test-id2", fakeListenerTwo)
-
-    actorRef ! FeedReaderDestroyed
-
-    eventually {
-      fakeListenerOne.lastLifecycleEvent shouldBe LifecycleEvents.FEED_DESTROYED
-      fakeListenerTwo.lastLifecycleEvent shouldBe LifecycleEvents.FEED_DESTROYED
-    }
-  }
-
-  class FakeAtomFeedListener extends AtomFeedListener {
-    var lastAtomEntry: String = _
-    var lastLifecycleEvent: LifecycleEvents = _
-
-    override def onNewAtomEntry(atomEntry: String): Unit = lastAtomEntry = atomEntry
-
-    override def onLifecycleEvent(event: LifecycleEvents): Unit = lastLifecycleEvent = event
-  }
-
 }

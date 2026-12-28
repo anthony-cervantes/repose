@@ -16,14 +16,9 @@ dependencies {
     compileOnly "jakarta.servlet:jakarta.servlet-api"
     compileOnly "jakarta.inject:jakarta.inject-api"
 
-    testImplementation "junit:junit"
-    testImplementation "org.scala-lang:scala-library"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.apache.groovy:groovy-all"
     testImplementation "org.hamcrest:hamcrest"
-    testImplementation "org.mockito:mockito-core"
     testImplementation "org.springframework:spring-test"
     testImplementation "commons-io:commons-io"
     testImplementation "org.xmlunit:xmlunit-matchers"
@@ -37,15 +32,4 @@ license {
               "remove-me-element.xml", "remove-element.xsl", "style.xsl", "request-information.xml"].collect {"**/$it"})
 }
 
-jacocoTestCoverageVerification {
-    violationRules {
-        rules.forEach { rule ->
-            rule.limits.forEach { limit ->
-                if (limit.counter == 'INSTRUCTION' && limit.value == 'COVEREDRATIO') {
-                    // todo: set to the current coverage -- need more coverage, but we don't want the build to fail for the baseline
-                    limit.minimum = 0.59
-                }
-            }
-        }
-    }
-}
+ext.jacocoMinimum = 0.59

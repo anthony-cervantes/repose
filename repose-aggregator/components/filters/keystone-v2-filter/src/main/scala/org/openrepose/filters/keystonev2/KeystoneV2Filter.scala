@@ -20,7 +20,7 @@
 package org.openrepose.filters.keystonev2
 
 import java.io.InterruptedIOException
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{ExecutionException, FutureTask, TimeUnit}
 
 import jakarta.inject.{Inject, Named}
 import jakarta.servlet._
@@ -50,6 +50,7 @@ import org.openrepose.filters.keystonev2.config._
 import org.openrepose.nodeservice.atomfeed.{AtomFeedListener, AtomFeedService, LifecycleEvents}
 
 import scala.Function.tupled
+import scala.collection.mutable
 import scala.jdk.CollectionConverters._
 import scala.language.implicitConversions
 import scala.util.{Failure, Random, Success, Try}
@@ -70,6 +71,10 @@ class KeystoneV2Filter @Inject()(configurationService: ConfigurationService,
 
   // The local datastore
   private val datastore: Datastore = datastoreService.getDefaultDatastore
+  private val adminTokens = new Lookup[String]
+  private val userTokens = new Lookup[ValidToken]
+  private val endpointsByToken = new Lookup[EndpointsData]
+  private val groupsByToken = new Lookup[Vector[String]]
 
   var ignoredRoles: Set[String] = _
   var httpClient: HttpClient = _
@@ -104,142 +109,103 @@ class KeystoneV2Filter @Inject()(configurationService: ConfigurationService,
     response.commitToResponse()
   }
 
+  // A datastore miss can outlive the HTTP response cache. Share each lookup through
+  // publication, without holding the lock during network I/O or retaining failures.
+  private final class Lookup[A] {
+    private val pending = mutable.Map.empty[String, FutureTask[Try[A]]]
+
+    def apply(key: String, enabled: Boolean = true, force: Boolean = false)(load: => Try[A]): Try[A] = {
+      if (!enabled) return load
+      val task = pending.synchronized {
+        if (force) datastore.remove(key)
+        val cached = datastore.get(key)
+        if (cached != null) return Success(cached.asInstanceOf[A])
+
+        pending.getOrElseUpdate(key, new FutureTask[Try[A]](() => {
+          try load
+          finally pending.synchronized { pending.remove(key) }
+        }))
+      }
+      task.run()
+      try task.get()
+      catch { case e: ExecutionException => throw e.getCause }
+    }
+  }
+
   override def doAuth(request: HttpServletRequestWrapper): Try[Unit] = {
-    /**
-      * DECLARE COMMON VALUES
-      */
     lazy val traceId = Option(request.getHeader(CommonHttpHeader.TRACE_GUID)).filter(_ => sendTraceHeader)
-    lazy val requestHandler = new KeystoneRequestHandler(configuration.getIdentityService.getUri, httpClient, traceId)
+    lazy val identity = configuration.getIdentityService
+    lazy val timeouts = configuration.getCache.getTimeouts
+    lazy val requestHandler = new KeystoneRequestHandler(identity.getUri, httpClient, traceId)
 
-    /**
-      * DEFINING FUNCTIONS IN SCOPE
-      */
     def getAuthToken: Try[String] = {
-      logger.trace("Getting the x-auth-token header value")
-
       Option(request.getHeader(CommonHttpHeader.AUTH_TOKEN)) match {
         case Some(token) if StringUtils.isNotBlank(token) => Success(token)
         case _ => Failure(MissingAuthTokenException("X-Auth-Token header not found"))
       }
     }
 
-    def getValidatingToken(authToken: String, force: Boolean): Try[String] = {
-      logger.trace("Getting the validating token")
-
-      if (isSelfValidating) {
-        Success(authToken)
-      } else {
-        getAdminToken(configuration.getIdentityService.getUsername, configuration.getIdentityService.getPassword, force)
+    def withValidatingToken[A](authToken: String)(query: (String, Boolean) => Try[A]): Try[A] = {
+      def acquire(force: Boolean): Try[String] = {
+        if (isSelfValidating) Success(authToken)
+        else adminTokens(ADMIN_TOKEN_KEY, force = force) {
+          requestHandler.getAdminToken(identity.getUsername, identity.getPassword)
+            .cacheOnSuccess(token => datastore.put(ADMIN_TOKEN_KEY, token))
+        }
       }
-    }
 
-    def getAdminToken(username: String, password: String, force: Boolean): Try[String] = {
-      logger.trace("Getting an admin token with the configured credentials")
-
-      // If force is true, clear the cache and acquire a new token
-      if (force) datastore.remove(ADMIN_TOKEN_KEY)
-
-      Option(datastore.get(ADMIN_TOKEN_KEY).asInstanceOf[String]) match {
-        case Some(cachedAdminToken) =>
-          logger.trace("Found cached admin token to use")
-          Success(cachedAdminToken)
-        case None =>
-          requestHandler.getAdminToken(username, password) match {
-            case Success(adminToken) =>
-              datastore.put(ADMIN_TOKEN_KEY, adminToken)
-              Success(adminToken)
-            case f: Failure[_] => f
-          }
+      acquire(force = false).flatMap { token =>
+        query(token, true).recoverWith {
+          case _: AdminTokenUnauthorizedException =>
+            // Retry once with fresh credentials, bypassing the original cached HTTP response.
+            acquire(force = true) match {
+              case Success(next) => query(next, false)
+              case Failure(error) => Failure(IdentityAdminTokenException("Unable to reacquire admin token", error))
+            }
+        }
       }
     }
 
     def validateToken(authToken: String): Try[ValidToken] = {
-      logger.trace(s"Validating token: $authToken")
-
-      request.addHeader(AuthTokenKey, s"$TOKEN_KEY_PREFIX$authToken")
-
-      Option(datastore.get(s"$TOKEN_KEY_PREFIX$authToken").asInstanceOf[ValidToken]) map { validationResult =>
-        logger.trace("Found cached user token to use")
-        Success(validationResult)
-      } getOrElse {
-        getValidatingToken(authToken, force = false) flatMap { validatingToken =>
-          requestHandler.validateToken(validatingToken, authToken, configuration.getIdentityService.isApplyRcnRoles, ignoredRoles) recoverWith {
-            case _: AdminTokenUnauthorizedException =>
-              // Force acquiring of the admin token, and call the validation function again (retry once)
-              logger.trace("Forcing acquisition of new admin token")
-              getValidatingToken(authToken, force = true) match {
-                case Success(newValidatingToken) =>
-                  logger.trace("Obtained admin token on second chance")
-                  requestHandler.validateToken(newValidatingToken, authToken, configuration.getIdentityService.isApplyRcnRoles, ignoredRoles, checkCache = false)
-                case Failure(x) => Failure(IdentityAdminTokenException("Unable to reacquire admin token", x))
-              }
-          } cacheOnSuccess { validToken =>
-            val cacheSettings = configuration.getCache.getTimeouts
-            val timeToLive = getTtl(cacheSettings.getToken, cacheSettings.getVariability, Some(validToken))
-
-            timeToLive foreach { ttl =>
-              datastore.patch(s"$USER_ID_KEY_PREFIX${validToken.userId}", SetPatch(authToken), ttl, TimeUnit.SECONDS)
-              datastore.put(s"$TOKEN_KEY_PREFIX$authToken", validToken, ttl, TimeUnit.SECONDS)
-            }
+      val key = s"$TOKEN_KEY_PREFIX$authToken"
+      request.addHeader(AuthTokenKey, key)
+      userTokens(key, enabled = timeouts.getToken != -1) {
+        withValidatingToken(authToken) { (token, checkCache) =>
+          requestHandler.validateToken(token, authToken, identity.isApplyRcnRoles, ignoredRoles, checkCache)
+        }.cacheOnSuccess { validToken =>
+          getTtl(timeouts.getToken, timeouts.getVariability, Some(validToken)).foreach { ttl =>
+            datastore.patch(s"$USER_ID_KEY_PREFIX${validToken.userId}", SetPatch(authToken), ttl, TimeUnit.SECONDS)
+            datastore.put(key, validToken, ttl, TimeUnit.SECONDS)
           }
         }
       }
     }
 
     def getEndpoints(authToken: String): Try[EndpointsData] = {
-      logger.trace(s"Getting endpoints for: $authToken")
-
-      // todo: extract the "make call with admin token and retry" logic since that pattern is used elsewhere
-      Option(datastore.get(s"$ENDPOINTS_KEY_PREFIX$authToken").asInstanceOf[EndpointsData]) match {
-        case Some(endpointsData) =>
-          logger.trace("Found cached endpoints to use")
-          Success(endpointsData)
-        case None =>
-          getValidatingToken(authToken, force = false) flatMap { adminToken =>
-            requestHandler.getEndpointsForToken(adminToken, authToken, configuration.getIdentityService.isApplyRcnRoles) recoverWith {
-              case _: AdminTokenUnauthorizedException =>
-                // Force acquiring of the admin token, and call the endpoints function again (retry once)
-                getValidatingToken(authToken, force = true) match {
-                  case Success(newAdminToken) => requestHandler.getEndpointsForToken(newAdminToken, authToken, configuration.getIdentityService.isApplyRcnRoles, checkCache = false)
-                  case Failure(x) => Failure(IdentityAdminTokenException("Unable to reacquire admin token", x))
-                }
-            } cacheOnSuccess { endpointsJson =>
-              val cacheSettings = configuration.getCache.getTimeouts
-              val timeToLive = getTtl(cacheSettings.getEndpoints, cacheSettings.getVariability)
-              timeToLive foreach { ttl =>
-                datastore.put(s"$ENDPOINTS_KEY_PREFIX$authToken", endpointsJson, ttl, TimeUnit.SECONDS)
-              }
-            }
+      val key = s"$ENDPOINTS_KEY_PREFIX$authToken"
+      endpointsByToken(key, enabled = timeouts.getEndpoints != -1) {
+        withValidatingToken(authToken) { (token, checkCache) =>
+          requestHandler.getEndpointsForToken(token, authToken, identity.isApplyRcnRoles, checkCache)
+        }.cacheOnSuccess { endpoints =>
+          getTtl(timeouts.getEndpoints, timeouts.getVariability).foreach { ttl =>
+            datastore.put(key, endpoints, ttl, TimeUnit.SECONDS)
           }
+        }
       }
     }
 
     def getGroups(authToken: String, validToken: ValidToken): Try[Vector[String]] = {
-      logger.trace(s"Getting groups for: $authToken")
-
-      Option(datastore.get(s"$GROUPS_KEY_PREFIX$authToken").asInstanceOf[Vector[String]]) match {
-        case Some(groups) =>
-          logger.trace("Found cached groups to use")
-          Success(groups)
-        case None =>
-          getValidatingToken(authToken, force = false) flatMap { adminToken =>
-            requestHandler.getGroups(adminToken, validToken.userId) recoverWith {
-              case _: AdminTokenUnauthorizedException =>
-                // Force acquiring of the admin token, and call the endpoints function again (retry once)
-                getValidatingToken(authToken, force = true) match {
-                  case Success(newAdminToken) => requestHandler.getGroups(newAdminToken, validToken.userId, checkCache = false)
-                  case Failure(x) => Failure(IdentityAdminTokenException("Unable to reacquire admin token", x))
-                }
-              case _: NotFoundException =>
-                Success(Vector.empty)
-            } cacheOnSuccess { groups =>
-              val cacheSettings = configuration.getCache.getTimeouts
-              val timeToLive = getTtl(cacheSettings.getGroup, cacheSettings.getVariability)
-              timeToLive foreach { ttl =>
-                datastore.put(s"$GROUPS_KEY_PREFIX$authToken", groups, ttl, TimeUnit.SECONDS)
-              }
-            }
+      val key = s"$GROUPS_KEY_PREFIX$authToken"
+      groupsByToken(key, enabled = timeouts.getGroup != -1) {
+        withValidatingToken(authToken) { (token, checkCache) =>
+          requestHandler.getGroups(token, validToken.userId, checkCache).recover {
+            case _: NotFoundException if checkCache => Vector.empty
           }
+        }.cacheOnSuccess { groups =>
+          getTtl(timeouts.getGroup, timeouts.getVariability).foreach { ttl =>
+            datastore.put(key, groups, ttl, TimeUnit.SECONDS)
+          }
+        }
       }
     }
 

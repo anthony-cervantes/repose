@@ -60,13 +60,21 @@ class CompressionFilterTest extends FunSpec with BeforeAndAfterEach with Matcher
     filterConfig = mock[FilterConfig]
 
     when(compressingFilterFactory.newCompressingFilter(any(classOf[FilterConfig]))).thenReturn(compressingFilter)
-    when(filterConfig.getInitParameterNames).thenReturn(List.empty[String].toIterator.asJavaEnumeration)
+    when(filterConfig.getInitParameterNames).thenReturn(Iterator.empty[String].asJavaEnumeration)
 
     filter = new CompressionFilter(mock[ConfigurationService], compressingFilterFactory)
     filter.init(filterConfig)
   }
 
   describe("filtering") {
+    it("reports unavailable until the compression delegate is installed") {
+      filter.isInitialized shouldBe false
+      filter.doFilter(servletRequest, servletResponse, filterChain)
+      servletResponse.getStatus shouldEqual 503
+      filter.configurationUpdated(defaultConfig)
+      filter.isInitialized shouldBe true
+    }
+
     it("calls the actual filter to do the work") {
       filter.configurationUpdated(defaultConfig)
 

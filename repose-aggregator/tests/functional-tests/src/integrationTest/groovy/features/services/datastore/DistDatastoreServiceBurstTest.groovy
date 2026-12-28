@@ -19,73 +19,33 @@
  */
 package features.services.datastore
 
-import spock.lang.Tag
 import org.openrepose.framework.test.PortFinder
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
+import spock.lang.Tag
 
-@Tag("scaffold.category.Bug")
-//@Tag("scaffold.category.Services")
+@Tag("scaffold.category.Services")
+@Tag("scaffold.category.Intense")
 class DistDatastoreServiceBurstTest extends ReposeValveTest {
-    static def datastoreEndpoint1
-
     def setupSpec() {
         deproxy = new Deproxy()
         deproxy.addEndpoint(properties.targetPort)
-        int dataStorePort1 = PortFinder.instance.getNextOpenPort()
-
-        datastoreEndpoint1 = "http://localhost:${dataStorePort1}"
-
-        def params = properties.getDefaultTemplateParams()
-        params += [
-                'datastorePort1': dataStorePort1
-        ]
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/datastore/burst/", params)
+        def params = properties.defaultTemplateParams + [datastorePort1: PortFinder.instance.nextOpenPort]
+        repose.configurationProvider.applyConfigs('common', params)
+        repose.configurationProvider.applyConfigs('features/services/datastore/burst', params)
         repose.start()
-        waitUntilReadyToServiceRequests("401")
+        waitUntilReadyToServiceRequests('401')
     }
 
-    def "under heavy load should not go over specified rate limit"() {
-
-        given:
-        List<Thread> clientThreads = new ArrayList<Thread>()
-        def totalSuccessfulCount = 0
-        def totalFailedCount = 0
-        List<String> requests = new ArrayList()
-        def headers = ['X-PP-USER': '1']
-        int rate_limiting_count = 10
-
-        for (x in 1..numClients) {
-
-            def thread = Thread.start {
-                def threadNum = x
-
-                for (i in 1..callsPerClient) {
-                    requests.add('spock-thread-' + threadNum + '-request-' + i)
-                    def messageChain = deproxy.makeRequest(url: (String) reposeEndpoint, method: "GET", headers: headers)
-                    if (messageChain.receivedResponse.code.equals("200"))
-                        totalSuccessfulCount = totalSuccessfulCount + 1
-                    else
-                        totalFailedCount = totalFailedCount + 1
-
-                }
+    def "the distributed store enforces a single ten-request budget across 30 clients"() {
+        when:
+        def results = runClients(30) {
+            (1..20).collect {
+                deproxy.makeRequest(url: reposeEndpoint, headers: ['X-PP-User': '1']).receivedResponse.code
             }
-            clientThreads.add(thread)
         }
 
-        when:
-        clientThreads*.join()
-
         then:
-        println totalSuccessfulCount
-        println totalFailedCount
-        println requests.size()
-        assert totalSuccessfulCount == rate_limiting_count
-
-        where:
-        numClients | callsPerClient
-        30         | 20
-
+        results.flatten().countBy { it } == ['200': 10, '413': 590]
     }
 }

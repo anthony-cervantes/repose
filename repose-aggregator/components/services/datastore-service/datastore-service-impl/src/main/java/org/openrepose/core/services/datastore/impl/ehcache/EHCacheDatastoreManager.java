@@ -21,15 +21,13 @@ package org.openrepose.core.services.datastore.impl.ehcache;
 
 import net.sf.ehcache.Cache;
 import net.sf.ehcache.CacheManager;
-import net.sf.ehcache.Ehcache;
+import net.sf.ehcache.Status;
 import net.sf.ehcache.config.CacheConfiguration;
 import net.sf.ehcache.config.Configuration;
 import org.openrepose.core.services.datastore.Datastore;
 import org.openrepose.core.services.datastore.DatastoreManager;
-import org.openrepose.core.services.reporting.metrics.MetricsService;
 import org.slf4j.Logger;
 
-import java.util.Optional;
 import java.util.UUID;
 
 public class EHCacheDatastoreManager implements DatastoreManager {
@@ -38,10 +36,9 @@ public class EHCacheDatastoreManager implements DatastoreManager {
     private static final String CACHE_NAME_PREFIX = "PAPI_LOCAL";
     private static final String CACHE_MANAGER_NAME = "LocalDatastoreCacheManager";
     private final CacheManager cacheManagerInstance;
-    private Ehcache cache;
+    private final Datastore datastore;
 
-    public EHCacheDatastoreManager(Optional<MetricsService> metricsService) {
-
+    public EHCacheDatastoreManager() {
         Configuration defaultConfiguration = new Configuration();
         defaultConfiguration.setName(CACHE_MANAGER_NAME);
         defaultConfiguration.setDefaultCacheConfiguration(new CacheConfiguration().diskPersistent(false));
@@ -51,20 +48,14 @@ public class EHCacheDatastoreManager implements DatastoreManager {
 
         String cacheName = CACHE_NAME_PREFIX + ":" + cacheManagerInstance.getName() + UUID.randomUUID().toString();
 
-        final Ehcache cacheOrig = new Cache(cacheName, 20000, false, false, 5, 2);
-        cacheManagerInstance.addCache(cacheOrig);
-
-        // TODO: Instrument the EHCache.
-        // WARNING! The InstrumentedEhcache is causing the GraphiteReporter to fail. This may have to do with the
-        // dependency issue described in the Gradle build file, but more investigation is required.
-        // this.cache = metricsService.map(metrics -> InstrumentedEhcache.instrument(metrics.getRegistry(), cacheOrig))
-        //         .orElse(cacheOrig);
-        this.cache = cacheOrig;
+        Cache cache = new Cache(cacheName, 20000, false, false, 5, 2);
+        cacheManagerInstance.addCache(cache);
+        datastore = new EHCacheDatastore(cache);
     }
 
     @Override
     public Datastore getDatastore() {
-        return new EHCacheDatastore(cache);
+        return datastore;
     }
 
     @Override
@@ -75,7 +66,7 @@ public class EHCacheDatastoreManager implements DatastoreManager {
     @Override
     public void destroy() {
         try {
-            if (cacheManagerInstance != null) {
+            if (cacheManagerInstance.getStatus() == Status.STATUS_ALIVE) {
                 cacheManagerInstance.removalAll();
                 cacheManagerInstance.shutdown();
             }

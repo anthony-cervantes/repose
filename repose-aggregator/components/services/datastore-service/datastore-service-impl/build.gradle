@@ -1,3 +1,5 @@
+apply from: rootProject.file('gradle/logging-test.gradle')
+
 dependencies {
     api project(":repose-aggregator:core:repose-core-api")
     api project(":repose-aggregator:commons:commons-utilities")
@@ -10,36 +12,17 @@ dependencies {
     api "org.springframework:spring-beans"
     api "net.sf.ehcache:ehcache"
     api "io.opentracing:opentracing-api"
-    // api "io.dropwizard.metrics:metrics-ehcache"
 
     compileOnly "jakarta.inject:jakarta.inject-api"
     compileOnly "jakarta.servlet:jakarta.servlet-api"
 
     testImplementation project(":repose-aggregator:commons:commons-test")
-    testImplementation "junit:junit"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
-    testImplementation "org.mockito:mockito-core"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.apache.groovy:groovy-all"
     testImplementation "org.hamcrest:hamcrest"
     testImplementation "org.springframework:spring-test"
     testImplementation "io.opentracing:opentracing-mock"
-    testImplementation "org.apache.logging.log4j:log4j-core"
-    testImplementation "org.apache.logging.log4j:log4j-core-test"
-    testImplementation "org.apache.logging.log4j:log4j-slf4j2-impl"
     testImplementation "org.slf4j:jcl-over-slf4j"
 }
 
-jacocoTestCoverageVerification {
-    violationRules {
-        rules.forEach { rule ->
-            rule.limits.forEach { limit ->
-                if (limit.counter == 'INSTRUCTION' && limit.value == 'COVEREDRATIO') {
-                    // todo: set to the current coverage -- need more coverage, but we don't want the build to fail for the baseline
-                    limit.minimum = 0.34
-                }
-            }
-        }
-    }
-}
+ext.jacocoMinimum = 0.34

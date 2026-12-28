@@ -30,8 +30,6 @@ import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
 import spock.lang.Unroll
 
-import java.nio.file.Files
-
 /**
  * Make sure we can start up with SSL configuration parameters
  */
@@ -40,42 +38,33 @@ class SSLConfigurationStartup extends ReposeValveTest {
 
     def setupSpec() {
         cleanLogDirectory()
-        params = properties.getDefaultTemplateParams()
+        def params = properties.defaultTemplateParams
         repose.configurationProvider.cleanConfigDirectory()
         repose.configurationProvider.applyConfigs("common", params)
         repose.configurationProvider.applyConfigs("features/core/security/simplessl", params)
-
-        // Have to manually copy binary files, because the applyConfigs() attempts to substitute template parameters
-        // when they are found and it breaks everything. :(
-        def serverFileOrig = new File(repose.configurationProvider.configTemplatesDir, "common/server.jks")
-        def serverFileDest = new FileOutputStream(new File(repose.configDir, "server.jks"))
-        Files.copy(serverFileOrig.toPath(), serverFileDest)
 
         repose.start()
         deproxy = new Deproxy()
         deproxy.addEndpoint(properties.targetPort)
     }
 
-    static def params
+    private int request(String protocol, String cipher) {
+        def context = SSLContexts.custom().loadTrustMaterial(TrustSelfSignedStrategy.INSTANCE).build()
+        def factory = new SSLConnectionSocketFactory(context,
+            protocol ? [protocol] as String[] : null,
+            cipher ? [cipher] as String[] : null,
+            NoopHostnameVerifier.INSTANCE)
+        HttpClients.custom().setSSLSocketFactory(factory).build().withCloseable { client ->
+            client.execute(new HttpGet("https://localhost:$properties.reposePort")).withCloseable { response ->
+                response.statusLine.statusCode
+            }
+        }
+    }
 
     @Unroll
     def 'Can execute a simple request via SSL using TLSv1.2 and #cipher'() {
-        given:
-        def sslContext = SSLContexts.custom().loadTrustMaterial(TrustSelfSignedStrategy.INSTANCE).build()
-        def sf = new SSLConnectionSocketFactory(
-            sslContext,
-            (String[]) ['TLSv1.2'],
-            (String[]) [cipher],
-            NoopHostnameVerifier.INSTANCE
-        )
-        def client = HttpClients.custom().setSSLSocketFactory(sf).build()
-        def get = new HttpGet("https://localhost:$properties.reposePort")
-
-        when:
-        def response = client.execute(get)
-
-        then:
-        response.getStatusLine().statusCode == 200
+        expect:
+        request('TLSv1.2', cipher) == 200
 
         where:
         cipher << [
@@ -90,19 +79,8 @@ class SSLConfigurationStartup extends ReposeValveTest {
 
     @Unroll
     def "Can't execute a simple request via SSL using #protocol and #cipher"() {
-        given:
-        def sslContext = SSLContexts.custom().loadTrustMaterial(TrustSelfSignedStrategy.INSTANCE).build()
-        def sf = new SSLConnectionSocketFactory(
-            sslContext,
-            (String[]) (protocol ? [protocol] : protocol),
-            (String[]) (cipher ? [cipher] : cipher),
-            NoopHostnameVerifier.INSTANCE
-        )
-        def client = HttpClients.custom().setSSLSocketFactory(sf).build()
-        def get = new HttpGet("https://localhost:$properties.reposePort")
-
         when:
-        client.execute(get)
+        request(protocol, cipher)
 
         then:
         thrown IOException

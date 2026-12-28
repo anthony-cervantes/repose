@@ -34,7 +34,7 @@
 
 - name: Configure the Adoptium repository
   apt_repository:
-    repo: "deb [signed-by=/usr/share/keyrings/adoptium.asc] https://packages.adoptium.net/artifactory/deb {{ ansible_distribution_release }} main"
+    repo: "deb [signed-by=/usr/share/keyrings/adoptium.asc] https://packages.adoptium.net/artifactory/deb {{ ansible_facts.distribution_release }} main"
     filename: adoptium
     state: present
   become: yes

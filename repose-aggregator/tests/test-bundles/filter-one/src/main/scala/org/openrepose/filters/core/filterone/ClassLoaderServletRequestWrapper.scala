@@ -44,7 +44,7 @@ class ClassLoaderServletRequestWrapper(request: HttpServletRequest) extends Http
     println(s"Requesting headers $headerString")
     println("\n\n\n")
     if (StringUtils.startsWith(headerString, "FOO") && super.getHeaders(headerString).hasMoreElements) {
-      Seq(new SimplicityDivine().createBar).toIterator.asJavaEnumeration
+      Iterator.single(new SimplicityDivine().createBar).asJavaEnumeration
     } else {
       super.getHeaders(headerString)
     }

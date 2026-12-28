@@ -54,15 +54,10 @@ An operator configuring this service will interact with the named connection poo
 <2> Whether or not this pool is the default pool for the connection service.
     You must have exactly one pool marked as the default.
     This pool is the one that will be used to make connections to the origin service.
-<3> Amount of time, in milliseconds, to cache the HTTP interaction (i.e., the sending of the request and receiving of the response).
-    While more than one request may be made to the HTTP client at the same time with the same cache key, only one request will be made by the HTTP client at a time per cache key.
-    In effect, this means the first request made to the HTTP client is cached until the HTTP client receives a response, at which point the response is cached (up to the defined TTL).
-    For example, if request A is made to the HTTP client 1 millisecond before request B and both requests have the same cache key, request A will be sent over the wire by the HTTP client, and both requester A and requester B will await the response for request A.
-    Both requester A and requester B will receive the same response once the response for request A is available.
-    If request C is made 250 milliseconds after request B (with the same cache key, within the defined TTL), requester C will immediately receive the response for request A.
-    This is the same response that requester A and requester B received.
-    If request D is made 501 milliseconds after request B (with the same cache key, not within the defined TTL), request D will be sent over the wire by the HTTP client, and requester D will receive a response different from the response received by requesters A, B, and C. +
-    Default: `500`
+<3> How long to keep a completed HTTP response, in milliseconds. The default is `500`.
+    Concurrent callers using the same cache key share one request while it is in progress.
+    The timer starts when the response body is ready. A request that fails before returning a response can be retried immediately.
+    Set `cache.ttl` to `0` to disable this cache.
 <4> Maximum number of connections opened across all endpoints in this connection pool.
     If this is set too high, you may run out of memory. +
     Default: `400`

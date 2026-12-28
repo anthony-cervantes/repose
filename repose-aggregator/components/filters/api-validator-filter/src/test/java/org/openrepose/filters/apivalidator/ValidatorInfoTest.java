@@ -24,6 +24,7 @@ import com.rackspace.com.papi.components.checker.Validator;
 import com.rackspace.com.papi.components.checker.handler.DispatchResultHandler;
 import com.rackspace.com.papi.components.checker.handler.ResultHandler;
 import com.rackspace.com.papi.components.checker.handler.ServletResultHandler;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -61,6 +62,24 @@ public class ValidatorInfoTest {
 
         this.instance = new ValidatorInfo(roles, resource.toExternalForm(), config, null);
         this.instance2 = new ValidatorInfo(roles, resource.toExternalForm(), config, name);
+    }
+
+    @After
+    public void tearDown() {
+        instance.retire();
+        instance2.retire();
+    }
+
+    @Test
+    public void retiringAValidatorShouldRemoveEveryMeterAndPreventRegistrationByOldHandlers() {
+        String scope = "." + instance.getValidator().name() + ".";
+        assertTrue(Validator.metricRegistry().getNames().stream().anyMatch(metric -> metric.contains(scope)));
+
+        instance.retire();
+
+        assertTrue(Validator.metricRegistry().getNames().stream().noneMatch(metric -> metric.contains(scope)));
+        assertFalse(instance.reinitValidator());
+        assertNull(instance.getValidator());
     }
 
     @Test

@@ -21,7 +21,8 @@ package org.openrepose.filters.simplerbac
 
 import java.io.{ByteArrayInputStream, File, IOException, InputStream}
 import java.net.URL
-import java.nio.file.{Files, Path, Paths}
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Paths}
 import java.util.UUID
 import jakarta.inject.{Inject, Named}
 import jakarta.servlet._
@@ -42,7 +43,7 @@ import org.openrepose.filters.simplerbac.config.SimpleRbacConfig
 import org.springframework.beans.factory.annotation.Value
 
 import scala.io.Source
-import scala.util.Try
+import scala.util.{Try, Using}
 
 @Named
 class SimpleRbacFilter @Inject()(configurationService: ConfigurationService,
@@ -56,8 +57,8 @@ class SimpleRbacFilter @Inject()(configurationService: ConfigurationService,
 
   var configurationFile: String = DEFAULT_CONFIG
   var configuration: SimpleRbacConfig = _
-  var initialized = false
-  var validator: Validator = _
+  @volatile var initialized = false
+  @volatile var validator: Validator = _
   val config = new Config
 
   override def init(filterConfig: FilterConfig): Unit = {
@@ -74,17 +75,18 @@ class SimpleRbacFilter @Inject()(configurationService: ConfigurationService,
   }
 
   override def destroy(): Unit = {
-    configurationService.unsubscribeFrom(configurationFile, this)
-    clearValidator()
+    try configurationService.unsubscribeFrom(configurationFile, this)
+    finally replaceValidator(null)
   }
 
   override def doFilter(servletRequest: ServletRequest, servletResponse: ServletResponse, filterChain: FilterChain): Unit = {
-    if (!initialized) {
+    val current = validator
+    if (current == null) {
       logger.error("Filter has not yet initialized... Please check your configuration files and your artifacts directory.")
       servletResponse.asInstanceOf[HttpServletResponse].sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE)
     } else {
       logger.trace("Simple RBAC filter processing request...")
-      validator.validate(
+      current.validate(
         servletRequest.asInstanceOf[HttpServletRequest],
         servletResponse.asInstanceOf[HttpServletResponse],
         filterChain)
@@ -101,37 +103,33 @@ class SimpleRbacFilter @Inject()(configurationService: ConfigurationService,
     config.resultHandler = getHandler
 
     val rbacWadl = Option(configuration.getResources).flatMap { resources =>
-        rbacToWadl(Option(resources.getValue).filter(_.trim.nonEmpty)).orElse(
-          Option(resources.getHref).flatMap { fileName =>
-              rbacToWadl(readResource(
-                configurationService.getResourceResolver.resolve(fileName).newInputStream()
-              ))
-          }
-        )
+      rbacToWadl(Option(resources.getValue).filter(_.trim.nonEmpty)).orElse {
+        Option(resources.getHref).flatMap { fileName =>
+          val source = configurationService.getResourceResolver.resolve(fileName)
+          rbacToWadl(readResource(source.newInputStream()))
+        }
+      }
     }
     rbacWadl.foreach { wadl =>
-        Option(configuration.getWadlOutput).foreach { wadlOutput =>
-            val wadlPath: Path = Paths.get(StringUriUtilities.formatUri(getPath(wadlOutput, configurationRoot))).toAbsolutePath
-            try {
-              if (Files.exists(wadlPath) && Files.isWritable(wadlPath) || !Files.exists(wadlPath) && Files.createFile(wadlPath) != null) {
-                Files.write(wadlPath, wadl.getBytes)
-                logger.debug("Saved WADL to: " + wadlPath)
-              } else {
-                logger.warn("Cannot write to WADL file: " + wadlPath)
-                logger.debug(s"Generated WADL:\n\n$wadl\n")
-              }
-            } catch {
-              case ex: IOException =>
-                logger.warn("Cannot write to WADL file: " + wadlPath, ex)
-                logger.debug(s"Generated WADL:\n\n$wadl\n")
-            }
-           logger.debug(s"Generated WADL:\n\n$wadl\n")
+      Option(configuration.getWadlOutput).foreach { wadlOutput =>
+        val wadlPath = Paths.get(StringUriUtilities.formatUri(getPath(wadlOutput, configurationRoot))).toAbsolutePath
+        try {
+          Files.writeString(wadlPath, wadl)
+          logger.debug("Saved WADL to: " + wadlPath)
+        } catch {
+          case ex: IOException => logger.warn("Cannot write to WADL file: " + wadlPath, ex)
         }
-        initialized = reinitValidator(
-          s"SimpleRbacValidator",
-          new StreamSource(new ByteArrayInputStream(wadl.getBytes), "file://simple-rbac.wadl"),
-          config
-        )
+        logger.debug(s"Generated WADL:\n\n$wadl\n")
+      }
+      val source = new StreamSource(new ByteArrayInputStream(wadl.getBytes(UTF_8)), "file://simple-rbac.wadl")
+      val next = try {
+        Validator("SimpleRbacValidator" + System.currentTimeMillis, source, config)
+      } catch {
+        case e@(_: ValidatorException | _: WADLException) =>
+          logger.warn("Error loading validator for WADL", e)
+          null
+      }
+      replaceValidator(next)
     }
     if (rbacWadl.isEmpty) {
       logger.error("Unable to generate the WADL; check the provided resources.")
@@ -185,7 +183,7 @@ class SimpleRbacFilter @Inject()(configurationService: ConfigurationService,
   }
 
   def readResource(resourceStream: InputStream): Option[String] = {
-    Try(Some(Source.fromInputStream(resourceStream).getLines().mkString("\n"))).getOrElse(None)
+    Using(Source.fromInputStream(resourceStream))(_.getLines().mkString("\n")).toOption
   }
 
   private def rbacToWadl(rbac: Option[String]): Option[String] = {
@@ -220,101 +218,77 @@ class SimpleRbacFilter @Inject()(configurationService: ConfigurationService,
       }
     }
 
-    val parsed = rbac.flatMap { lines =>
-        Some(lines.replaceAll("[\r?\n?]", "\n").split('\n').toList.flatMap(parseLine))
+    val parsed = rbac.map { lines =>
+      lines.replaceAll("[\r?\n?]", "\n").split('\n').toList.flatMap(parseLine)
     }
 
-    parsed.flatMap { values =>
-        val header = s"""<application xmlns="http://wadl.dev.java.net/2009/02"
-                        |             xmlns:xsd="http://www.w3.org/2001/XMLSchema"
-                        |             xmlns:rax="http://docs.rackspace.com/api"
-                        |>
-                        |  <resources base="http://localhost">
-                        |""".stripMargin
-        val tenants = Option(configuration.getTenantsHeaderName) match {
-          case Some(tenantsHeader) =>
-            s""">
-               |        <request>
-               |          <param name="$tenantsHeader"
-               |                 style="header"
-               |                 required="true"
-               |                 type="xsd:string"
-               |                 repeating="true"
-               |                 rax:isTenant="true"/>
-               |        </request>
-               |      </method>""".stripMargin
-          case _ =>
-            "/>"
-        }
+    parsed.map { values =>
+      val header = s"""<application xmlns="http://wadl.dev.java.net/2009/02"
+                      |             xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                      |             xmlns:rax="http://docs.rackspace.com/api"
+                      |>
+                      |  <resources base="http://localhost">
+                      |""".stripMargin
+      val tenants = Option(configuration.getTenantsHeaderName) match {
+        case Some(tenantsHeader) =>
+          s""">
+             |        <request>
+             |          <param name="$tenantsHeader"
+             |                 style="header"
+             |                 required="true"
+             |                 type="xsd:string"
+             |                 repeating="true"
+             |                 rax:isTenant="true"/>
+             |        </request>
+             |      </method>""".stripMargin
+        case _ =>
+          "/>"
+      }
       val resources = values.map { value =>
-          def toParams(resource: Resource) =
-            """\{[^\}]*\}""".r.findAllIn(resource.path).map { param =>
-              val name = param.substring(1, param.length-1)
-              s"""      <param  name="$name" style="template"/>\n"""
-            }.mkString
-          def toMethods(resource: Resource, uuid: UUID) = {
-            val roles = resource.roles.mkString(" ")
-            val raxRoles = roles match {
-              case anyAll if roles.equalsIgnoreCase("ANY") || roles.equalsIgnoreCase("ALL") => ""
-              case _ => s"""rax:roles="$roles""""
-            }
-            resource.methods.map {
-              _ match {
-                case anyAll if anyAll.equalsIgnoreCase("ANY") || anyAll.equalsIgnoreCase("ALL") =>
-                  s"""      <method name="GET"    id="_$uuid-GET"    $raxRoles$tenants
-                     |      <method name="PUT"    id="_$uuid-PUT"    $raxRoles$tenants
-                     |      <method name="POST"   id="_$uuid-POST"   $raxRoles$tenants
-                     |      <method name="DELETE" id="_$uuid-DELETE" $raxRoles$tenants""".stripMargin
-                case method =>
-                  val methodToUpper = (method.toUpperCase+"\"").padTo(7,' ')
-                  s"""      <method name="$methodToUpper id="_$uuid-$methodToUpper $raxRoles$tenants"""
-              }
-            }.mkString("\n")
+        def toParams(resource: Resource) =
+          """\{[^\}]*\}""".r.findAllIn(resource.path).map { param =>
+            val name = param.substring(1, param.length-1)
+            s"""      <param  name="$name" style="template"/>\n"""
+          }.mkString
+        def toMethods(resource: Resource, uuid: UUID) = {
+          val roles = resource.roles.mkString(" ")
+          val raxRoles = roles match {
+            case anyAll if roles.equalsIgnoreCase("ANY") || roles.equalsIgnoreCase("ALL") => ""
+            case _ => s"""rax:roles="$roles""""
           }
-          val path = value.path
-          val uuid = UUID.randomUUID
-          val params = toParams(value)
-          val methods = toMethods(value, uuid)
-          s"""    <resource id="_$uuid" path="$path">
-             |$params$methods
-             |    </resource>""".stripMargin
-        }.mkString("\n")
-        val footer = s"""
-                        |  </resources>
-                        |</application>""".stripMargin
-
-        Some(s"$header$resources$footer")
-    }
-  }
-
-  private def initValidator(name : String, source : javax.xml.transform.Source, config : com.rackspace.com.papi.components.checker.Config): Boolean = {
-    Option(validator) match {
-      case Some(_) => true
-      case _ =>
-        try {
-          logger.debug(s"Calling the validator creation method for $name. From thread {}", Thread.currentThread.getName)
-          validator = Validator.apply(name + System.currentTimeMillis, source, config)
-          true
-        } catch {
-          case e@(_: ValidatorException | _: WADLException) =>
-            logger.warn("Error loading validator for WADL!!! ", e)
-            false
+          resource.methods.map {
+            _ match {
+              case anyAll if anyAll.equalsIgnoreCase("ANY") || anyAll.equalsIgnoreCase("ALL") =>
+                s"""      <method name="GET"    id="_$uuid-GET"    $raxRoles$tenants
+                   |      <method name="PUT"    id="_$uuid-PUT"    $raxRoles$tenants
+                   |      <method name="POST"   id="_$uuid-POST"   $raxRoles$tenants
+                   |      <method name="DELETE" id="_$uuid-DELETE" $raxRoles$tenants""".stripMargin
+              case method =>
+                val methodToUpper = (method.toUpperCase+"\"").padTo(7,' ')
+                s"""      <method name="$methodToUpper id="_$uuid-$methodToUpper $raxRoles$tenants"""
+            }
+          }.mkString("\n")
         }
+        val path = value.path
+        val uuid = UUID.randomUUID
+        val params = toParams(value)
+        val methods = toMethods(value, uuid)
+        s"""    <resource id="_$uuid" path="$path">
+           |$params$methods
+           |    </resource>""".stripMargin
+      }.mkString("\n")
+      val footer = s"""
+                      |  </resources>
+                      |</application>""".stripMargin
+
+      s"$header$resources$footer"
     }
   }
 
-  private def clearValidator() {
-    Option(validator) match {
-      case Some(_) =>
-        logger.debug (s"Destroying: $validator. From thread {}", Thread.currentThread.getName)
-        validator.destroy
-        validator = null
-      case _ =>
-    }
-  }
-
-  private def reinitValidator(name : String, source : javax.xml.transform.Source, config : com.rackspace.com.papi.components.checker.Config): Boolean = {
-    clearValidator()
-    initValidator(name, source, config)
+  private def replaceValidator(next: Validator): Unit = {
+    val previous = validator
+    validator = next
+    initialized = next != null
+    if (previous != null) previous.destroy()
   }
 }

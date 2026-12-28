@@ -19,138 +19,55 @@
  */
 package features.core.tracing
 
-import spock.lang.Tag
-import org.openrepose.commons.utils.io.ObjectSerializer
+import features.services.datastore.DistDatastoreSpec
 import org.openrepose.core.services.datastore.types.StringValue
-import org.openrepose.framework.test.PortFinder
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityService
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
+import org.rackspace.deproxy.Response
+import spock.lang.Tag
 
-/**
- * Specific tests for admin token
- */
 @Tag("scaffold.category.Core")
-class TracingDistDatastoreTest extends ReposeValveTest {
-
-    final ObjectSerializer objectSerializer = new ObjectSerializer(this.getClass().getClassLoader())
-    def static originEndpoint
-    def static identityEndpoint
-
-    def static MockIdentityService fakeIdentityService
-    static def distDatastoreEndpoint
-
-    def setupSpec() {
-
-        deproxy = new Deproxy()
-        int dataStorePort1 = PortFinder.instance.getNextOpenPort()
-        int dataStorePort2 = PortFinder.instance.getNextOpenPort()
-
-        distDatastoreEndpoint = "http://localhost:${dataStorePort1}"
-
-        def params = properties.defaultTemplateParams
-        params += [
-                'datastorePort1': dataStorePort1,
-                'datastorePort2': dataStorePort2
-        ]
-
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/core/tracing", params)
-        repose.configurationProvider.applyConfigs("features/core/tracing/distdatastore", params)
-        reposeLogSearch.cleanLog()
-
-        repose.start([clusterId: "repose", nodeId: "nofilters"])
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityService = new MockIdentityService(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort,
-                'identity service', null, fakeIdentityService.handler)
-
+class TracingDistDatastoreTest extends DistDatastoreSpec {
+    @Override
+    protected void configureDatastore(Map params) {
+        // Enable trace logging, then use the datastore model without an identity filter.
+        repose.configurationProvider.applyConfigs('features/core/tracing', params)
+        super.configureDatastore(params)
     }
 
-    def setup() {
-        waitForHttpClientRequestCacheToClear()
-        fakeIdentityService.resetHandlers()
+    private Response tracedRequest(String method, String objectKey, byte[] body = null) {
+        def traceId = "$method-${UUID.randomUUID()}"
+        def response = request(method, objectKey, body, ['X-TTL': '10', 'X-Trans-Id': traceId])
+        assert reposeLogSearch.awaitByString("Trans-Id:$traceId - .*SERVICING DISTDATASTORE REQUEST\$").size() == 1
+        response
     }
 
-    def "DistDatastore reads the header for tracing logs"() {
+    def "a request without a key still logs its trace ID"() {
+        expect:
+        tracedRequest('GET', '').code == '404'
+    }
+
+    def "PUT, GET and DELETE each log their own trace ID"() {
         given:
-        //Repose is running
+        def body = serializer.writeObject(new StringValue('test data'))
 
         when:
-        //An http request is made to the dist datastore endpoint with a tracing header
-        MessageChain mc = deproxy.makeRequest(
-                url: distDatastoreEndpoint + "/powerapi/dist-datastore/objects/",
-                method: 'GET',
-                headers: [
-                        'X-Trans-Id': "LOLOL"
-                ]
-        )
+        def written = tracedRequest('PUT', key, body)
 
         then:
-        //That header is used in the log output
-        //Don't actually care about the result of the failure
-
-        //Find the GUID out of :  Trans-Id:e6a7f92b-1d22-4f97-8367-7787ccb5f100 - 2015-05-20 12:07:14,045 68669 [qtp172333204-48] DEBUG org.openrepose.filters.clientauth.common.AuthenticationHandler - Uri is /servers/1111/
-        List<String> lines = reposeLogSearch.searchByString("Trans-Id:LOLOL - .*SERVICING DISTDATASTORE REQUEST\$")
-        lines.size() == 1
-    }
-
-    def "DistDatastore service request should be added the tracing header"() {
-        given:
-        //Repose is running
-        def key = UUID.randomUUID().toString()
-        def body = objectSerializer.writeObject(new StringValue("test data"))
+        written.code == '202'
+        written.body == ''
 
         when:
-        //An http request is made to the dist datastore endpoint with a tracing header
-        MessageChain mc = deproxy.makeRequest(
-                url: distDatastoreEndpoint + "/powerapi/dist-datastore/objects/" + key,
-                method: 'PUT',
-                headers: ['X-TTL'     : '10',
-                          'X-Trans-Id': 'test12345'],
-                requestBody: body
-        )
-        List<String> lines = reposeLogSearch.searchByString("Trans-Id:test12345 - .*SERVICING DISTDATASTORE REQUEST\$")
+        def found = tracedRequest('GET', key)
 
-        then: "should report success"
-        mc.receivedResponse.code == "202"
-        mc.receivedResponse.body == ""
-        //mc.sentRequest.headers.contains("x-trans-id")
-        lines.size() == 1
+        then:
+        found.code == '200'
+        found.body == body
 
         when:
-        mc = deproxy.makeRequest(
-                url: distDatastoreEndpoint + "/powerapi/dist-datastore/objects/" + key,
-                method: 'GET',
-                headers: ['X-TTL'     : '10',
-                          'X-Trans-Id': 'test22345'],
-        )
-        lines = reposeLogSearch.searchByString("Trans-Id:test22345 - .*SERVICING DISTDATASTORE REQUEST\$")
+        def deleted = tracedRequest('DELETE', key)
 
-        then: "should report that it is"
-        mc.receivedResponse.code == "200"
-        mc.receivedResponse.body == body
-        //mc.sentRequest.headers.contains("x-trans-id")
-        lines.size() == 1
-
-
-        when: "deleting the object from the datastore"
-        mc = deproxy.makeRequest(
-                url: distDatastoreEndpoint + "/powerapi/dist-datastore/objects/" + key,
-                method: 'DELETE',
-                headers: ['X-TTL'     : '10',
-                          'X-Trans-Id': 'test32345'],
-        )
-        lines = reposeLogSearch.searchByString("Trans-Id:test22345 - .*SERVICING DISTDATASTORE REQUEST\$")
-
-        then: "should report that it was successfully deleted"
-        mc.receivedResponse.code == "204"
-        mc.receivedResponse.body == ""
-        //mc.sentRequest.headers.contains("x-trans-id")
-
-        //Find the GUID out of :  Trans-Id:e6a7f92b-1d22-4f97-8367-7787ccb5f100 - 2015-05-20 12:07:14,045 68669 [qtp172333204-48] DEBUG org.openrepose.filters.clientauth.common.AuthenticationHandler - Uri is /servers/1111/
-        lines.size() == 1
+        then:
+        deleted.code == '204'
+        deleted.body == ''
     }
 }

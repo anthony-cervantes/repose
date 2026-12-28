@@ -24,23 +24,22 @@ import java.util
 import io.opentracing.propagation.TextMap
 import jakarta.servlet.http.HttpServletRequest
 
-import scala.Function.tupled
 import scala.jdk.CollectionConverters._
 
 class HttpRequestCarrier(httpServletRequest: HttpServletRequest) extends TextMap {
 
-  val headers: Map[String, List[String]] = Option(httpServletRequest).map(request =>
-    request.getHeaderNames.asScala
-      .map(headerName => headerName -> request.getHeaders(headerName).asScala.toList)
+  val headers: Map[String, List[String]] =
+    Option(httpServletRequest).flatMap(request => Option(request.getHeaderNames)).iterator
+      .flatMap(_.asScala)
+      .map(name => name -> Option(httpServletRequest.getHeaders(name)).iterator.flatMap(_.asScala).toList)
       .toMap
-  ).getOrElse(Map.empty)
 
-  override def put(key: String, value: String): Unit = ???
+  override def put(key: String, value: String): Unit =
+    throw new UnsupportedOperationException("The request carrier is for extraction only")
 
   override def iterator(): util.Iterator[util.Map.Entry[String, String]] = {
-    headers.toIterator
-      .flatMap(tupled((key, values) => values.map(new util.AbstractMap.SimpleEntry(key, _))))
-      .asJava
-      .asInstanceOf[util.Iterator[util.Map.Entry[String, String]]]
+    headers.iterator.flatMap { case (name, values) =>
+      values.iterator.map[util.Map.Entry[String, String]](new util.AbstractMap.SimpleImmutableEntry(name, _))
+    }.asJava
   }
 }

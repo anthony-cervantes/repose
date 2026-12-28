@@ -18,10 +18,10 @@
 #=_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_=_
 #
 
-- include: delete_server_gatling.yml
+- import_tasks: delete_server_gatling.yml
   tags: [repose, origin]
 
-- include: delete_server_repose.yml
+- import_tasks: delete_server_repose.yml
   tags: [repose, origin]
 
-- include: delete_load_balancer.yml
+- import_tasks: delete_load_balancer.yml

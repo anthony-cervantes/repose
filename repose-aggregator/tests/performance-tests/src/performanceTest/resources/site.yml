@@ -18,5 +18,5 @@
 #=_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_=_
 #
 
-- include: start_test.yml
-- include: stop_test.yml
+- import_playbook: start_test.yml
+- import_playbook: stop_test.yml

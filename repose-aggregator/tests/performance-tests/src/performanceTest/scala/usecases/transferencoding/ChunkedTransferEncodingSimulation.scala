@@ -35,20 +35,7 @@ class ChunkedTransferEncodingSimulation extends AbstractReposeSimulation {
 
   final val BodySize: Int = 10485
 
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .forever {
-      exec(postRequest)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("Chunked Transfer Encoding Test")
-    .forever {
-      exec(postRequest)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("Chunked Transfer Encoding Test")(_.forever(postRequest))
 
   // make a request with chunked content (using the streamBody request body processor)
   def postRequest: HttpRequestBuilder = {

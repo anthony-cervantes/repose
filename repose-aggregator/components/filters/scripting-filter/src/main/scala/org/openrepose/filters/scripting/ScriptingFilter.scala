@@ -44,9 +44,8 @@ class ScriptingFilter @Inject()(configurationService: ConfigurationService)
 
   private final val DefaultConfig = "scripting.cfg.xml"
 
-  private var initialized: Boolean = false
   private var configurationFile: String = _
-  private var scriptRunner: ScriptRunner = _
+  @volatile private var scriptRunner: Option[Bindings => AnyRef] = None
 
   override def init(filterConfig: FilterConfig): Unit = {
     configurationFile = new FilterConfigHelper(filterConfig).getFilterConfig(DefaultConfig)
@@ -65,75 +64,50 @@ class ScriptingFilter @Inject()(configurationService: ConfigurationService)
   }
 
   override def doFilter(servletRequest: ServletRequest, servletResponse: ServletResponse, filterChain: FilterChain): Unit = {
-    if (!isInitialized) {
-      logger.error("Filter has not yet initialized... Please check your configuration files and your artifacts directory.")
-      servletResponse.asInstanceOf[HttpServletResponse].sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE)
-    } else {
-      val wrappedRequest = new HttpServletRequestWrapper(servletRequest.asInstanceOf[HttpServletRequest])
-      val wrappedResponse = new HttpServletResponseWrapper(servletResponse.asInstanceOf[HttpServletResponse],
-        ResponseMode.MUTABLE,
-        ResponseMode.MUTABLE)
+    scriptRunner match {
+      case None =>
+        logger.error("Scripting filter has not received a valid configuration")
+        servletResponse.asInstanceOf[HttpServletResponse].sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE)
+      case Some(run) =>
+        val wrappedRequest = new HttpServletRequestWrapper(servletRequest.asInstanceOf[HttpServletRequest])
+        val wrappedResponse = new HttpServletResponseWrapper(servletResponse.asInstanceOf[HttpServletResponse],
+          ResponseMode.MUTABLE,
+          ResponseMode.MUTABLE)
 
-      val bindings = new SimpleBindings()
-      bindings.put("request", wrappedRequest)
-      bindings.put("response", wrappedResponse)
-      bindings.put("filterChain", filterChain)
+        val bindings = new SimpleBindings()
+        bindings.put("request", wrappedRequest)
+        bindings.put("response", wrappedResponse)
+        bindings.put("filterChain", filterChain)
 
-      logger.debug("Running script")
-      Try(scriptRunner.run(bindings)) match {
-        case Success(_) =>
-          logger.debug("Script Successful")
-          wrappedResponse.commitToResponse()
-        case Failure(e) =>
-          logger.error("Processing failure -- the script threw an Exception", e)
-          servletResponse.asInstanceOf[HttpServletResponse].sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR)
-      }
+        logger.debug("Running script")
+        Try(run(bindings)) match {
+          case Success(_) =>
+            logger.debug("Script Successful")
+            wrappedResponse.commitToResponse()
+          case Failure(e) =>
+            logger.error("Processing failure -- the script threw an Exception", e)
+            servletResponse.asInstanceOf[HttpServletResponse].sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR)
+        }
     }
   }
 
-  override def isInitialized: Boolean = initialized
+  override def isInitialized: Boolean = scriptRunner.isDefined
 
   override def configurationUpdated(configurationObject: ScriptingConfig): Unit = {
-    val scriptEngineManager = new ScriptEngineManager(getClass.getClassLoader)
-
-    scriptRunner = Option(scriptEngineManager.getEngineByName(configurationObject.getLanguage.value())) match {
-      case Some(engine) =>
-        ScriptRunner(configurationObject.getValue, engine)
-      case None =>
-        logger.error(configurationObject.getLanguage.toString + " is not a supported language")
-        throw new UpdateFailedException(configurationObject.getLanguage.toString + " is not a supported language", null)
+    val language = configurationObject.getLanguage.value()
+    val script = configurationObject.getValue
+    val manager = new ScriptEngineManager(getClass.getClassLoader)
+    val run: Bindings => AnyRef = manager.getEngineByName(language) match {
+      case null =>
+        throw new UpdateFailedException(s"$language is not a supported language", null)
+      case engine: Compilable =>
+        val compiled = engine.compile(script)
+        bindings => compiled.eval(bindings)
+      case engine =>
+        bindings => engine.eval(script, bindings)
     }
 
-    initialized = true
+    // Publish a complete runner so a failed reload leaves the previous script active.
+    scriptRunner = Some(run)
   }
-
-  private sealed trait ScriptRunner {
-    def run(bindings: Bindings): AnyRef
-  }
-
-  private class CompiledScriptRunner(compiledScript: CompiledScript) extends ScriptRunner {
-    override def run(bindings: Bindings): AnyRef = {
-      compiledScript.eval(bindings)
-    }
-  }
-
-  private class StringScriptRunner(script: String, scriptEngine: ScriptEngine) extends ScriptRunner {
-    override def run(bindings: Bindings): AnyRef = {
-      scriptEngine.eval(script, bindings)
-    }
-  }
-
-  private object ScriptRunner {
-    def apply(script: String, engine: ScriptEngine): ScriptRunner = {
-      engine match {
-        case c: Compilable =>
-          logger.debug("Creating compiled script runner")
-          new CompiledScriptRunner(c.compile(script))
-        case e =>
-          logger.debug("Creating string script runner")
-          new StringScriptRunner(script, e)
-      }
-    }
-  }
-
 }

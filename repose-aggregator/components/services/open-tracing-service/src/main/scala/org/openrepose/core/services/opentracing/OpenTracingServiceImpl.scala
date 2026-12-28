@@ -83,7 +83,7 @@ class OpenTracingServiceImpl @Inject()(configurationService: ConfigurationServic
 
         logger.debug("Registering the tracer with global tracer")
         reposeTracer.register(configuration.getTracer())
-      case _ =>
+      case null =>
         logger.error("Unsupported tracer specified")
     }
 

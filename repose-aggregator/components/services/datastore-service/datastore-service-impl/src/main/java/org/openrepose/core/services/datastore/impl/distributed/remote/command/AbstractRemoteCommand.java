@@ -35,8 +35,8 @@ public abstract class AbstractRemoteCommand implements RemoteCommand {
 
     private final InetSocketAddress remoteEndpoint;
     private final String cacheObjectKey;
-    private String connPoolId;
-    private boolean useHttps;
+    private final String connPoolId;
+    private final boolean useHttps;
 
     public AbstractRemoteCommand(String cacheObjectKey, InetSocketAddress remoteEndpoint, String connPoolId, boolean useHttps) {
         this.cacheObjectKey = cacheObjectKey;

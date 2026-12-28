@@ -23,7 +23,6 @@ import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
-import spock.lang.Unroll
 
 @Tag("scaffold.category.Core")
 class InvalidURITest extends ReposeValveTest {
@@ -42,17 +41,16 @@ class InvalidURITest extends ReposeValveTest {
 
     }
 
-    @Unroll("when given a uri with invalid characters, Repose should return a 400: #uriSuffixGiven with #method")
-    def "when given a uri with a invalid characters, Repose should return a 400"() {
+    def "reject an invalid URI character #uriSuffixGiven on #method"() {
         when:
         MessageChain messageChain = deproxy.makeRequest(url: reposeEndpoint, path: "/path/" + uriSuffixGiven, method: method)
 
         then:
         messageChain.receivedResponse.code == "400"
-        messageChain.receivedResponse.message == 'Error processing request'
+        messageChain.receivedResponse.message == 'Bad Request'
+        messageChain.handlings.isEmpty()
 
         where:
-        // Deproxy currently does not support non-UTF-8 characters, so only invalid UTF-8 characters are tested
         [uriSuffixGiven, method] <<
                 [['[', ']', '{', '}', '`', '^', '|', '\\', '<', '>'],
                  ["POST", "GET", "PUT", "DELETE", "TRACE", "OPTIONS", "PATCH"]].combinations()

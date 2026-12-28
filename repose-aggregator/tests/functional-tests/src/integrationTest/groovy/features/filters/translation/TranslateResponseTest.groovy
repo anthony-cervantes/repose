@@ -33,28 +33,22 @@ class TranslateResponseTest extends ReposeValveTest {
     def static String xmlRssResponse = "<a>test body</a>"
     def static String invalidXmlResponse = "<a><remove-me>test</remove-me>somebody"
     def static String invalidJsonResponse = "{{'field1': \"value1\", \"field2\": \"value2\"]}"
-    def
     static String xmlResponseWithEntities = "<?xml version=\"1.0\" standalone=\"no\" ?> <!DOCTYPE a [   <!ENTITY c SYSTEM  \"/etc/passwd\"> ]>  <a><remove-me>test</remove-me>&quot;somebody&c;</a>"
-    def
     static String xmlResponseWithExtEntities = "<?xml version=\"1.0\" standalone=\"no\" ?> <!DOCTYPE a [  <!ENTITY license_agreement SYSTEM \"http://www.mydomain.com/license.xml\"> ]>  <a><remove-me>test</remove-me>&quot;somebody&license_agreement;</a>"
-    def
     static String xmlResponseWithXmlBomb = "<?xml version=\"1.0\"?> <!DOCTYPE lolz [   <!ENTITY lol \"lol\">   <!ENTITY lol2 \"&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;\">   <!ENTITY lol3 \"&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;\">   <!ENTITY lol4 \"&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;\">   <!ENTITY lol5 \"&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;\">   <!ENTITY lol6 \"&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;\">   <!ENTITY lol7 \"&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;&lol6;\">   <!ENTITY lol8 \"&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;&lol7;\">   <!ENTITY lol9 \"&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;\"> ]> <lolz>&lol9;</lolz>"
     def static String jsonResponse = "{\"field1\": \"value1\", \"field2\": \"value2\"}"
 
     def static Map acceptXML = ["accept": "application/xml"]
-    def static Map acceptJSON = ["accept": "application/json"]
 
     def static Map contentXML = ["content-type": "application/xml"]
     def static Map contentJSON = ["content-type": "application/json"]
     def static Map contentXMLHTML = ["content-type": "application/xhtml+xml"]
     def static Map contentOther = ["content-type": "application/other"]
-    def static Map acceptRss = ["accept": "application/rss+xml"]
     def
     static ArrayList<String> xmlJSON = ["<json:string name=\"field1\">value1</json:string>", "<json:string name=\"field2\">value2</json:string>"]
     def static String filterChainUnavailable = "filter list not available"
     def static String remove = "remove-me"
     def static String add = "add-me"
-
 
     def String convertStreamToString(byte[] input) {
         return new Scanner(new ByteArrayInputStream(input)).useDelimiter("\\A").next();
@@ -110,7 +104,6 @@ class TranslateResponseTest extends ReposeValveTest {
         contentOther   | jsonResponse               | 200      | [jsonResponse]  | [add]                    | "PUT"
         contentXML     | xmlResponseWithExtEntities | 200      | ["\"somebody"]  | [remove]                 | "POST"
     }
-
 
     def "when translating application/rss+xml response with header translations"() {
 

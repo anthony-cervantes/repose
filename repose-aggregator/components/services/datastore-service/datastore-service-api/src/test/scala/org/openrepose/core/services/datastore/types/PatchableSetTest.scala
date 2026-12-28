@@ -20,45 +20,32 @@
 package org.openrepose.core.services.datastore.types
 
 import org.junit.runner.RunWith
-import org.scalatest.funspec.{AnyFunSpec => FunSpec}
+import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.junit.JUnitRunner
 
-
-/**
-  * Created by adrian on 1/22/16.
-  */
 @RunWith(classOf[JUnitRunner])
-class KeystoneV2FilterCacheInvalidationTest extends FunSpec
-  with Matchers {
-
-  describe("Patch") {
-    it("returns a new set with just the initialized value") {
-      val set = SetPatch("butts").newFromPatch()
-      set.size shouldBe 1
-      set should contain("butts")
-    }
+class PatchableSetTest extends AnyFunSuite with Matchers {
+  test("the first patch creates a set with its value") {
+    SetPatch("token").newFromPatch() shouldBe Set("token")
   }
 
-  describe("PatchableSet Companion object") {
-    it("should return an empty set") {
-      PatchableSet.empty.isEmpty shouldBe true
-    }
-
-    it("should return a set with all the provided items") {
-      val set = PatchableSet(1, 2, 3, 4, 5, 1)
-      set.size shouldBe 5
-      set should contain allOf(1, 2, 3, 4, 5)
-    }
+  test("empty creates an empty set") {
+    PatchableSet.empty[Int] shouldBe empty
   }
 
-  describe("PatchableSet") {
-    it("should add the value from a patch to its set") {
-      val originalSet = PatchableSet.empty[Int]
-      val patchedSet = originalSet.applyPatch(SetPatch(5))
-      originalSet should contain(5)
-      patchedSet should contain(5)
-      originalSet should not be theSameInstanceAs(patchedSet)
-    }
+  test("the constructor keeps each distinct value") {
+    PatchableSet(1, 2, 3, 4, 5, 1) shouldBe Set(1, 2, 3, 4, 5)
+  }
+
+  test("a patch updates the set and returns an independent snapshot") {
+    val original = PatchableSet(1)
+    val snapshot = original.applyPatch(SetPatch(2))
+    original shouldBe Set(1, 2)
+    snapshot should not be theSameInstanceAs(original)
+    original.applyPatch(SetPatch(3))
+    snapshot shouldBe Set(1, 2)
+    snapshot.clear()
+    original shouldBe Set(1, 2, 3)
   }
 }

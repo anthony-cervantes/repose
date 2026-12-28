@@ -75,6 +75,34 @@ public class CyclicByteBufferTest {
         }
 
         @Test
+        public void shouldDrainAnExactlyFullBuffer() throws IOException {
+            buffer = new CyclicByteBuffer(4, false);
+            buffer.put(new byte[]{1, 2, 3, 4});
+            assertEquals(0, buffer.skip(-1));
+            assertEquals(4, buffer.skip(4));
+            assertEquals(0, buffer.available());
+            assertEquals(4, buffer.remaining());
+            assertEquals(-1, buffer.get());
+            buffer.put((byte) 5);
+            assertEquals(5, buffer.get());
+        }
+
+        @Test
+        public void shouldCopyAndGrowAWrappedFullBufferIndependently() throws IOException {
+            buffer = new CyclicByteBuffer(4, true);
+            buffer.put(new byte[]{1, 2, 3, 4});
+            assertEquals(2, buffer.skip(2));
+            buffer.put(new byte[]{5, 6});
+            ByteBuffer copy = buffer.copy();
+            buffer.put((byte) 7);
+            byte[] actual = new byte[5];
+            assertEquals(5, buffer.get(actual));
+            assertArrayEquals(new byte[]{3, 4, 5, 6, 7}, actual);
+            assertEquals(4, copy.get(actual, 1, 4));
+            assertArrayEquals(new byte[]{3, 3, 4, 5, 6}, actual);
+        }
+
+        @Test
         public void shouldWrapSkip() throws IOException {
             buffer = new CyclicByteBuffer(HeapspaceByteArrayProvider.getInstance(), 10, 0, 0, false, false);
             byte[] data = new byte[]{1, 2, 3, 4, 5, 6, 7};

@@ -23,7 +23,6 @@ import java.net.URL
 import org.scalatest.funspec.{AnyFunSpec => FunSpec}
 import org.scalatest.matchers.should.Matchers
 
-import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.{Filter, ServletContext}
 import org.apache.logging.log4j.LogManager
 import org.apache.logging.log4j.core.LoggerContext
@@ -31,24 +30,26 @@ import org.apache.logging.log4j.core.test.appender.ListAppender
 import org.junit.Assert.assertTrue
 import org.junit.runner.RunWith
 import org.mockito.ArgumentMatchers.{any, isA, eq => isEq}
-import org.mockito.Mockito.{never, verify, when}
+import org.mockito.Mockito.{doThrow, never, times, verify, when}
 import org.openrepose.commons.config.manager.UpdateListener
+import org.openrepose.commons.utils.classloader.EarClassLoaderContext
 import org.openrepose.core.Marshaller.systemModelString
 import org.openrepose.core.services.classloader.ClassLoaderManagerService
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.services.deploy.ApplicationDeploymentEvent.APPLICATION_COLLECTION_MODIFIED
-import org.openrepose.core.services.deploy.{ApplicationDeploymentEvent, ArtifactManager}
+import org.openrepose.core.services.deploy.ApplicationDeploymentEvent
 import org.openrepose.core.services.event.EventService
 import org.openrepose.core.services.event.impl.SimpleEvent
-import org.openrepose.core.services.healthcheck.{HealthCheckService, HealthCheckServiceProxy}
+import org.openrepose.core.services.healthcheck.{HealthCheckService, HealthCheckServiceProxy, Severity}
 import org.openrepose.core.services.jmx.ConfigurationInformation
 import org.openrepose.core.systemmodel.config.{SystemModel, TracingHeaderConfig, Filter => FilterConfig}
-import org.openrepose.powerfilter.ReposeFilterLoader.{FilterContext, FilterContextList, FilterContextRegistrar}
+import org.openrepose.powerfilter.ReposeFilterLoader.{ApplicationDeploymentHealthReport, FilterContext, FilterContextList, FilterContextRegistrar}
 import org.openrepose.powerfilter.ReposeFilterLoaderTest._
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
 import org.scalatest.{BeforeAndAfterEach, OptionValues}
 import org.springframework.context.ApplicationContext
+import org.springframework.context.support.AbstractApplicationContext
 
 import scala.jdk.CollectionConverters._
 
@@ -58,10 +59,9 @@ class ReposeFilterLoaderTest extends FunSpec with Matchers with MockitoSugar wit
   var eventService: EventService = _
   var healthCheckService: HealthCheckService = _
   var healthCheckServiceProxy: HealthCheckServiceProxy = _
-  var artifactManager: ArtifactManager = _
+  var artifactManager: ClassLoaderManagerService = _
   var applicationContext: ApplicationContext = _
   var configurationInformation: ConfigurationInformation = _
-  var classLoaderManagerService: ClassLoaderManagerService = _
   var reposeFilterLoader: ReposeFilterLoader = _
   var loggerContext: LoggerContext = _
   var listAppender: ListAppender = _
@@ -72,10 +72,9 @@ class ReposeFilterLoaderTest extends FunSpec with Matchers with MockitoSugar wit
     healthCheckService = mock[HealthCheckService]
     healthCheckServiceProxy = mock[HealthCheckServiceProxy]
     when(healthCheckService.register).thenReturn(healthCheckServiceProxy)
-    artifactManager = mock[ArtifactManager]
+    artifactManager = mock[ClassLoaderManagerService]
     applicationContext = mock[ApplicationContext]
     configurationInformation = mock[ConfigurationInformation]
-    classLoaderManagerService = mock[ClassLoaderManagerService]
 
     reposeFilterLoader = new ReposeFilterLoader(
       NodeId,
@@ -84,8 +83,7 @@ class ReposeFilterLoaderTest extends FunSpec with Matchers with MockitoSugar wit
       healthCheckService,
       artifactManager,
       applicationContext,
-      configurationInformation,
-      classLoaderManagerService)
+      configurationInformation)
 
     loggerContext = LogManager.getContext(false).asInstanceOf[LoggerContext]
     listAppender = loggerContext.getConfiguration.getAppender("List0").asInstanceOf[ListAppender]
@@ -138,22 +136,61 @@ class ReposeFilterLoaderTest extends FunSpec with Matchers with MockitoSugar wit
   }
 
   describe("onEvent") {
-    Seq(
-      ("", true, 1),
-      (" not", false, 0)
-    ).foreach { case (notStr, loaded, len) =>
-      it(s"should$notStr try to update internal configuration if all of the artifacts are$notStr loaded yet") {
-        when(artifactManager.allArtifactsLoaded()).thenReturn(loaded)
-        val artifactName = "stuff"
-        reposeFilterLoader.onEvent(new SimpleEvent(
-          APPLICATION_COLLECTION_MODIFIED,
-          List(artifactName).asJava,
-          mock[EventService]))
+    it("should report duplicate applications until they are removed") {
+      def update(names: String*): Unit =
+        reposeFilterLoader.onEvent(new SimpleEvent(APPLICATION_COLLECTION_MODIFIED, names.asJava, eventService))
 
-        val messageList = listAppender.getEvents.asScala.map(_.getMessage.getFormattedMessage)
-        messageList.filter(_.contains(s"Application that changed: [$artifactName]")) should have length 1
-        messageList.filter(_.contains("Not ready to update yet.")) should have length len
-      }
+      update("one", "two", "two")
+      verify(healthCheckServiceProxy).reportIssue(isEq(ApplicationDeploymentHealthReport), any[String], isEq(Severity.BROKEN))
+      verify(healthCheckServiceProxy, never).resolveIssue(ApplicationDeploymentHealthReport)
+      update("two")
+      verify(healthCheckServiceProxy).resolveIssue(ApplicationDeploymentHealthReport)
+    }
+
+
+    it("should deploy once per snapshot even when the startup notification arrives late") {
+      val initial = systemModelString(SystemModelXml)
+      initial.setFilters(null)
+      val deployment = List(mock[EarClassLoaderContext]).asJava
+      when(artifactManager.getLoadedApplications).thenReturn(deployment)
+      when(artifactManager.allArtifactsLoaded()).thenReturn(true)
+      reposeFilterLoader.configurationUpdated(initial)
+      reposeFilterLoader.setServletContext(mock[ServletContext])
+
+      def notifyDeployment(): Unit =
+        reposeFilterLoader.onEvent(new SimpleEvent(APPLICATION_COLLECTION_MODIFIED, List("app").asJava, eventService))
+
+      notifyDeployment()
+      verify(configurationInformation).updateNodeStatus(NodeId, true)
+
+      when(artifactManager.getLoadedApplications).thenReturn(List(mock[EarClassLoaderContext]).asJava)
+      when(artifactManager.allArtifactsLoaded()).thenReturn(false)
+      notifyDeployment()
+      verify(configurationInformation).updateNodeStatus(NodeId, true)
+
+      when(artifactManager.allArtifactsLoaded()).thenReturn(true)
+      notifyDeployment()
+      notifyDeployment()
+      verify(configurationInformation, times(2)).updateNodeStatus(NodeId, true)
+
+      val replacement = systemModelString(SystemModelXml)
+      replacement.setFilters(null)
+      replacement.setRewriteHostHeader(false)
+      reposeFilterLoader.configurationUpdated(replacement)
+      verify(configurationInformation, times(3)).updateNodeStatus(NodeId, true)
+      reposeFilterLoader.setServletContext(mock[ServletContext])
+      verify(configurationInformation, times(4)).updateNodeStatus(NodeId, true)
+    }
+
+    it("should retry a failed deployment when the same snapshot is reported again") {
+      when(artifactManager.getLoadedApplications).thenReturn(List.empty[EarClassLoaderContext].asJava)
+      when(artifactManager.allArtifactsLoaded()).thenReturn(true)
+      reposeFilterLoader.setServletContext(mock[ServletContext])
+      reposeFilterLoader.configurationUpdated(systemModelString(SystemModelXml))
+      reposeFilterLoader.onEvent(new SimpleEvent(APPLICATION_COLLECTION_MODIFIED, List("app").asJava, eventService))
+
+      verify(configurationInformation, times(2)).updateNodeStatus(NodeId, false)
+      reposeFilterLoader.getFilterContextList shouldBe empty
     }
   }
 
@@ -171,8 +208,18 @@ class ReposeFilterLoaderTest extends FunSpec with Matchers with MockitoSugar wit
       assertTrue("The FilterContextList should be empty.", reposeFilterLoader.getFilterContextList.isEmpty)
     }
 
-    //TODO: can't test this without mocking the entire classloader mechanism :(
-    ignore("should return a populated list if the internals have all been configured") {
+    it("should make a configured chain available until the loader shuts down") {
+      when(artifactManager.allArtifactsLoaded()).thenReturn(true)
+      val systemModel = systemModelString(SystemModelXml)
+      systemModel.setFilters(null)
+      reposeFilterLoader.setServletContext(mock[ServletContext])
+      reposeFilterLoader.configurationUpdated(systemModel)
+
+      val chain = reposeFilterLoader.getFilterContextList.value
+      chain.filterContexts shouldBe empty
+      reposeFilterLoader.destroy()
+      reposeFilterLoader.getFilterContextList shouldBe empty
+      chain.close()
     }
   }
 
@@ -196,83 +243,69 @@ class ReposeFilterLoaderTest extends FunSpec with Matchers with MockitoSugar wit
     }
   }
 
-  describe("Inner Classes") {
-    // These are all initialized for no reason other than to make the compiler happy
-    var filterConfig = new FilterConfig
-    var fooFilter = mock[Filter]
-    var fooFilterContext = FilterContext(fooFilter, filterConfig, (request: HttpServletRequest) => true, null)
-    var filterContextRegistrar = new FilterContextRegistrar(List(fooFilterContext), None)
-
-    def beforeEachInnerClass(): Unit = {
-      filterConfig = new FilterConfig
-      filterConfig.setName("foo")
-      fooFilter = mock[Filter]
-      fooFilterContext = FilterContext(fooFilter, filterConfig, (request: HttpServletRequest) => true, null)
-      filterContextRegistrar = new FilterContextRegistrar(List(fooFilterContext), None)
+  describe("Filter chain lifetime") {
+    def context(name: String): FilterContext = {
+      val config = new FilterConfig
+      config.setName(name)
+      FilterContext(mock[Filter], config, _ => true, mock[AbstractApplicationContext])
     }
 
-    describe("FilterContextList") {
-      describe("close") {
-        it("should release the Filter Context List from the Registrar") {
-          beforeEachInnerClass()
-          filterContextRegistrar = mock[FilterContextRegistrar]
-          val filterContextList = new FilterContextList(filterContextRegistrar, List(fooFilterContext), None)
-          filterContextList.close()
-          verify(filterContextRegistrar).release(isEq(filterContextList))
-        }
-      }
+    it("should release a request through its registrar") {
+      val registrar = mock[FilterContextRegistrar]
+      val request = FilterContextList(registrar, List(context("foo")), None)
+      request.close()
+      verify(registrar).release(request)
     }
 
-    describe("FilterContextRegistrar") {
-      describe("bind") {
-        it("should return a Filter Context List with the filters") {
-          beforeEachInnerClass()
-          val filterContextList = filterContextRegistrar.bind()
-          val filterContextNames = filterContextList.filterContexts.map(_.filterConfig.getName)
-          filterContextNames should contain("foo")
+    it("should keep the filters available between requests and close an unused chain once") {
+      val first = context("foo")
+      val registrar = new FilterContextRegistrar(List(first), None)
+      val request = registrar.bind()
+      request.filterContexts.map(_.filterConfig.getName) shouldBe List("foo")
+      request.close()
+      verify(first.filter, never).destroy()
+
+      registrar.close()
+      registrar.close()
+      intercept[IllegalStateException](registrar.bind())
+      verify(first.filter).destroy()
+      verify(first.appContext).close()
+    }
+
+    it("should wait for every request even if one is released twice") {
+      val first = context("foo")
+      val registrar = new FilterContextRegistrar(List(first), None)
+      val one = registrar.bind()
+      val two = registrar.bind()
+      registrar.close()
+      one.close()
+      one.close()
+      verify(first.filter, never).destroy()
+      two.close()
+      two.close()
+      registrar.close()
+      verify(first.filter).destroy()
+      verify(first.appContext).close()
+    }
+
+    it("should close every initialized filter if a subsequent filter fails to load") {
+      val first = context("first")
+      val second = context("second")
+      val error = new FilterInitializationException("missing filter")
+      doThrow(new IllegalStateException("destroy failed")).when(first.filter).destroy()
+
+      val failure = intercept[FilterInitializationException] {
+        ReposeFilterLoader.initializeFilters(List(first.filterConfig, second.filterConfig, new FilterConfig)) {
+          case config if config eq first.filterConfig => first
+          case config if config eq second.filterConfig => second
+          case _ => throw error
         }
       }
 
-      describe("release") {
-        it("should not destroy the filters if the registrar is not shutting down") {
-          beforeEachInnerClass()
-          val filterContextList = filterContextRegistrar.bind()
-          filterContextRegistrar.release(filterContextList)
-          verify(fooFilter, never).destroy()
-        }
-
-        it("should destroy the filters if all Filter Context Lists are released") {
-          beforeEachInnerClass()
-          val filterContextList = filterContextRegistrar.bind()
-          filterContextRegistrar.close()
-          verify(fooFilter, never).destroy()
-          filterContextRegistrar.release(filterContextList)
-          verify(fooFilter).destroy()
-        }
-      }
-
-      describe("close") {
-        it("should destroy the filters if there there are no bound Filter Context Lists") {
-          beforeEachInnerClass()
-          filterContextRegistrar.close()
-          verify(fooFilter).destroy()
-        }
-
-        it("should not destroy the filters if not all Filter Context Lists are released") {
-          beforeEachInnerClass()
-          val filterContextList = filterContextRegistrar.bind()
-          filterContextRegistrar.close()
-          verify(fooFilter, never).destroy()
-        }
-
-        it("should destroy the filters if all Filter Context Lists are released") {
-          beforeEachInnerClass()
-          val filterContextList = filterContextRegistrar.bind()
-          filterContextRegistrar.release(filterContextList)
-          verify(fooFilter, never).destroy()
-          filterContextRegistrar.close()
-          verify(fooFilter).destroy()
-        }
+      failure shouldBe error
+      List(first, second).foreach { loaded =>
+        verify(loaded.filter).destroy()
+        verify(loaded.appContext).close()
       }
     }
   }

@@ -29,19 +29,9 @@ class URLFail(id : String, label : String, val priority : Long) extends Step(id,
                      resp : CheckerServletResponse,
                      chain : FilterChain,
                      context : StepContext) : Option[Result] = {
-    //
-    //  If there is stuff in the path, then this error is
-    //  applicable. Generate the error, commit the message. No URI
-    //  stuff, then return None.
-    //
-    var result : Option[URLFailResult] = None
-
-    if (context.uriLevel < req.URISegment.length) {
-      val path = (for (i <- 0 until context.uriLevel) yield req.URISegment(i)).foldLeft("")(_ + "/" + _)+"/{"+req.URISegment(context.uriLevel)+"}"
-      val ufr = new URLFailResult("Resource not found: "+path, context, id, priority)
-      result = Some(ufr)
+    req.URISegment.lift(context.uriLevel).map { segment =>
+      val path = s"${req.pathToSegment(context.uriLevel)}/{$segment}"
+      new URLFailResult(s"Resource not found: $path", context, id, priority)
     }
-
-    result
   }
 }

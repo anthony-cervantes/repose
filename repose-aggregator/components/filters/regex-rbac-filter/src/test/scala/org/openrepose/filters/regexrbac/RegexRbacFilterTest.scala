@@ -31,7 +31,7 @@ import org.apache.logging.log4j.core.LoggerContext
 import org.apache.logging.log4j.core.test.appender.ListAppender
 import org.hamcrest.Matchers.{endsWith, hasProperty}
 import org.junit.runner.RunWith
-import org.mockito.ArgumentMatchers.{any, anyString, argThat, same, eq => eql}
+import org.mockito.ArgumentMatchers.{any, anyString, same, eq => eql}
 import org.mockito.Mockito
 import org.mockito.Mockito.{when => whenMock, _}
 import org.openrepose.commons.config.manager.UpdateFailedException
@@ -271,8 +271,6 @@ class RegexRbacFilterTest
     def withOut: Boolean => String = { boolean => if (boolean) "with" else "without" }
 
     def maskedNot: (Boolean, Int, Int) => Int = { (boolean, result, masked) => if (!boolean) result else masked }
-
-    def statusRole: (Int, String) => String = { (status, role) => if (status == SC_OK) role else null }
 
     Seq("GET", "DELETE", "POST", "PUT", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE", "ANY", "ALL").foreach { method =>
       it(s"should support HTTP method $method") {

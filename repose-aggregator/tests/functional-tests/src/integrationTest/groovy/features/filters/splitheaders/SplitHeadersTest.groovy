@@ -49,7 +49,6 @@ class SplitHeadersTest extends ReposeValveTest {
         repose.configurationProvider.applyConfigs("common", params)
         repose.configurationProvider.applyConfigs("features/filters/splitheaders", params)
 
-        repose.enableDebug()
         repose.start(killOthersBeforeStarting: false, waitOnJmxAfterStarting: false)
         repose.waitForNon500FromUrl(url)
     }

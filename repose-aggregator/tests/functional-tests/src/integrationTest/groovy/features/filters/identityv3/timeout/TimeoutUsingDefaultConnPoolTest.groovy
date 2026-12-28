@@ -19,102 +19,11 @@
  */
 package features.filters.identityv3.timeout
 
-import org.joda.time.DateTime
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV3Service
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
 
-import java.util.concurrent.TimeUnit
-
-/**
- * Created by jennyvo on 11/9/15.
- *  When no config pool id in keystone-v3 filter it will use default pool
- */
-@Tag("scaffold.category.Filters")
-class TimeoutUsingDefaultConnPoolTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static MockIdentityV3Service fakeIdentityV3Service
-
+@Tag('scaffold.category.Filters')
+class TimeoutUsingDefaultConnPoolTest extends IdentityV3TimeoutSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-        reposeLogSearch.cleanLog()
-        def params = properties.defaultTemplateParams
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/identityv3", params)
-        repose.configurationProvider.applyConfigs("features/filters/identityv3/timeout", params)
-        repose.configurationProvider.applyConfigs("features/filters/identityv3/timeout/nopool", params)
-        repose.start()
-        waitUntilReadyToServiceRequests('401')
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityV3Service = new MockIdentityV3Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort,
-                'identity service', null, fakeIdentityV3Service.handler)
-    }
-
-    def setup() {
-        fakeIdentityV3Service.resetParameters()
-        fakeIdentityV3Service.resetHandlers()
-    }
-
-    def "Identity V3 HTTP client using connection pool"() {
-        given:
-        def reqDomain = fakeIdentityV3Service.client_domainid
-        def reqUserId = fakeIdentityV3Service.client_userid
-
-        fakeIdentityV3Service.with {
-            client_token = UUID.randomUUID().toString()
-            tokenExpiresAt = DateTime.now().plusDays(1)
-            client_domainid = reqDomain
-            client_userid = reqUserId
-            sleeptime = 28000
-        }
-
-        when: "User passes a request through repose"
-        MessageChain mc = deproxy.makeRequest(
-                url: "$reposeEndpoint/servers/$reqDomain/",
-                method: 'GET',
-                headers: [
-                        'content-type'   : 'application/json',
-                        'X-Subject-Token': fakeIdentityV3Service.client_token,
-                ]
-        )
-
-        then: "Request should pass through"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
-    }
-
-    def "Identity V3 HTTP client using connection pool time out"() {
-        given:
-        def reqDomain = fakeIdentityV3Service.client_domainid
-        def reqUserId = fakeIdentityV3Service.client_userid
-
-        fakeIdentityV3Service.with {
-            client_token = UUID.randomUUID().toString()
-            tokenExpiresAt = DateTime.now().plusDays(1)
-            client_domainid = reqDomain
-            client_userid = reqUserId
-            sleeptime = 32000
-        }
-
-        when: "User passes a request through repose"
-        MessageChain mc = deproxy.makeRequest(
-                url: "$reposeEndpoint/servers/$reqDomain/",
-                method: 'GET',
-                headers: [
-                        'content-type'   : 'application/json',
-                        'X-Subject-Token': fakeIdentityV3Service.client_token,
-                ]
-        )
-
-        then: "Request should not be passed from repose"
-        mc.receivedResponse.code == "500"//HttpServletResponse.SC_GATEWAY_TIMEOUT
-        mc.handlings.size() == 0
-        reposeLogSearch.awaitByString( "OpenStack Identity service could not be reached", 1, 1, TimeUnit.SECONDS)
-        reposeLogSearch.searchByString("NullPointerException").size() == 0
+        startIdentity()
     }
 }

@@ -1,7 +1,6 @@
 apply from: rootProject.file('gradle/xerces-xsd11.gradle')
 
 dependencies {
-    api "org.scala-lang:scala-library"
     api "org.hamcrest:hamcrest"
     api "org.scalatest:scalatest_$scalaMajDotMin"
     api "org.scalatestplus:junit-4-13_$scalaMajDotMin"
@@ -11,9 +10,6 @@ dependencies {
     api("org.mockito:mockito-core")
 
     testImplementation "junit:junit"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
 }
 
 dependencyCheck {

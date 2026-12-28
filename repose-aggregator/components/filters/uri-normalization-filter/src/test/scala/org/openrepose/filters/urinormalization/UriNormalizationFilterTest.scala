@@ -26,10 +26,10 @@ import java.util.Optional
 import jakarta.servlet.http.{HttpServletRequest, HttpServletResponse}
 import jakarta.ws.rs.core.HttpHeaders
 
-import com.codahale.metrics.{Meter, MetricRegistry}
+import com.codahale.metrics.Meter
 import org.junit.runner.RunWith
 import org.mockito.ArgumentMatchers.{any, anyString, same}
-import org.mockito.Mockito.{reset, verify, when}
+import org.mockito.Mockito.{verify, when}
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.services.reporting.metrics.{MetricsService, AggregateMeterFactory}
 import org.openrepose.filters.urinormalization.config._
@@ -38,7 +38,6 @@ import org.scalatestplus.mockito.MockitoSugar
 import org.scalatest.{BeforeAndAfterEach}
 import org.springframework.mock.web.{MockFilterChain, MockFilterConfig, MockHttpServletRequest, MockHttpServletResponse}
 
-import scala.jdk.CollectionConverters._
 
 @RunWith(classOf[JUnitRunner])
 class UriNormalizationFilterTest extends FunSpec with BeforeAndAfterEach with Matchers with MockitoSugar {

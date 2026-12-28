@@ -19,10 +19,14 @@
  */
 package features.services.datastore
 
-import spock.lang.Tag
-import org.openrepose.framework.test.*
+import org.openrepose.framework.test.PortFinder
+import org.openrepose.framework.test.ReposeConfigurationProvider
+import org.openrepose.framework.test.ReposeLogSearch
+import org.openrepose.framework.test.ReposeValveLauncher
+import org.openrepose.framework.test.TestProperties
 import org.rackspace.deproxy.Deproxy
 import spock.lang.Specification
+import spock.lang.Tag
 
 import java.util.concurrent.TimeUnit
 
@@ -33,303 +37,137 @@ import static org.springframework.http.HttpStatus.I_AM_A_TEAPOT
 
 @Tag("scaffold.category.Intense")
 class RemoteDatastoreServiceTest extends Specification {
-
-    ReposeValveLauncher repose1
-    ReposeValveLauncher repose2
-    ReposeValveLauncher remoteDatastore
-
-    Deproxy deproxy
-
-    int repose1Port
-    int repose2Port
-    int reposeRemotePort
-    int datastorePort
-    int targetPort
-
-    String repose1Endpoint
-    String repose2Endpoint
-    String reposeRemoteEndpoint
-
-    ReposeLogSearch repose1LogSearch
-    ReposeLogSearch repose2LogSearch
-    ReposeLogSearch reposeRemoteLogSearch
+    private final Deproxy deproxy = new Deproxy()
+    private final int datastorePort = PortFinder.instance.nextOpenPort
+    private final int targetPort = PortFinder.instance.nextOpenPort
+    private final Map<String, Integer> ports = [:]
+    private final Map<String, ReposeValveLauncher> nodes = [:]
+    private final Map headers = ['X-PP-User': 'user', 'X-PP-Groups': '10_per_hour']
 
     def setup() {
-        repose1Port = PortFinder.instance.getNextOpenPort()
-        repose2Port = PortFinder.instance.getNextOpenPort()
-        reposeRemotePort = PortFinder.instance.getNextOpenPort()
-        datastorePort = PortFinder.instance.getNextOpenPort()
-        targetPort = PortFinder.instance.getNextOpenPort()
-
-        repose1Endpoint = "http://localhost:$repose1Port"
-        repose2Endpoint = "http://localhost:$repose2Port"
-        reposeRemoteEndpoint = "http://localhost:$reposeRemotePort"
-
-        deproxy = new Deproxy()
         deproxy.addEndpoint(targetPort, 'origin service')
     }
 
     def cleanup() {
-        deproxy?.shutdown()
-        repose1?.stop()
-        repose2?.stop()
-        remoteDatastore?.stop()
+        try {
+            nodes.values().each { it.stop() }
+        } finally {
+            deproxy.shutdown()
+        }
     }
 
-    static def startRepose(String subName, int reposePort, int targetPort, int datastorePort, boolean client) {
-        def testProperties = new TestProperties(RemoteDatastoreServiceTest.canonicalName.replace('.', '/') + "/$subName")
-        testProperties.setReposePort(reposePort)
-        testProperties.setTargetPort(targetPort)
+    private void startNodes(String... names) {
+        // Launch the processes together, then wait for every node's filter chain.
+        def logs = names.collect { name ->
+            def properties = new TestProperties(RemoteDatastoreServiceTest.name.replace('.', '/') + "/$name")
+            properties.reposePort = ports.computeIfAbsent(name) { PortFinder.instance.nextOpenPort }
+            properties.targetPort = targetPort
+            def provider = new ReposeConfigurationProvider(properties)
+            def log = new ReposeLogSearch(properties.logFile)
+            log.cleanLog()
 
-        def reposeConfigProvider = new ReposeConfigurationProvider(testProperties)
-        def reposeValveLauncher = new ReposeValveLauncher(reposeConfigProvider, testProperties)
-        reposeValveLauncher.enableDebug()
+            def type = name == 'remote' ? 'datastore' : 'client'
+            def params = properties.defaultTemplateParams + [datastorePort: datastorePort]
+            provider.cleanConfigDirectory()
+            provider.applyConfigs('common', params)
+            provider.applyConfigs("features/services/datastore/remote/$type", params)
 
-        def reposeLogSearch = new ReposeLogSearch(testProperties.getLogFile())
-        reposeLogSearch.cleanLog()
-
-        def type = client ? "client" : "datastore"
-        def params = testProperties.getDefaultTemplateParams() + [datastorePort: datastorePort]
-        reposeValveLauncher.configurationProvider.cleanConfigDirectory()
-        reposeValveLauncher.configurationProvider.applyConfigs("common", params)
-        reposeValveLauncher.configurationProvider.applyConfigs("features/services/datastore/remote", params)
-        reposeValveLauncher.configurationProvider.applyConfigs("features/services/datastore/remote/$type", params)
-
-        reposeValveLauncher.start(false, false, type)
-
-        return [reposeValveLauncher, reposeLogSearch]
+            def node = new ReposeValveLauncher(provider, properties)
+            nodes[name] = node
+            node.start(false, false, type)
+            log
+        }
+        logs.each { it.awaitByString('Repose ready', 1, MAX_STARTUP_TIME, TimeUnit.SECONDS) }
     }
 
-    static def waitUntilReadyToServiceRequests(ReposeLogSearch reposeLogSearch) {
-        reposeLogSearch.awaitByString("Repose ready", 1, MAX_STARTUP_TIME, TimeUnit.SECONDS)
+    private void stopNode(String name) {
+        nodes[name].stop()
+        nodes.remove(name)
     }
 
-    def "When a limit has not been reached, request should pass"() {
-        given: "three Repose instances are started, two to handle traffic, one to act as the remote datastore"
-        (remoteDatastore, reposeRemoteLogSearch) =
-            startRepose('remote', reposeRemotePort, targetPort, datastorePort, false)
-        (repose1, repose1LogSearch) = startRepose('repose1', repose1Port, targetPort, datastorePort, true)
-        (repose2, repose2LogSearch) = startRepose('repose2', repose2Port, targetPort, datastorePort, true)
-
-        and: "they are ready to service requests"
-        waitUntilReadyToServiceRequests(reposeRemoteLogSearch)
-        waitUntilReadyToServiceRequests(repose1LogSearch)
-        waitUntilReadyToServiceRequests(repose2LogSearch)
-
-        and: "the rate-limit has not been reached"
-        def headers = ["X-PP-User": "user", "X-PP-Groups": "group"]
-
-        when: "the user sends 10 requests total (5 to each Repose instance)"
-        def manyMessageChains1 = (1..5).collect { deproxy.makeRequest(url: repose1Endpoint, headers: headers) }
-        def manyMessageChains2 = (1..5).collect { deproxy.makeRequest(url: repose2Endpoint, headers: headers) }
-
-        then: "the requests are not rate-limited and pass to the origin service"
-        manyMessageChains1.every { it.receivedResponse.code as Integer == SC_OK }
-        manyMessageChains2.every { it.receivedResponse.code as Integer == SC_OK }
-        manyMessageChains1.every { it.handlings.size() == 1 }
-        manyMessageChains2.every { it.handlings.size() == 1 }
-
-        when: "the user sends their request after the rate-limit has been reached"
-        def messageChain1 = deproxy.makeRequest(url: repose1Endpoint, headers: headers)
-        def messageChain2 = deproxy.makeRequest(url: repose2Endpoint, headers: headers)
-
-        then: "the requests are rate-limited"
-        messageChain1.receivedResponse.code as Integer == SC_REQUEST_ENTITY_TOO_LARGE
-        messageChain2.receivedResponse.code as Integer == SC_REQUEST_ENTITY_TOO_LARGE
-
-        and: "the requests do not pass to the origin service"
-        messageChain1.handlings.size() == 0
-        messageChain2.handlings.size() == 0
+    private void verifyRequests(String name, int count, int status = SC_OK) {
+        count.times {
+            def chain = deproxy.makeRequest(url: "http://localhost:${ports[name]}", headers: headers)
+            assert chain.receivedResponse.code as int == status
+            assert chain.handlings.size() == (status == SC_OK ? 1 : 0)
+        }
     }
 
-    def "Rate limits survive Repose swap outs if the remote datastore remains running"() {
-        given: "the remote datastore and a Repose instance are started"
-        (repose1, repose1LogSearch) = startRepose('repose1', repose1Port, targetPort, datastorePort, true)
-        (remoteDatastore, reposeRemoteLogSearch) =
-            startRepose('remote', reposeRemotePort, targetPort, datastorePort, false)
-
-        and: "they are ready to service requests"
-        waitUntilReadyToServiceRequests(repose1LogSearch)
-        waitUntilReadyToServiceRequests(reposeRemoteLogSearch)
-
-        and: "requests will be made using the rate limiting group allowing 10 requests per hour"
-        def headers = ["X-PP-User": "user", "X-PP-Groups": "10_per_hour"]
-
-        when: "the user sends 10 requests to the Repose instance that is running"
-        def messageChains = (1..10).collect { deproxy.makeRequest(url: repose1Endpoint, headers: headers) }
-
-        then: "all 10 requests are successful"
-        messageChains.every { it.receivedResponse.code as Integer == SC_OK }
-        messageChains.every { it.handlings.size() == 1 }
-
-        when: "the Repose instance is stopped"
-        repose1.stop()
-
-        and: "another Repose instance is started and is ready to service requests"
-        (repose2, repose2LogSearch) = startRepose('repose2', repose2Port, targetPort, datastorePort, true)
-        waitUntilReadyToServiceRequests(repose2LogSearch)
-
-        and: "the user sends their request to the new Repose instance that is running after the rate-limit has been reached"
-        def messageChain = deproxy.makeRequest(url: repose2Endpoint, headers: headers)
-
-        then: "the request is rate-limited"
-        messageChain.receivedResponse.code as Integer == SC_REQUEST_ENTITY_TOO_LARGE
-
-        and: "the request does not pass to the origin service"
-        messageChain.handlings.size() == 0
+    private void verifySharedLimit() {
+        verifyRequests('repose1', 5)
+        verifyRequests('repose2', 5)
+        verifyRequests('repose1', 1, SC_REQUEST_ENTITY_TOO_LARGE)
+        verifyRequests('repose2', 1, SC_REQUEST_ENTITY_TOO_LARGE)
     }
 
-    def "Repose instances should reconnect to the remote datastore when the remote datastore is restarted"() {
-        given: "three Repose instances are started, two to handle traffic, one to act as the remote datastore"
-        (repose1, repose1LogSearch) = startRepose('repose1', repose1Port, targetPort, datastorePort, true)
-        (repose2, repose2LogSearch) = startRepose('repose2', repose2Port, targetPort, datastorePort, true)
-        (remoteDatastore, reposeRemoteLogSearch) =
-            startRepose('remote', reposeRemotePort, targetPort, datastorePort, false)
-
-        and: "they are ready to service requests"
-        waitUntilReadyToServiceRequests(repose1LogSearch)
-        waitUntilReadyToServiceRequests(repose2LogSearch)
-        waitUntilReadyToServiceRequests(reposeRemoteLogSearch)
-
-        and: "requests will be made using the rate limiting group allowing 10 requests per hour"
-        def headers = ["X-PP-User": "user", "X-PP-Groups": "10_per_hour"]
-
-        when: "the user sends a request to each Repose instance"
-        def singleMessageChain1 = deproxy.makeRequest(url: repose1Endpoint, headers: headers)
-        def singleMessageChain2 = deproxy.makeRequest(url: repose2Endpoint, headers: headers)
-
-        then: "the requests are not rate-limited and pass to the origin service"
-        singleMessageChain1.receivedResponse.code as Integer == SC_OK
-        singleMessageChain2.receivedResponse.code as Integer == SC_OK
-        singleMessageChain1.handlings.size() == 1
-        singleMessageChain2.handlings.size() == 1
-
-        when: "the remote datastore is stopped"
-        remoteDatastore.stop()
-
-        and: "the user sends 10 requests to each Repose instance"
-        def manyMessageChains1 = (1..10).collect { deproxy.makeRequest(url: repose1Endpoint, headers: headers) }
-        def manyMessageChains2 = (1..10).collect { deproxy.makeRequest(url: repose2Endpoint, headers: headers) }
-
-        then: "all 20 requests are successful since they should be using their local datastore now"
-        manyMessageChains1.every { it.receivedResponse.code as Integer == SC_OK }
-        manyMessageChains2.every { it.receivedResponse.code as Integer == SC_OK }
-        manyMessageChains1.every { it.handlings.size() == 1 }
-        manyMessageChains2.every { it.handlings.size() == 1 }
-
-        when: "the remote datastore is started again and is ready to service requests"
-        (remoteDatastore, reposeRemoteLogSearch) =
-            startRepose('remote', reposeRemotePort, targetPort, datastorePort, false)
-        waitUntilReadyToServiceRequests(reposeRemoteLogSearch)
-
-        and: "the user sends 10 requests total (5 to each Repose instance)"
-        manyMessageChains1 = (1..5).collect { deproxy.makeRequest(url: repose1Endpoint, headers: headers) }
-        manyMessageChains2 = (1..5).collect { deproxy.makeRequest(url: repose2Endpoint, headers: headers) }
-
-        then: "all 10 requests are successful since they should be using the remote datastore again"
-        manyMessageChains1.every { it.receivedResponse.code as Integer == SC_OK }
-        manyMessageChains2.every { it.receivedResponse.code as Integer == SC_OK }
-        manyMessageChains1.every { it.handlings.size() == 1 }
-        manyMessageChains2.every { it.handlings.size() == 1 }
-
-        when: "the user sends a request after the rate-limit has been reached"
-        singleMessageChain1 = deproxy.makeRequest(url: repose1Endpoint, headers: headers)
-        singleMessageChain2 = deproxy.makeRequest(url: repose2Endpoint, headers: headers)
-
-        then: "the request is rate-limited"
-        singleMessageChain1.receivedResponse.code as Integer == SC_REQUEST_ENTITY_TOO_LARGE
-        singleMessageChain2.receivedResponse.code as Integer == SC_REQUEST_ENTITY_TOO_LARGE
-
-        and: "the request does not pass to the origin service"
-        singleMessageChain1.handlings.size() == 0
-        singleMessageChain2.handlings.size() == 0
+    private void verifyLocalLimits() {
+        verifyRequests('repose1', 10)
+        verifyRequests('repose2', 10)
     }
 
-    def "Repose instances should continue rate limiting (with reset limits) using a local cache when the remote datastore goes down"() {
-        given: "three Repose instances are started, two to handle traffic, one to act as the remote datastore"
-        (repose1, repose1LogSearch) = startRepose('repose1', repose1Port, targetPort, datastorePort, true)
-        (repose2, repose2LogSearch) = startRepose('repose2', repose2Port, targetPort, datastorePort, true)
-        (remoteDatastore, reposeRemoteLogSearch) =
-            startRepose('remote', reposeRemotePort, targetPort, datastorePort, false)
+    def "both clients count towards the same default rate limit"() {
+        given:
+        startNodes('remote', 'repose1', 'repose2')
+        headers['X-PP-Groups'] = 'group'
 
-        and: "they are ready to service requests"
-        waitUntilReadyToServiceRequests(repose1LogSearch)
-        waitUntilReadyToServiceRequests(repose2LogSearch)
-        waitUntilReadyToServiceRequests(reposeRemoteLogSearch)
-
-        and: "requests will be made using the rate limiting group allowing 10 requests per hour"
-        def headers = ["X-PP-User": "user", "X-PP-Groups": "10_per_hour"]
-
-        when: "the user sends a request to each Repose instance"
-        def singleMessageChain1 = deproxy.makeRequest(url: repose1Endpoint, headers: headers)
-        def singleMessageChain2 = deproxy.makeRequest(url: repose2Endpoint, headers: headers)
-
-        then: "the requests are not rate-limited and pass to the origin service"
-        singleMessageChain1.receivedResponse.code as Integer == SC_OK
-        singleMessageChain2.receivedResponse.code as Integer == SC_OK
-        singleMessageChain1.handlings.size() == 1
-        singleMessageChain2.handlings.size() == 1
-
-        when: "the remote datastore is stopped"
-        remoteDatastore.stop()
-
-        and: "the user sends 10 requests to each Repose instance"
-        def manyMessageChains1 = (1..10).collect { deproxy.makeRequest(url: repose1Endpoint, headers: headers) }
-        def manyMessageChains2 = (1..10).collect { deproxy.makeRequest(url: repose2Endpoint, headers: headers) }
-
-        then: "all 20 requests are successful since they should be using their local datastore now"
-        manyMessageChains1.every { it.receivedResponse.code as Integer == SC_OK }
-        manyMessageChains2.every { it.receivedResponse.code as Integer == SC_OK }
-        manyMessageChains1.every { it.handlings.size() == 1 }
-        manyMessageChains2.every { it.handlings.size() == 1 }
-
-        when: "the user sends their request after the rate-limit has been reached"
-        singleMessageChain1 = deproxy.makeRequest(url: repose1Endpoint, headers: headers)
-        singleMessageChain2 = deproxy.makeRequest(url: repose2Endpoint, headers: headers)
-
-        then: "the requests are rate-limited"
-        singleMessageChain1.receivedResponse.code as Integer == SC_REQUEST_ENTITY_TOO_LARGE
-        singleMessageChain2.receivedResponse.code as Integer == SC_REQUEST_ENTITY_TOO_LARGE
-
-        and: "the requests do not pass to the origin service"
-        singleMessageChain1.handlings.size() == 0
-        singleMessageChain2.handlings.size() == 0
+        expect:
+        verifySharedLimit()
     }
 
-    def "Remote Datastore can be configured to not allow traffic to the origin service which would bypass rate limiting"() {
-        given: "three Repose instances are started, two to handle traffic, one to act as the remote datastore"
-        (repose1, repose1LogSearch) = startRepose('repose1', repose1Port, targetPort, datastorePort, true)
-        (repose2, repose2LogSearch) = startRepose('repose2', repose2Port, targetPort, datastorePort, true)
-        (remoteDatastore, reposeRemoteLogSearch) =
-            startRepose('remote', reposeRemotePort, targetPort, datastorePort, false)
+    def "rate limits survive client replacement while the datastore remains running"() {
+        given:
+        startNodes('repose1', 'remote')
+        verifyRequests('repose1', 10)
 
-        and: "they are ready to service requests"
-        waitUntilReadyToServiceRequests(repose1LogSearch)
-        waitUntilReadyToServiceRequests(repose2LogSearch)
-        waitUntilReadyToServiceRequests(reposeRemoteLogSearch)
+        when:
+        stopNode('repose1')
+        startNodes('repose2')
 
-        and: "requests will be made using the rate limiting group allowing 10 requests per hour"
-        def headers = ["X-PP-User": "user", "X-PP-Groups": "10_per_hour"]
+        then:
+        verifyRequests('repose2', 1, SC_REQUEST_ENTITY_TOO_LARGE)
+    }
 
-        when: "the user sends a request to the first Repose instance"
-        def messageChain = deproxy.makeRequest(url: repose1Endpoint, headers: headers)
+    def "clients reconnect after the remote datastore restarts"() {
+        given:
+        startNodes('repose1', 'repose2', 'remote')
+        verifyRequests('repose1', 1)
+        verifyRequests('repose2', 1)
 
-        then: "the request is not rate-limited and passes to the origin service"
-        messageChain.receivedResponse.code as Integer == SC_OK
-        messageChain.handlings.size() == 1
+        when:
+        stopNode('remote')
 
-        when: "the user sends a request to the second Repose instance"
-        messageChain = deproxy.makeRequest(url: repose2Endpoint, headers: headers)
+        then:
+        verifyLocalLimits()
 
-        then: "the request is not rate-limited and passes to the origin service"
-        messageChain.receivedResponse.code as Integer == SC_OK
-        messageChain.handlings.size() == 1
+        when:
+        startNodes('remote')
 
-        when: "the user sends a request to the remote datastore Repose instance"
-        messageChain = deproxy.makeRequest(url: reposeRemoteEndpoint, headers: headers)
+        then:
+        verifySharedLimit()
+    }
 
-        then: "the request fails with the configured status code and does not get to the origin service"
-        messageChain.receivedResponse.code as Integer == I_AM_A_TEAPOT.value()
-        messageChain.handlings.size() == 0
+    def "clients enforce independent fresh limits during a datastore outage"() {
+        given:
+        startNodes('repose1', 'repose2', 'remote')
+        verifyRequests('repose1', 1)
+        verifyRequests('repose2', 1)
+
+        when:
+        stopNode('remote')
+
+        then:
+        verifyLocalLimits()
+        verifyRequests('repose1', 1, SC_REQUEST_ENTITY_TOO_LARGE)
+        verifyRequests('repose2', 1, SC_REQUEST_ENTITY_TOO_LARGE)
+    }
+
+    def "the datastore rejects requests that bypass the rate limiting clients"() {
+        given:
+        startNodes('remote', 'repose1', 'repose2')
+
+        expect:
+        verifyRequests('repose1', 1)
+        verifyRequests('repose2', 1)
+        verifyRequests('remote', 1, I_AM_A_TEAPOT.value())
     }
 }

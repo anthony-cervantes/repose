@@ -21,10 +21,6 @@
 package features.filters.valkyrie
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockIdentityV2Service
-import org.openrepose.framework.test.mocks.MockValkyrie
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
 import spock.lang.Unroll
 
@@ -33,34 +29,9 @@ import spock.lang.Unroll
   Basically a copy of BasicValkyrieTest where the config contains no username or password headers.
  */
 @Tag("scaffold.category.Filters")
-class BasicValkyrieAuthTokenOnlyTest extends ReposeValveTest {
-    def static originEndpoint
-    def static identityEndpoint
-    def static valkyrieEndpoint
-
-    def static MockIdentityV2Service fakeIdentityService
-    def static MockValkyrie fakeValkyrie
-    def static Map params = [:]
-
-    def static random = new Random()
-
+class BasicValkyrieAuthTokenOnlyTest extends ValkyrieSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-
-        params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params);
-        repose.configurationProvider.applyConfigs("features/filters/valkyrie/authtokenonly", params);
-
-        repose.start()
-
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
-        fakeIdentityService = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(properties.identityPort, 'identity service', null, fakeIdentityService.handler)
-        fakeIdentityService.checkTokenValid = true
-
-        fakeValkyrie = new MockValkyrie(properties.valkyriePort)
-        valkyrieEndpoint = deproxy.addEndpoint(properties.valkyriePort, 'valkyrie service', null, fakeValkyrie.handler)
+        startValkyrie('valkyrie/authtokenonly')
     }
 
     def setup() {
@@ -100,7 +71,6 @@ class BasicValkyrieAuthTokenOnlyTest extends ReposeValveTest {
             e -> assert e.request.headers.contains("x-trans-id")
         }
 
-
         where:
         validAuth       | requestedAuth       | responseCode
         "A21TH7"        | "A21TH7"            | "200"
@@ -109,9 +79,5 @@ class BasicValkyrieAuthTokenOnlyTest extends ReposeValveTest {
         "ABBBTEST"      | "ABBBTEST"          | "200"
         "RESPONSEA"     | "RESPONSEB"         | "403"
 
-    }
-
-    def String randomTenant() {
-        "hybrid:" + random.nextInt()
     }
 }

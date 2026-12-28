@@ -1,10 +1,9 @@
-import org.apache.tools.ant.filters.ReplaceTokens
-
-testSets {
-    performanceTest
+// Gatling runs the packaged simulations on the load generator.
+sourceSets {
+    performanceTest {
+        resources.exclude '**/node_modules/**', '**/__pycache__/**', '**/*.pyc'
+    }
 }
-
-sourceSets.performanceTest.resources.exclude '**/node_modules/**', '**/__pycache__/**', '**/*.pyc'
 
 configurations {
     gatlingRuntime {
@@ -13,11 +12,7 @@ configurations {
 }
 
 dependencies {
-    //todo: not certain why this was neccessary, but it lets things compile
-    testCompileOnly 'org.scala-lang:scala-library:2.13.18'
-
     performanceTestImplementation project(':repose-aggregator:tests:performance-test-framework')
-    performanceTestCompileOnly 'org.scala-lang:scala-library:2.13.18'
     performanceTestCompileOnly 'io.gatling:gatling-core'
     performanceTestCompileOnly 'io.gatling:gatling-http'
 
@@ -33,18 +28,12 @@ license {
     exclude "**/*.xsl"
 }
 
-processPerformanceTestResources {
-    //INFO: We'd like to use the more standard gradle 'expand( docsHome: docsHome)',
-    // however it chokes pretty hard on the regexs we sprinkle into our xml specifically the `\`.
-    // Instead I've elected to use ant based filtering.
-    filter(ReplaceTokens, tokens: [gatlingVersion: versionProperties.get('gatlingVersion')])
-}
-
-tasks.named('performanceTestJar', Jar) {
+def performanceTestJar = tasks.register('performanceTestJar', Jar) {
     archiveClassifier = 'performance-tests'
+    from sourceSets.performanceTest.output
 }
 
-task buildAnsibleDirectory(type: Copy, dependsOn: ["processPerformanceTestResources", "performanceTestJar"]) {
+task buildAnsibleDirectory(type: Sync, dependsOn: ["processPerformanceTestResources", "performanceTestJar"]) {
     into "$buildDir/ansible_root"
 
     from(processPerformanceTestResources.outputs)
@@ -55,13 +44,7 @@ task buildAnsibleDirectory(type: Copy, dependsOn: ["processPerformanceTestResour
     from(performanceTestJar) {
         into "/roles/gatling/files/libs"
     }
-
-    from(rootProject.file('repose-aggregator/tests/release-verification/src/scripts/node_install.sh')) {
-        into '/roles/repose/files'
-    }
 }
-
-// todo: do not produce (or at least, do not publish) any artifacts for this project
 
 dependencyCheck {
     skip = true

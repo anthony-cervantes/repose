@@ -19,93 +19,93 @@
  */
 package org.openrepose.core.services.httpclient
 
+import java.util.concurrent.{ExecutionException, Future, FutureTask}
+
 import com.google.common.cache.{Cache, CacheBuilder}
 import com.typesafe.scalalogging.StrictLogging
 import org.apache.http._
-import org.apache.http.client.entity.EntityBuilder
 import org.apache.http.client.methods.CloseableHttpResponse
 import org.apache.http.conn.ClientConnectionManager
-import org.apache.http.entity.ContentType
+import org.apache.http.entity.ByteArrayEntity
 import org.apache.http.impl.client.CloseableHttpClient
 import org.apache.http.params.HttpParams
 import org.apache.http.protocol.HttpContext
 import org.apache.http.util.EntityUtils
 
+import scala.collection.mutable
 import scala.concurrent.duration.Duration
-import scala.concurrent.{Await, Promise}
+import scala.util.Try
+import scala.util.control.NonFatal
 
 /**
-  * Adds caching functionality to a [[CloseableHttpClient]].
-  * This is accomplished by following the decorator pattern and delegating to a wrapped [[CloseableHttpClient]].
-  *
-  * The magnitude of the [[cacheDuration]] must be greater than or equal to zero.
-  * If the magnitude of the [[cacheDuration]] is zero, the cache will not be populated.
-  *
-  * @param httpClient    the [[CloseableHttpClient]] to delegate non-caching responsibilities to
-  * @param cacheDuration the [[Duration]] for which to cache a [[Promise]] of a [[CloseableHttpClient]]
+  * Shares in-flight requests by key and caches completed responses for the configured duration.
+  * A forced refresh takes precedence over an older load. A duration of zero disables caching.
   */
 class CachingHttpClient(httpClient: CloseableHttpClient, cacheDuration: Duration)
   extends CloseableHttpClient with StrictLogging {
 
-  private val futureResponseCache: Cache[String, Promise[CloseableHttpResponse]] = CacheBuilder.newBuilder()
-    .expireAfterWrite(cacheDuration.length, cacheDuration.unit)
+  private val pending = mutable.Map.empty[String, FutureTask[CloseableHttpResponse]]
+  private val responses: Cache[String, CloseableHttpResponse] = CacheBuilder.newBuilder()
+    .expireAfterWrite(java.time.Duration.ofNanos(cacheDuration.toNanos))
     .build()
 
   override protected def doExecute(target: HttpHost, request: HttpRequest, context: HttpContext): CloseableHttpResponse = {
-    // Read the cache configuration from the context and assign defaults to missing attributes
-    val cachingContext = Option(context).map(CachingHttpClientContext.adapt).getOrElse(CachingHttpClientContext.create())
-    val cacheKey = Option(cachingContext.getCacheKey)
-    val useCache = Option(cachingContext.getUseCache).forall(Boolean2boolean)
-    val forceRefresh = Option(cachingContext.getForceRefreshCache).exists(Boolean2boolean)
+    val settings = Option(context).map(CachingHttpClientContext.adapt).getOrElse(CachingHttpClientContext.create())
+    val useCache = settings.getUseCache != java.lang.Boolean.FALSE
+    val forceRefresh = settings.getForceRefreshCache == java.lang.Boolean.TRUE
 
-    // Create a new Promise of a response
-    val newPromise = Promise[CloseableHttpResponse]()
+    def fetch(): CloseableHttpResponse = makeRepeatable(httpClient.execute(target, request, context))
 
-    // Handle caching
-    val responsePromise = cacheKey match {
-      case Some(key) if forceRefresh =>
-        // Do not check the cache, but do refresh the cache value
-        logger.debug("Populating cache for request with key {} to {}", key, target)
-        futureResponseCache.put(key, newPromise)
-        newPromise
-      case Some(key) if useCache =>
-        // Check the cache and return the cached value if present, otherwise populate the value
-        logger.debug("Checking cache for request with key {} to {}", key, target)
-        futureResponseCache.get(key, () => {
-          logger.debug("Cache miss, populating cache for request with key {} to {}", key, target)
-          newPromise
-        })
-      case None if useCache || forceRefresh =>
-        // Cache should be used, but no key was provided -- log the error and process the request
-        logger.error("Cache key not provided, cache cannot be used for request to {}", target)
-        newPromise
+    Option(settings.getCacheKey) match {
+      case Some(key) if (useCache || forceRefresh) && cacheDuration != Duration.Zero =>
+        cached(key, forceRefresh)(fetch())
       case _ =>
-        // No caching behavior desired
-        logger.debug("Cache not being used for request to {}", target)
-        newPromise
+        if (settings.getCacheKey == null && (useCache || forceRefresh)) {
+          logger.error("Cache key not provided, cache cannot be used for request to {}", target)
+        }
+        fetch()
+    }
+  }
+
+  private def cached(key: String, refresh: Boolean)(fetch: => CloseableHttpResponse): CloseableHttpResponse = {
+    // Only the handoff between pending and completed responses needs the lock. Never hold it during I/O.
+    val (task, owner) = pending.synchronized {
+      if (refresh) {
+        pending.remove(key)
+        responses.invalidate(key)
+      }
+      val cachedResponse = responses.getIfPresent(key)
+      if (cachedResponse != null) return cachedResponse
+
+      pending.get(key) match {
+        case Some(active) => (active, false)
+        case None =>
+          val next = new FutureTask[CloseableHttpResponse](() => fetch)
+          pending.update(key, next)
+          (next, true)
+      }
     }
 
-    // If this promise is responsible for providing a response,
-    // then execute the request, make the response repeatedly readable, and complete the Promise.
-    // Any Exception thrown during execution will bubble up just as it would if the client were
-    // called directly.
-    if (responsePromise eq newPromise) {
-      // NOTE: makeRepeatable need not be called if we are not caching the response.
-      // NOTE: However, always making the response repeatable simplifies the code and
-      // NOTE: at worst reads the body one additional time.
-      newPromise.success(makeRepeatable(httpClient.execute(target, request, context)))
+    if (owner) {
+      task.run()
+      pending.synchronized {
+        // A forced refresh can supersede this request while it is still running.
+        if (pending.get(key).contains(task)) {
+          pending.remove(key)
+          if (task.state() == Future.State.SUCCESS) responses.put(key, task.resultNow())
+        }
+      }
     }
-
-    // Block until a response is ready, then return that response
-    // We leave it to the wrapped client to timeout if the request has stalled
-    // Doing so should be safe since the wrapped client would be responsible if we had not wrapped it,
-    // and since the client has configured mechanisms for timing out (e.g., connection timeout and socket timeout)
-    Await.result(responsePromise.future, Duration.Inf)
+    try task.get()
+    catch { case e: ExecutionException => throw e.getCause }
   }
 
   override def close(): Unit = {
+    pending.synchronized {
+      pending.clear()
+      responses.invalidateAll()
+    }
     httpClient.close()
-    futureResponseCache.cleanUp()
   }
 
   // Delegating methods
@@ -117,19 +117,19 @@ class CachingHttpClient(httpClient: CloseableHttpClient, cacheDuration: Duration
     httpClient.getConnectionManager
   }
 
-  /**
-    * Make the HTTP response repeatable so that it can be safely cached and returned multiple times.
-    * This method may mutate the provided HTTP response.
-    */
   private def makeRepeatable(response: CloseableHttpResponse): CloseableHttpResponse = {
-    Option(response.getEntity)
-      .filterNot(_.isRepeatable)
-      .foreach { responseEntity =>
-        response.setEntity(EntityBuilder.create()
-          .setBinary(EntityUtils.toByteArray(responseEntity))
-          .setContentType(ContentType.get(responseEntity))
-          .build())
+    try {
+      Option(response.getEntity).filterNot(_.isRepeatable).foreach { entity =>
+        val buffered = new ByteArrayEntity(EntityUtils.toByteArray(entity))
+        buffered.setContentType(entity.getContentType)
+        buffered.setContentEncoding(entity.getContentEncoding)
+        response.setEntity(buffered)
       }
-    response
+      response
+    } catch {
+      case NonFatal(error) =>
+        Try(response.close()).failed.foreach(error.addSuppressed)
+        throw error
+    }
   }
 }

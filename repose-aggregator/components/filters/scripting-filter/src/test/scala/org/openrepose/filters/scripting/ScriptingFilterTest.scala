@@ -27,7 +27,7 @@ import jakarta.servlet.http.{HttpServletRequest, HttpServletResponse}
 import org.junit.runner.RunWith
 import org.mockito.ArgumentMatchers.{any, anyString, same}
 import org.mockito.Mockito.verify
-import org.openrepose.commons.config.manager.UpdateFailedException
+import javax.script.ScriptException
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.filters.scripting.config.{ScriptingConfig, ScriptingLanguages}
 import org.scalatestplus.junit.JUnitRunner
@@ -38,8 +38,12 @@ import org.springframework.mock.web.{MockFilterChain, MockFilterConfig, MockHttp
 @RunWith(classOf[JUnitRunner])
 class ScriptingFilterTest extends FunSpec with Matchers with MockitoSugar {
 
-  System.setProperty("javax.xml.parsers.DocumentBuilderFactory",
-    "com.sun.org.apache.xerces.internal.jaxp.DocumentBuilderFactoryImpl")
+  private def config(language: ScriptingLanguages, script: String): ScriptingConfig = {
+    val config = new ScriptingConfig()
+    config.setLanguage(language)
+    config.setValue(script)
+    config
+  }
 
   it("should return a 503 if the filter has not yet initialized") {
     val filter = new ScriptingFilter(null)
@@ -68,140 +72,46 @@ class ScriptingFilterTest extends FunSpec with Matchers with MockitoSugar {
     verify(configurationService).unsubscribeFrom(any[String](), same(filter))
   }
 
-  it("can parse some javascript to add a request header with static value") {
-    val fakeConfigService = new FakeConfigService()
-    val filter = new ScriptingFilter(fakeConfigService)
-    val filterChain = new MockFilterChain()
+  ScriptingLanguages.values().foreach { language =>
+    it(s"runs ${language.value()} before and after the filter chain") {
+      val filter = new ScriptingFilter(mock[ConfigurationService])
+      val chain = new MockFilterChain()
+      val response = new MockHttpServletResponse()
+      val call = language match {
+        case ScriptingLanguages.LUA | ScriptingLanguages.LUAJ => ":"
+        case _ => "."
+      }
+      val script =
+        s"""request${call}addHeader("X-Request", "before")
+           |filterChain${call}doFilter(request, response)
+           |response${call}addHeader("X-Response", "after")
+           |""".stripMargin
+      filter.configurationUpdated(config(language, script))
+      filter.doFilter(new MockHttpServletRequest(), response, chain)
 
-    val scriptingConfig = new ScriptingConfig()
-    scriptingConfig.setValue(
-      """
-        |request.addHeader("lol", "butts")
-        |filterChain.doFilter(request, response)
-      """.stripMargin)
-    scriptingConfig.setLanguage(ScriptingLanguages.JAVASCRIPT)
-
-    filter.configurationUpdated(scriptingConfig)
-
-    val request = new MockHttpServletRequest()
-
-    filter.doFilter(request, new MockHttpServletResponse(), filterChain)
-    filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader("lol") shouldEqual "butts"
+      chain.getRequest.asInstanceOf[HttpServletRequest].getHeader("X-Request") shouldBe "before"
+      response.getHeader("X-Response") shouldBe "after"
+    }
   }
 
-  it("can parse some javascript to add a response header with static value") {
-    val fakeConfigService = new FakeConfigService()
-    val filter = new ScriptingFilter(fakeConfigService)
-    val filterChain = new MockFilterChain()
+  it("keeps the previous script after a failed reload") {
+    val filter = new ScriptingFilter(mock[ConfigurationService])
+    val broken = config(ScriptingLanguages.JAVASCRIPT, "function (")
+    intercept[ScriptException](filter.configurationUpdated(broken))
+    filter.isInitialized shouldBe false
 
-    val scriptingConfig = new ScriptingConfig()
-    scriptingConfig.setValue(
-      """
-        |request.addHeader("lol", "butts")
-        |filterChain.doFilter(request, response)
-        |response.addHeader("foo", "bar")
-      """.stripMargin)
-    scriptingConfig.setLanguage(ScriptingLanguages.JAVASCRIPT)
+    filter.configurationUpdated(config(ScriptingLanguages.JAVASCRIPT, """response.addHeader("X-Active", "yes")"""))
+    intercept[ScriptException](filter.configurationUpdated(broken))
 
-    filter.configurationUpdated(scriptingConfig)
-
-    val request = new MockHttpServletRequest()
     val response = new MockHttpServletResponse()
-
-    filter.doFilter(request, response, filterChain)
-    response.getHeader("foo") shouldBe "bar"
-  }
-
-  it("can parse some groovy to add a request header with static value") {
-    val fakeConfigService = new FakeConfigService()
-    val filter = new ScriptingFilter(fakeConfigService)
-    val filterChain = new MockFilterChain()
-
-    val scriptingConfig = new ScriptingConfig()
-    scriptingConfig.setValue(
-      """
-        |request.addHeader("lol", "butts")
-        |filterChain.doFilter(request, response)
-      """.stripMargin)
-    scriptingConfig.setLanguage(ScriptingLanguages.GROOVY)
-
-    filter.configurationUpdated(scriptingConfig)
-
-    val request = new MockHttpServletRequest()
-
-    filter.doFilter(request, new MockHttpServletResponse(), filterChain)
-    filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader("lol") shouldEqual "butts"
-  }
-
-  it("can parse some jython to add a request header with static value") {
-    val fakeConfigService = new FakeConfigService()
-    val filter = new ScriptingFilter(fakeConfigService)
-    val filterChain = new MockFilterChain()
-
-    val scriptingConfig = new ScriptingConfig()
-    scriptingConfig.setValue(
-      """
-        |request.addHeader("lol", "butts")
-        |filterChain.doFilter(request, response)
-      """.stripMargin)
-    scriptingConfig.setLanguage(ScriptingLanguages.PYTHON)
-
-    filter.configurationUpdated(scriptingConfig)
-
-    filter.doFilter(new MockHttpServletRequest(), new MockHttpServletResponse(), filterChain)
-    filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader("lol") shouldEqual "butts"
-  }
-
-  it("can parse some lua to add a request header with static value") {
-    val fakeConfigService = new FakeConfigService()
-    val filter = new ScriptingFilter(fakeConfigService)
-    val filterChain = new MockFilterChain()
-
-    val scriptingConfig = new ScriptingConfig()
-    scriptingConfig.setValue(
-      """
-        |request:addHeader("lol", "butts")
-        |filterChain:doFilter(request, response)
-      """.stripMargin)
-    scriptingConfig.setLanguage(ScriptingLanguages.LUA)
-
-    filter.configurationUpdated(scriptingConfig)
-
-    filter.doFilter(new MockHttpServletRequest(), new MockHttpServletResponse(), filterChain)
-    filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader("lol") shouldEqual "butts"
-  }
-
-  ignore("can parse some scala to add a request header with static value") {
-    val fakeConfigService = new FakeConfigService()
-    val filter = new ScriptingFilter(fakeConfigService)
-    val filterChain = new MockFilterChain()
-
-    val scriptingConfig = new ScriptingConfig()
-    scriptingConfig.setValue(
-      """
-        |request.addHeader("lol", "butts")
-        |filterChain.doFilter(request, response)
-      """.stripMargin)
-    scriptingConfig.setLanguage(ScriptingLanguages.fromValue("scala"))
-
-    filter.configurationUpdated(scriptingConfig)
-
-    filter.doFilter(new MockHttpServletRequest(), new MockHttpServletResponse(), filterChain)
-    filterChain.getRequest.asInstanceOf[HttpServletRequest].getHeader("lol") shouldEqual "butts"
+    filter.doFilter(new MockHttpServletRequest(), response, new MockFilterChain())
+    response.getHeader("X-Active") shouldBe "yes"
   }
 
   it("should return a 500 if the script throws an exception") {
-    val filter = new ScriptingFilter(null)
+    val filter = new ScriptingFilter(mock[ConfigurationService])
     val filterChain = new MockFilterChain()
-
-    val scriptingConfig = new ScriptingConfig()
-    scriptingConfig.setValue(
-      """
-        |throw "EXCEPTION"
-      """.stripMargin)
-    scriptingConfig.setLanguage(ScriptingLanguages.JAVASCRIPT)
-
-    filter.configurationUpdated(scriptingConfig)
+    filter.configurationUpdated(config(ScriptingLanguages.JAVASCRIPT, """throw "EXCEPTION" """))
 
     val request = new MockHttpServletRequest()
     val response = new MockHttpServletResponse()

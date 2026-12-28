@@ -19,122 +19,85 @@
  */
 package org.openrepose.nodeservice.atomfeed.impl
 
-import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.net.URI
 import java.util
 
 import org.apache.abdera.Abdera
 import org.apache.abdera.model.{Entry, Feed}
 import org.apache.abdera.parser.stax.util.FOMList
-import org.apache.http.client.HttpClient
-import org.apache.http.client.methods.{HttpGet, RequestBuilder}
-import org.apache.http.util.EntityUtils
+import org.apache.http.client.{HttpClient, ResponseHandler}
+import org.apache.http.client.methods.RequestBuilder
 import org.openrepose.commons.utils.http.CommonHttpHeader
 import org.openrepose.commons.utils.logging.TracingHeaderHelper
+import org.openrepose.core.services.httpclient.CachingHttpClientContext
 import org.openrepose.nodeservice.atomfeed.{AuthenticatedRequestFactory, AuthenticationRequestContext, FeedReadRequest}
 
 import scala.jdk.CollectionConverters._
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration._
 import scala.concurrent.{Await, Future}
-import scala.language.postfixOps
 
-/**
-  * A container object for the build function.
-  */
 object AtomEntryStreamBuilder {
 
   private val parser = Abdera.getInstance().getParser
 
-  /**
-    * Calling this function will retrieve the first page of the Atom feed located at the provided baseFeedURI.
-    * Subsequent pages will be retrieved lazily. To keep a reference to a Stream produced by this function without
-    * making a request to the Atom feed, assign the result of this function to a lazy variable like so:
-    * lazy val myFeed = build("http://my.feed.url", MyAuthenticatedRequestFactory)
-    *
-    * @param baseFeedURI           a static locator pointing to the "head" of an Atom feed (e.g., the subscription document)
-    * @param context               a context object which contains information related to the request
-    * @param authenticator         a URL processor which authenticates connections
-    * @param authenticationTimeout a maximum [[Duration]] to wait on authentication before considering authentication
-    *                              a failure
-    * @return a Scala [[scala.collection.immutable.Stream]] which will yield Atom entries in an Atom feed located at the
-    *         provided baseFeedURI. The entries will be yielded in the order in which they are read from the feed XML,
-    *         from top to bottom.
-    * @throws AuthenticationException when the authenticator fails to authenticate a request
-    */
+  private case class Page(entries: LazyList[Entry], next: Option[URI])
+
+  // Materialize this page while the response is open. The client closes it before
+  // the next page or an authentication retry needs a connection from the same pool.
+  private val parsePage: ResponseHandler[Either[Int, Page]] = response => {
+    val status = response.getStatusLine.getStatusCode
+    if (status < 200 || status >= 300) Left(status)
+    else {
+      val content = Option(response.getEntity).map(_.getContent).getOrElse(InputStream.nullInputStream())
+      val feed = parser.parse[Feed](content).getRoot
+      val entries = feed.getEntries.asInstanceOf[FOMList[Entry]].getAsList.asScala.to(LazyList)
+      val next = feed.getLinks.asScala.find(_.getRel == "next").map(_.getResolvedHref.toURI)
+      Right(Page(entries, next))
+    }
+  }
+
+  /** Read the first page immediately and follow further pages as their entries are consumed. */
   def build(baseFeedURI: URI,
             httpClient: HttpClient,
             context: AuthenticationRequestContext,
             authenticator: Option[AuthenticatedRequestFactory] = None,
-            authenticationTimeout: Duration = 1 second): Stream[Entry] = {
-    buildR(baseFeedURI, httpClient, context, authenticator, authenticationTimeout)
-  }
-
-  private def buildR(feedURI: URI,
-                     httpClient: HttpClient,
-                     context: AuthenticationRequestContext,
-                     authenticator: Option[AuthenticatedRequestFactory] = None,
-                     authenticationTimeout: Duration = 1 second,
-                     firstAttempt: Boolean = true): Stream[Entry] = {
-    val feedReadRequest = new FeedReadRequest(feedURI)
-
-    val authenticatedRequest = authenticator match {
-      case Some(arf) =>
-        val connectionFuture = Future(arf.authenticateRequest(feedReadRequest, context))
-        Option(Await.result(connectionFuture, authenticationTimeout))
-      case None =>
-        Some(feedReadRequest)
-    }
-
-    authenticatedRequest match {
-      case Some(readRequest) =>
-        val tracingHeader = TracingHeaderHelper.createTracingHeader(context.getRequestId, "1.1 Repose (Repose/" + context.getReposeVersion + ")", None)
-        feedReadRequest.getHeaders.put(CommonHttpHeader.TRACE_GUID, util.Arrays.asList(tracingHeader))
-
-        val httpGet = RequestBuilder.get(feedReadRequest.getURI).build()
-        feedReadRequest.getHeaders.asScala foreach { case (key, values) =>
-          values.asScala.foreach(value => httpGet.addHeader(key, value))
-        }
-
-        val httpResponse = httpClient.execute(httpGet)
-        try {
-          val statusCode = httpResponse.getStatusLine.getStatusCode
-
-          if (statusCode >= 200 && statusCode < 300) {
-            val content = Option(httpResponse.getEntity)
-              .map(_.getContent)
-              .getOrElse(new ByteArrayInputStream(Array.empty[Byte]))
-            // todo: support character encodings other than UTF-8, based on the response Content-Type charset
-            val feed = parser.parse[Feed](content).getRoot
-
-            feed.getLinks.asScala.find(link => link.getRel.equals("next")) match {
-              case Some(nextPageLink) =>
-                             // V This cast is important, it forces the list to fully realize and not stream
-                feed.getEntries.asInstanceOf[FOMList[Entry]].getAsList.asScala.toStream #::: buildR(nextPageLink.getResolvedHref.toURI, httpClient, context, authenticator, authenticationTimeout)
-              case None =>
-                             // V This cast is important, it forces the list to fully realize and not stream
-                feed.getEntries.asInstanceOf[FOMList[Entry]].getAsList.asScala.toStream
-            }
-          } else if (statusCode >= 400 && statusCode < 500) {
-            authenticator.foreach(_.onInvalidCredentials)
-            if (firstAttempt) {
-              // Inform the authenticator that the request failed and retry once
-              buildR(feedURI, httpClient, context, authenticator, authenticationTimeout, firstAttempt = false)
-            } else {
-              throw ClientErrorException(s"Could not handle Atom service response code: $statusCode")
-            }
-          } else {
-            throw ServerResponseException(s"Could not handle Atom service response code: $statusCode")
+            authenticationTimeout: Duration = 1.second): LazyList[Entry] = {
+    def read(uri: URI, retry: Boolean = true): LazyList[Entry] = {
+      val request = new FeedReadRequest(uri)
+      val authenticated = authenticator match {
+        case Some(factory) =>
+          val result = Future(factory.authenticateRequest(request, context))
+          Option(Await.result(result, authenticationTimeout)).getOrElse {
+            throw AuthenticationException("The authenticator returned no Atom request.")
           }
-        } finally {
-          EntityUtils.consume(httpResponse.getEntity)
-        }
-      case None =>
-        throw AuthenticationException("Authenticated Atom service request failed for unknown reasons.")
-    }
-  }
+        case None => request
+      }
+      val trace = TracingHeaderHelper.createTracingHeader(context.getRequestId,
+        s"1.1 Repose (Repose/${context.getReposeVersion})", None)
+      authenticated.getHeaders.put(CommonHttpHeader.TRACE_GUID, util.Arrays.asList(trace))
+      val get = RequestBuilder.get(authenticated.getURI)
+      authenticated.getHeaders.asScala.foreach { case (name, values) =>
+        values.asScala.foreach(value => get.addHeader(name, value))
+      }
 
-  case class UnrecoverableIOException(cause: Throwable) extends RuntimeException(cause)
+      // Each poll must observe the current feed, including retries and subsequent pages.
+      val uncached = CachingHttpClientContext.create().setUseCache(false)
+      httpClient.execute(get.build(), parsePage, uncached) match {
+        case Right(Page(entries, Some(next))) if entries.isEmpty => read(next)
+        case Right(Page(entries, Some(next))) => entries #::: read(next)
+        case Right(Page(entries, None)) => entries
+        case Left(status) if status >= 400 && status < 500 =>
+          authenticator.foreach(_.onInvalidCredentials())
+          if (retry) read(uri, retry = false)
+          else throw ClientErrorException(s"Could not handle Atom service response code: $status")
+        case Left(status) => throw ServerResponseException(s"Could not handle Atom service response code: $status")
+      }
+    }
+
+    read(baseFeedURI)
+  }
 
   case class ServerResponseException(message: String) extends Exception(message)
 

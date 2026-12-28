@@ -19,19 +19,12 @@ import jakarta.servlet.FilterChain
 
 import scala.collection.mutable.ListBuffer
 
-import org.xml.sax.SAXParseException
-
-import com.rackspace.com.papi.components.checker.Config
 import com.rackspace.com.papi.components.checker.servlet._
 import com.rackspace.com.papi.components.checker.step.base.{ConnectedStep, Step, StepContext}
 import com.rackspace.com.papi.components.checker.util.ImmutableNamespaceContext
 import com.rackspace.com.papi.components.checker.util.XQueryEvaluatorPool._
 
-
 import com.rackspace.com.papi.components.checker.util.TenantUtil._
-
-import net.sf.saxon.om.GroundedValue
-import net.sf.saxon.om.Sequence
 
 import net.sf.saxon.s9api.XQueryEvaluator
 import net.sf.saxon.s9api.XdmValue
@@ -50,7 +43,6 @@ class CaptureHeader(id : String, label : String, val name : String, val expressi
 
   override def checkStep(req : CheckerServletRequest, resp : CheckerServletResponse, chain : FilterChain, context : StepContext) : Option[StepContext] = {
 
-    var ret : Option[StepContext] = Some(context) // This step is always successful!
     var eval : XQueryEvaluator = null
 
     try {

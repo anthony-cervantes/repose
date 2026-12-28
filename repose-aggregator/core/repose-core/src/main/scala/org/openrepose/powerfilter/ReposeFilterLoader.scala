@@ -26,14 +26,14 @@ import com.oracle.javaee6.FilterType
 import com.typesafe.scalalogging.StrictLogging
 import jakarta.annotation.{PostConstruct, PreDestroy}
 import jakarta.inject.{Inject, Named}
-import jakarta.servlet.{Filter, ServletContext, ServletException}
+import jakarta.servlet.{Filter, ServletContext}
 import org.openrepose.commons.config.manager.UpdateListener
 import org.openrepose.commons.utils.classloader.EarClassLoaderContext
 import org.openrepose.commons.utils.servlet.http.HttpServletRequestWrapper
 import org.openrepose.core.services.classloader.ClassLoaderManagerService
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.services.deploy.ApplicationDeploymentEvent.APPLICATION_COLLECTION_MODIFIED
-import org.openrepose.core.services.deploy.{ApplicationDeploymentEvent, ArtifactManager}
+import org.openrepose.core.services.deploy.ApplicationDeploymentEvent
 import org.openrepose.core.services.event.PowerFilterEvent.POWER_FILTER_CONFIGURED
 import org.openrepose.core.services.event.{Event, EventListener, EventService}
 import org.openrepose.core.services.healthcheck.{HealthCheckService, Severity}
@@ -48,26 +48,28 @@ import org.springframework.context.ApplicationContext
 import org.springframework.context.support.AbstractApplicationContext
 
 import scala.jdk.CollectionConverters._
+import scala.util.control.NonFatal
 
 @Named("reposeFilterLoader")
 class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) nodeId: String,
                                    configurationService: ConfigurationService,
                                    eventService: EventService,
                                    healthCheckService: HealthCheckService,
-                                   artifactManager: ArtifactManager,
+                                   artifactManager: ClassLoaderManagerService,
                                    applicationContext: ApplicationContext,
-                                   configurationInformation: ConfigurationInformation,
-                                   classLoaderManagerService: ClassLoaderManagerService)
+                                   configurationInformation: ConfigurationInformation)
   extends UpdateListener[SystemModel]
     with EventListener[ApplicationDeploymentEvent, util.List[String]]
     with StrictLogging {
 
   private val healthCheckServiceProxy = healthCheckService.register
-  private var currentSystemModel: Option[SystemModel] = None
+  @volatile private var currentSystemModel: Option[SystemModel] = None
   private var currentFilterContextRegistrar: Option[FilterContextRegistrar] = None
-  private var currentServletContext: Option[ServletContext] = None
+  @volatile private var currentServletContext: Option[ServletContext] = None
   private val configurationLock = new Object
-  private var initialized: Boolean = false
+  private var activeConfiguration: Option[ChainConfiguration] = None
+  private val registrarLock = new Object
+  @volatile private var initialized: Boolean = false
 
   @PostConstruct
   def init(): Unit = {
@@ -81,9 +83,14 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
   @PreDestroy
   def destroy(): Unit = {
     logger.trace("{} -- destroying ...", nodeId)
-    healthCheckServiceProxy.deregister()
     eventService.squelch(this, APPLICATION_COLLECTION_MODIFIED)
     configurationService.unsubscribeFrom("system-model.cfg.xml", this)
+    configurationLock.synchronized {
+      currentServletContext = None
+      activeConfiguration = None
+      replaceRegistrar(None)
+    }
+    healthCheckServiceProxy.deregister()
     logger.info("{} -- Destroyed ReposeFilterLoader", nodeId)
   }
 
@@ -102,7 +109,7 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
 
   override def onEvent(e: Event[ApplicationDeploymentEvent, util.List[String]]): Unit = {
     logger.info("{} -- Application collection has been modified. Application that changed: {}", nodeId, e.payload)
-    val duplicates = e.payload().asScala.groupBy(identity).collect { case (x, List(_, _, _*)) => x }
+    val duplicates = e.payload().asScala.groupBy(identity).collect { case (name, versions) if versions.size > 1 => name }
     if (duplicates.isEmpty) {
       healthCheckServiceProxy.resolveIssue(ApplicationDeploymentHealthReport)
     } else {
@@ -110,9 +117,7 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
       healthCheckServiceProxy.reportIssue(ApplicationDeploymentHealthReport, message, Severity.BROKEN)
       logger.error(message)
     }
-    if (artifactManager.allArtifactsLoaded) {
-      configurationCheck()
-    }
+    configurationCheck()
   }
 
   def setServletContext(newServletContext: ServletContext): Unit = {
@@ -120,8 +125,18 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
     configurationCheck()
   }
 
-  def getFilterContextList: Option[FilterContextList] = {
+  def getFilterContextList: Option[FilterContextList] = registrarLock.synchronized {
     currentFilterContextRegistrar.map(_.bind())
+  }
+
+  // Acquire and swap under the same lock. Building or closing a chain must not block new requests.
+  private def replaceRegistrar(next: Option[FilterContextRegistrar]): Unit = {
+    val previous = registrarLock.synchronized {
+      val old = currentFilterContextRegistrar
+      currentFilterContextRegistrar = next
+      old
+    }
+    previous.foreach(_.close())
   }
 
   def getTracingHeaderConfig: Option[TracingHeaderConfig] = currentSystemModel.map(_.getTracingHeader).flatMap(Option.apply)
@@ -129,117 +144,90 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
   /**
     * Triggered each time the event service triggers an app deploy and when the system model is updated.
     */
-  private def configurationCheck(): Unit = {
-    (currentSystemModel, currentServletContext, artifactManager.allArtifactsLoaded) match {
-      case (Some(systemModel), Some(servletContext), true) =>
-        updateConfiguration(systemModel, servletContext)
+  private def configurationCheck(): Unit = configurationLock.synchronized {
+    (currentSystemModel, currentServletContext) match {
+      case (Some(model), Some(context)) if artifactManager.allArtifactsLoaded =>
+        // The servlet can start with a deployment whose notification is still queued.
+        val next = ChainConfiguration(model, context, artifactManager.getLoadedApplications)
+        if (!activeConfiguration.contains(next)) updateConfiguration(next)
       case _ =>
         logger.trace("{} -- Not ready to update yet.", nodeId)
     }
   }
 
-  private def updateConfiguration(systemModel: SystemModel, servletContext: ServletContext): Unit = {
-    configurationLock.synchronized {
-      try {
-        // Only if we've been configured with some filters should we get a new list
-        // Sometimes we won't have any filters
-        val newFilterChain = Option(systemModel.getFilters) match {
-          case Some(listOfFilters: FilterList) => buildFilterContexts(servletContext, listOfFilters.getFilter.asScala.toList)
-          case _ => List.empty[FilterContext]
-        }
-
-        // Set the new FilterContextRegistrar and
-        // set the Close flag on the old one.
-        currentFilterContextRegistrar.synchronized {
-          val previousFilterContextRegistrar = currentFilterContextRegistrar
-          currentFilterContextRegistrar = Option(new FilterContextRegistrar(newFilterChain, Option(systemModel.getFilters).map(_.getBypassUriRegex).flatMap(Option.apply)))
-          previousFilterContextRegistrar
-        }.foreach(_.close())
-
-        val filterChainInfo = newFilterChain.map(ctx => ctx.filter.getClass.getName).mkString(",")
-        logger.debug("{} -- Repose filter chain: {}", nodeId, filterChainInfo)
-
-        //Only log this repose ready if we're able to properly fire up a new filter chain
-        logger.info("{} -- Repose ready", nodeId)
-        //Update the JMX bean with our status
-        configurationInformation.updateNodeStatus(nodeId, true)
-      } catch {
-        case fie: FilterInitializationException =>
-          logger.error("{} -- Unable to create new filter chain.", nodeId, fie)
-          //Update the JMX bean with our status
-          configurationInformation.updateNodeStatus(nodeId, false)
+  private def updateConfiguration(next: ChainConfiguration): Unit = {
+    try {
+      val filters = Option(next.model.getFilters)
+      val newFilterChain = initializeFilters(filters.toList.flatMap(_.getFilter.asScala)) { filter =>
+        loadFilterContext(next.applications, filter, next.servletContext)
       }
+      val bypass = filters.flatMap(list => Option(list.getBypassUriRegex))
+      replaceRegistrar(Some(new FilterContextRegistrar(newFilterChain, bypass)))
+      activeConfiguration = Some(next)
+
+      val filterChainInfo = newFilterChain.map(ctx => ctx.filter.getClass.getName).mkString(",")
+      logger.debug("{} -- Repose filter chain: {}", nodeId, filterChainInfo)
+
+      logger.info("{} -- Repose ready", nodeId)
+      configurationInformation.updateNodeStatus(nodeId, true)
+    } catch {
+      case fie: FilterInitializationException =>
+        activeConfiguration = None
+        logger.error("{} -- Unable to create new filter chain.", nodeId, fie)
+        configurationInformation.updateNodeStatus(nodeId, false)
     }
   }
 
-  @throws[FilterInitializationException]
-  private def buildFilterContexts(servletContext: ServletContext, filtersToCreate: List[FilterConfig]): List[FilterContext] = {
-    filtersToCreate.map { filterToCreate =>
-      if (classLoaderManagerService.hasFilter(filterToCreate.getName)) {
-        loadFilterContext(classLoaderManagerService.getLoadedApplications, filterToCreate, servletContext)
-      } else {
-        val message = s"Unable to satisfy requested filter chain - none of the loaded artifacts supply a filter named ${filterToCreate.getName}"
-        logger.error(message)
-        throw new FilterInitializationException(message)
-      }
-    }
-  }
-
-  /**
-    * Load a FilterContext for a filter
-    *
-    * @param loadedApplications The list of EarClassLoaders
-    * @param filterConfig       The Jaxb filter configuration information from the system-model
-    * @param servletContext     The Servlet Context to build the new Filter Config Wrapper with
-    * @return a FilterContext containing an instance of the filter and metatadata
-    * @throws org.openrepose.powerfilter.FilterInitializationException
-    */
   @throws[FilterInitializationException]
   private def loadFilterContext(loadedApplications: util.Collection[EarClassLoaderContext], filterConfig: FilterConfig, servletContext: ServletContext): FilterContext = {
-    loadedApplications.asScala.toStream.map { classLoaderContext =>
+    loadedApplications.asScala.iterator.map { classLoaderContext =>
       (classLoaderContext.getEarDescriptor.getRegisteredFilters.get(filterConfig.getName), classLoaderContext.getClassLoader)
     }.find { case (filterType, _) => filterType != null } match {
       case Some((filterType, filterClassLoader)) =>
-        // We got a Filter Type and a classloader, so do actual work
         getFilterContext(filterConfig, servletContext, filterType, filterClassLoader)
       case None =>
-        throw new FilterInitializationException(s"Requested filter, ${filterConfig.getName} can not be found.")
+        val message = s"Unable to satisfy requested filter chain - none of the loaded artifacts supply a filter named ${filterConfig.getName}"
+        logger.error(message)
+        throw new FilterInitializationException(message)
     }
   }
 
   @throws[FilterInitializationException]
   private def getFilterContext(filterConfig: FilterConfig, servletContext: ServletContext, filterType: FilterType, filterClassLoader: ClassLoader): FilterContext = {
     val filterClassName = filterType.getFilterClass.getValue
+    val filterContext = try {
+      CoreSpringProvider.getContextForFilter(applicationContext, filterClassLoader, filterClassName, getUniqueContextName(filterConfig))
+    } catch {
+      case e: ClassNotFoundException =>
+        throw new FilterInitializationException(s"Requested filter, $filterClassName does not exist in any loaded artifacts", e)
+      case NonFatal(e) =>
+        throw new FilterInitializationException(s"Failed to create the application context for $filterClassName", e)
+    }
     try {
-      logger.info("Getting child application context for {} using classloader {}", filterClassName, filterClassLoader.toString)
-      val filterContext = CoreSpringProvider.getContextForFilter(applicationContext, filterClassLoader, filterClassName, getUniqueContextName(filterConfig))
-      //Get the specific class to load from the application context
       val filterClass: Class[_] = filterClassLoader.loadClass(filterClassName)
       val newFilterInstance: Filter = try {
         filterContext.getBean(filterClass).asInstanceOf[Filter]
       } catch {
         case e: NoSuchBeanDefinitionException =>
           logger.debug("Could not load the filter {} using Spring. Will try to manually load the class instead.", filterClassName, e)
-          //Spring didn't load the filter as a bean, try manually creating a new instance of the class
-          val rtnFilterInstance = filterClass.newInstance.asInstanceOf[Filter]
-          //Add the instance to the application context using its full class name
+          val rtnFilterInstance = filterClass.getDeclaredConstructor().newInstance().asInstanceOf[Filter]
           filterContext.getBeanFactory.registerSingleton(rtnFilterInstance.getClass.getName, rtnFilterInstance)
           rtnFilterInstance
       }
+      val context = FilterContext(newFilterInstance, filterConfig, filterConfig.getFilterCriterion.evaluate, filterContext)
       newFilterInstance.init(new FilterConfigWrapper(servletContext, filterType, filterConfig.getConfiguration))
       logger.info("Filter Instance: {} successfully created", newFilterInstance)
-      FilterContext(newFilterInstance, filterConfig, filterConfig.getFilterCriterion.evaluate, filterContext)
+      context
     } catch {
-      case e: ClassNotFoundException =>
-        throw new FilterInitializationException(s"Requested filter, $filterClassName does not exist in any loaded artifacts", e)
-      case e: ServletException =>
-        val message = s"Failed to initialize filter $filterClassName"
-        logger.error(message)
+      case NonFatal(e) =>
+        try filterContext.close()
+        catch { case NonFatal(closeError) => e.addSuppressed(closeError) }
+        val message = e match {
+          case _: ClassCastException => s"Requested filter, $filterClassName is not of type jakarta.servlet.Filter"
+          case _: ReflectiveOperationException => s"Requested filter, $filterClassName is not an annotated Component nor does it have a public zero-argument constructor."
+          case _ => s"Failed to initialize filter $filterClassName"
+        }
         throw new FilterInitializationException(message, e)
-      case e: ClassCastException =>
-        throw new FilterInitializationException(s"Requested filter, $filterClassName is not of type jakarta.servlet.Filter", e)
-      case e@(_: InstantiationException | _: IllegalAccessException) =>
-        throw new FilterInitializationException(s"Requested filter, $filterClassName is not an annotated Component nor does it have a public zero-argument constructor.", e)
     }
   }
 
@@ -253,6 +241,7 @@ class ReposeFilterLoader @Inject()(@Value(ReposeSpringProperties.NODE.NODE_ID) n
 }
 
 object ReposeFilterLoader {
+  private case class ChainConfiguration(model: SystemModel, servletContext: ServletContext, applications: util.Collection[EarClassLoaderContext])
 
   case class FilterContext(filter: Filter, filterConfig: FilterConfig, shouldRun: HttpServletRequestWrapper => Boolean, appContext: AbstractApplicationContext)
 
@@ -260,41 +249,51 @@ object ReposeFilterLoader {
     override def close(): Unit = registrar.release(this)
   }
 
-  class FilterContextRegistrar(val filterContexts: List[FilterContext], val bypassUriRegex: Option[String]) extends AutoCloseable {
-    private var inUse = Set.empty[FilterContextList]
-    private var doClose = false
+  private[powerfilter] def initializeFilters(filters: List[FilterConfig])(load: FilterConfig => FilterContext): List[FilterContext] = {
+    val ready = List.newBuilder[FilterContext]
+    try {
+      filters.foreach(filter => ready += load(filter))
+      ready.result()
+    } catch {
+      case NonFatal(error) =>
+        destroyFilters(ready.result())
+        throw error
+    }
+  }
 
-    def bind(): FilterContextList = {
-      // There is no need to check the doClose since this Registrar should have already been
-      // replaced by the synchronized atomic reference update before the close() is called.
-      inUse.synchronized {
-        val filterContextList = new FilterContextList(this, filterContexts, bypassUriRegex)
-        inUse += filterContextList
-        filterContextList
-      }
+  private def destroyFilters(filters: List[FilterContext]): Unit = filters.foreach { context =>
+    try {
+      try context.filter.destroy()
+      finally Option(context.appContext).foreach(_.close())
+    } catch {
+      case NonFatal(error) =>
+        org.slf4j.LoggerFactory.getLogger(classOf[ReposeFilterLoader]).error("Failed to destroy a filter context", error)
+    }
+  }
+
+  class FilterContextRegistrar(val filterContexts: List[FilterContext], val bypassUriRegex: Option[String]) extends AutoCloseable {
+    // FilterContextList is a case class. Two different requests can have equal lists.
+    private val inUse = util.Collections.newSetFromMap(new util.IdentityHashMap[FilterContextList, java.lang.Boolean]())
+    private var closed = false
+
+    def bind(): FilterContextList = synchronized {
+      if (closed) throw new IllegalStateException("Cannot bind a retired filter chain")
+      val request = FilterContextList(this, filterContexts, bypassUriRegex)
+      inUse.add(request)
+      request
     }
 
-    def release(filterContextList: FilterContextList): Unit = {
-      inUse.synchronized {
-        inUse -= filterContextList
-      }
-      checkShutdown()
+    def release(request: FilterContextList): Unit = {
+      if (synchronized { inUse.remove(request) && closed && inUse.isEmpty }) destroyFilters(filterContexts)
     }
 
     override def close(): Unit = {
-      doClose = true
-      checkShutdown()
-    }
-
-    private def checkShutdown(): Unit = {
-      inUse.synchronized {
-        if (doClose && inUse.isEmpty) {
-          filterContexts.foreach { filterContext =>
-            Option(filterContext.filter).foreach(_.destroy())
-            Option(filterContext.appContext).foreach(_.close())
-          }
-        }
+      val unused = synchronized {
+        val destroy = !closed && inUse.isEmpty
+        closed = true
+        destroy
       }
+      if (unused) destroyFilters(filterContexts)
     }
   }
 

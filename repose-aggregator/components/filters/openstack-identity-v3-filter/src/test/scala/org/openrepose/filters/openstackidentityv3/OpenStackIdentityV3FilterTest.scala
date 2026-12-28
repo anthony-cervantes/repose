@@ -24,7 +24,6 @@ import org.scalatest.funspec.{AnyFunSpec => FunSpec}
 import org.scalatest.matchers.should.Matchers
 
 import org.junit.runner.RunWith
-import org.mockito.AdditionalMatchers._
 import org.mockito.Mockito._
 import org.mockito.{ArgumentMatchers => MockitoMatchers}
 import org.openrepose.core.services.config.ConfigurationService
@@ -66,7 +65,7 @@ class OpenStackIdentityV3FilterTest extends FunSpec with BeforeAndAfterEach with
     reset(mockAtomFeedService)
 
     when(mockDatastoreService.getDefaultDatastore).thenReturn(mockDatastore)
-    when(mockHttpClientService.getClient(or(MockitoMatchers.anyString(), MockitoMatchers.isNull.asInstanceOf[String]))).thenReturn(mockHttpClient)
+    when(mockHttpClientService.getClient(MockitoMatchers.nullable(classOf[String]))).thenReturn(mockHttpClient)
     when(mockAtomFeedService.registerListener(MockitoMatchers.eq(atomFeedIdOne), MockitoMatchers.any[AtomFeedListener]))
       .thenReturn(idPrefix + atomFeedIdOne)
     when(mockAtomFeedService.registerListener(MockitoMatchers.eq(atomFeedIdTwo), MockitoMatchers.any[AtomFeedListener]))
@@ -97,7 +96,7 @@ class OpenStackIdentityV3FilterTest extends FunSpec with BeforeAndAfterEach with
     it("should obtain a client client") {
       val firstHttpClient = mock[HttpClientServiceClient]
       val secondHttpClient = mock[HttpClientServiceClient]
-      when(mockHttpClientService.getClient(or(MockitoMatchers.anyString(), MockitoMatchers.isNull.asInstanceOf[String])))
+      when(mockHttpClientService.getClient(MockitoMatchers.nullable(classOf[String])))
         .thenReturn(firstHttpClient)
         .thenReturn(secondHttpClient)
 
@@ -109,7 +108,7 @@ class OpenStackIdentityV3FilterTest extends FunSpec with BeforeAndAfterEach with
       filter.configurationUpdated(config)
       filter.configurationUpdated(config)
 
-      verify(mockHttpClientService, times(2)).getClient(or(MockitoMatchers.anyString(), MockitoMatchers.isNull.asInstanceOf[String]))
+      verify(mockHttpClientService, times(2)).getClient(MockitoMatchers.nullable(classOf[String]))
     }
   }
 

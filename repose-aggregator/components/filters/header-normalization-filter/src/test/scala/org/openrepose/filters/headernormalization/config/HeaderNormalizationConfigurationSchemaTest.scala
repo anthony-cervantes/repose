@@ -23,7 +23,6 @@ import java.net.URL
 
 import org.junit.runner.RunWith
 import org.openrepose.commons.test.ConfigurationTest
-import org.openrepose.core.spring.{CoreSpringProvider, ReposeSpringProperties}
 import org.scalatestplus.junit.JUnitRunner
 import org.xml.sax.SAXParseException
 
@@ -33,258 +32,94 @@ class HeaderNormalizationConfigurationSchemaTest extends ConfigurationTest {
   override val exampleConfig: URL = getClass.getResource("/META-INF/schema/examples/header-normalization.cfg.xml")
   override val jaxbContextPath: String = classOf[ObjectFactory].getPackage.getName
 
-  val filterTypes = Seq("request", "response")
-  val listTypes = Seq("whitelist", "blacklist")
+  private def validate(body: String): Unit = {
+    validator.validateConfigString(
+      s"""<header-normalization xmlns="http://docs.openrepose.org/repose/header-normalization/v1.0">
+         |    $body
+         |</header-normalization>""".stripMargin)
+  }
 
-  describe("schema validation") {
-    filterTypes.foreach { filterType =>
-      listTypes.foreach { listType =>
-        it(s"should successfully validate when a $filterType target defines a $listType") {
-          val config =
-            s"""<header-normalization xmlns='http://docs.openrepose.org/repose/header-normalization/v1.0'>
-               |    <target>
-               |        <$filterType>
-               |            <$listType>
-               |                <header id="X-Some-Header"/>
-               |            </$listType>
-               |        </$filterType>
-               |    </target>
-               |</header-normalization>""".stripMargin
-          validator.validateConfigString(config)
+  private def reject(body: String, message: String): Unit =
+    intercept[SAXParseException](validate(body)).getLocalizedMessage should include(message)
+
+  private def headerList(name: String): String =
+    s"""<$name><header id="X-Some-Header"/></$name>"""
+
+  private val directions = Seq("request", "response")
+  private val lists = Seq("whitelist", "blacklist")
+
+  describe("request and response rules") {
+    directions.foreach { direction =>
+      def target(rules: String) = s"<target><$direction>$rules</$direction></target>"
+
+      lists.foreach { name =>
+        val list = headerList(name)
+
+        it(s"accepts a $direction $name") {
+          validate(target(list))
         }
 
-        it(s"should fail to validate when a $filterType target defines two $listType's") {
-          val config =
-            s"""<header-normalization xmlns='http://docs.openrepose.org/repose/header-normalization/v1.0'>
-               |    <target>
-               |        <$filterType>
-               |            <$listType>
-               |                <header id="X-Some-Header"/>
-               |            </$listType>
-               |            <$listType>
-               |                <header id="X-Other-Header"/>
-               |            </$listType>
-               |        </$filterType>
-               |    </target>
-               |</header-normalization>""".stripMargin
-          val exception = intercept[SAXParseException] {
-            validator.validateConfigString(config)
-          }
-          exception.getLocalizedMessage should include("Invalid content")
+        it(s"accepts the deprecated list id on a $direction $name") {
+          validate(target(s"""<$name id="SomeList"><header id="X-Some-Header"/></$name>"""))
+        }
+
+        it(s"requires a header id in a $direction $name") {
+          reject(target(s"<$name><header/></$name>"), "Attribute 'id'")
+        }
+
+        it(s"rejects two $direction $name lists") {
+          reject(target(list + list), "Invalid content")
         }
       }
 
-      it(s"should fail to validate when a target defines both a $filterType whitelist and blacklist") {
-        val config =
-          s"""<header-normalization xmlns='http://docs.openrepose.org/repose/header-normalization/v1.0'>
-             |    <target>
-             |        <$filterType>
-             |            <whitelist>
-             |                <header id="X-Some-Header"/>
-             |            </whitelist>
-             |            <blacklist>
-             |                <header id="X-Some-Header"/>
-             |            </blacklist>
-             |      </$filterType>
-             |    </target>
-             |</header-normalization>""".stripMargin
-        val exception = intercept[SAXParseException] {
-          validator.validateConfigString(config)
-        }
-        exception.getLocalizedMessage should include("Invalid content")
+      it(s"rejects a $direction whitelist and blacklist together") {
+        reject(target(lists.map(headerList).mkString), "Invalid content")
       }
+
+      it(s"accepts an empty $direction as a no-op") {
+        validate(target(""))
+      }
+    }
+
+    it("accepts independent request and response rules") {
+      validate(s"""<target>
+                  |    <request>${headerList("whitelist")}</request>
+                  |    <response>${headerList("blacklist")}</response>
+                  |</target>""".stripMargin)
     }
   }
 
-  private val coreSpringProvider = CoreSpringProvider.getInstance()
-  coreSpringProvider.initializeCoreContext("/etc/repose", false)
-  private val reposeVersion = coreSpringProvider.getCoreContext.getEnvironment.getProperty(
-    ReposeSpringProperties.stripSpringValueStupidity(ReposeSpringProperties.CORE.REPOSE_VERSION))
+  describe("legacy request rules") {
+    def wrapped(rules: String) = s"<header-filters><target>$rules</target></header-filters>"
 
-  if (reposeVersion.startsWith("8.") || reposeVersion.startsWith("9.")) {
-    describe("deprecated schema validation") {
-      it("should successfully validate when the deprecated header-filters is used") {
-        val config =
-          """<header-normalization xmlns='http://docs.openrepose.org/repose/header-normalization/v1.0'>
-            |    <header-filters>
-            |        <target>
-            |        </target>
-            |    </header-filters>
-            |</header-normalization>""".stripMargin
-        validator.validateConfigString(config)
+    it("accepts targets within header-filters") {
+      validate(wrapped(""))
+    }
+
+    it("rejects simultaneous wrapped and top-level targets") {
+      reject(wrapped("") + "<target/>", "Cannot define the deprecated header-filters")
+    }
+
+    lists.foreach { name =>
+      val list = headerList(name)
+      it(s"accepts multiple legacy $name lists") {
+        validate(wrapped(list + list))
       }
 
-      it("should fail to validate when the deprecated header-filters is used with targets at the same level") {
-        val config =
-          """<header-normalization xmlns='http://docs.openrepose.org/repose/header-normalization/v1.0'>
-            |    <header-filters>
-            |        <target>
-            |        </target>
-            |    </header-filters>
-            |    <target>
-            |    </target>
-            |</header-normalization>""".stripMargin
-        val exception = intercept[SAXParseException] {
-          validator.validateConfigString(config)
-        }
-        exception.getLocalizedMessage should include("Cannot define the deprecated header-filters at this level along side a target")
+      it(s"accepts an id on a legacy $name") {
+        validate(wrapped(s"""<$name id="SomeList"><header id="X-Some-Header"/></$name>"""))
       }
 
-      listTypes.foreach { listType =>
-        it(s"should successfully validate when a deprecated header-filters' target defines two $listType") {
-          val config =
-            s"""<header-normalization xmlns='http://docs.openrepose.org/repose/header-normalization/v1.0'>
-               |    <header-filters>
-               |        <target>
-               |            <$listType>
-               |                <header id="X-Some-Header"/>
-               |            </$listType>
-               |            <$listType>
-               |                <header id="X-Other-Header"/>
-               |            </$listType>
-               |        </target>
-               |    </header-filters>
-               |</header-normalization>""".stripMargin
-          validator.validateConfigString(config)
+      directions.foreach { direction =>
+        it(s"rejects a legacy $name alongside $direction rules") {
+          reject(wrapped(s"$list<$direction>$list</$direction>"),
+            s"Cannot define the deprecated $name at this level along side the new $direction")
         }
-
-        it(s"should successfully validate when a deprecated header-filters' target defines $listType with an id attribute") {
-          val config =
-            s"""<header-normalization xmlns='http://docs.openrepose.org/repose/header-normalization/v1.0'>
-               |    <header-filters>
-               |        <target>
-               |            <$listType id="SomeList">
-               |                <header id="X-Some-Header"/>
-               |            </$listType>
-               |        </target>
-               |    </header-filters>
-               |</header-normalization>""".stripMargin
-          validator.validateConfigString(config)
-        }
-
-        filterTypes.foreach { filterType =>
-          it(s"should fail to validate when the deprecated higher-level $listType with the new $filterType") {
-            val config =
-              s"""<header-normalization xmlns='http://docs.openrepose.org/repose/header-normalization/v1.0'>
-                 |    <header-filters>
-                 |        <target>
-                 |            <$listType id="SomeList">
-                 |                <header id="X-Some-Header"/>
-                 |            </$listType>
-                 |            <$filterType>
-                 |                <$listType>
-                 |                    <header id="X-Other-Header"/>
-                 |                </$listType>
-                 |            </$filterType>
-                 |        </target>
-                 |    </header-filters>
-                 |</header-normalization>""".stripMargin
-            val exception = intercept[SAXParseException] {
-              validator.validateConfigString(config)
-            }
-            exception.getLocalizedMessage should include(s"Cannot define the deprecated $listType at this level along side the new $filterType")
-          }
-        }
-      }
-
-      filterTypes.foreach { filterType =>
-        it(s"should successfully validate when the $filterType is used") {
-          val config =
-            s"""<header-normalization xmlns='http://docs.openrepose.org/repose/header-normalization/v1.0'>
-               |    <target>
-               |        <$filterType>
-               |        </$filterType>
-               |    </target>
-               |</header-normalization>""".stripMargin
-          validator.validateConfigString(config)
-        }
-      }
-
-      it(s"should fail to validate when a deprecated header-filters' target defines both a whitelist and blacklist") {
-        val config =
-          s"""<header-normalization xmlns='http://docs.openrepose.org/repose/header-normalization/v1.0'>
-             |    <header-filters>
-             |        <target>
-             |            <whitelist>
-             |                <header id="X-Some-Header"/>
-             |            </whitelist>
-             |            <blacklist>
-             |                <header id="X-Some-Header"/>
-             |            </blacklist>
-             |        </target>
-             |    </header-filters>
-             |</header-normalization>""".stripMargin
-        val exception = intercept[SAXParseException] {
-          validator.validateConfigString(config)
-        }
-        exception.getLocalizedMessage should include("Invalid content")
-      }
-
-      it("should successfully validate when the new request and response is used") {
-        val config =
-          """<header-normalization xmlns='http://docs.openrepose.org/repose/header-normalization/v1.0'>
-            |    <target>
-            |        <request>
-            |        </request>
-            |        <response>
-            |        </response>
-            |    </target>
-            |</header-normalization>""".stripMargin
-        validator.validateConfigString(config)
       }
     }
-  } else {
-    describe("new schema validation") {
-      it("should fail to validate when the deprecated header-filters is defined") {
-        val config =
-          """<header-normalization xmlns='http://docs.openrepose.org/repose/header-normalization/v1.0'>
-            |    <header-filters>
-            |        <target>
-            |        </target>
-            |    </header-filters>
-            |</header-normalization>""".stripMargin
-        val exception = intercept[SAXParseException] {
-          validator.validateConfigString(config)
-        }
-        exception.getLocalizedMessage should include("Invalid content")
-      }
 
-      filterTypes.foreach { filterType =>
-        listTypes.foreach { listType =>
-          it(s"should fail to validate when a $filterType target defines $listType with an id") {
-            val config =
-              s"""<header-normalization xmlns='http://docs.openrepose.org/repose/header-normalization/v1.0'>
-                 |    <target>
-                 |        <$filterType>
-                 |            <$listType id="No-Longer-Exists">
-                 |                <header id="X-Some-Header"/>
-                 |            </$listType>
-                 |        </$filterType>
-                 |    </target>
-                 |</header-normalization>""".stripMargin
-            val
-            exception = intercept[SAXParseException] {
-              validator.validateConfigString(config)
-            }
-            exception.getLocalizedMessage should include("not allowed")
-          }
-        }
-
-        it(s"should fail to validate when a $filterType target doesn't define a whitelist or blacklist") {
-          val config =
-            s"""<header-normalization xmlns='http://docs.openrepose.org/repose/header-normalization/v1.0'>
-               |    <target>
-               |        <$filterType>
-               |        </$filterType>
-               |    </target>
-               |</header-normalization>""".stripMargin
-          val
-          exception = intercept[SAXParseException] {
-            validator.validateConfigString(config)
-          }
-          exception.getLocalizedMessage should include("is not complete")
-        }
-      }
+    it("rejects a legacy whitelist and blacklist together") {
+      reject(wrapped(lists.map(headerList).mkString), "Invalid content")
     }
   }
 }

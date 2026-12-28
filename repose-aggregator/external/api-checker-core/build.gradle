@@ -9,6 +9,10 @@ dependencies {
     api "commons-codec:commons-codec"
     api "com.fasterxml.jackson.module:jackson-module-scala_$scalaMajDotMin"
     api "com.github.java-json-tools:json-schema-validator:2.2.14"
+    constraints {
+        // The JSON schema validator requests Joda-Time 2.10.5 when the server is absent.
+        api(libs.joda.time.joda.time)
+    }
     api "io.lemonlabs:scala-uri_$scalaMajDotMin:4.0.3"
     optimizerXslt "net.sf.saxon:Saxon-EE"
     testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
@@ -16,6 +20,7 @@ dependencies {
     testImplementation "junit:junit"
     testImplementation "org.mockito:mockito-core"
     testImplementation "org.springframework:spring-test"
+    testRuntimeOnly "org.slf4j:jcl-over-slf4j"
 }
 
 ['removeDups': '', 'headerJoin': '.header', 'commonJoin': '.common', 'joinSetup': '.setup'].each { name, suffix ->
@@ -31,9 +36,12 @@ dependencies {
         args "-s:${rules}", "-xsl:${stylesheet}", "-o:${output.get().asFile}"
         doFirst { output.get().asFile.parentFile.mkdirs() }
     }
-    tasks.named('processResources') { dependsOn generate }
+    ['processResources', 'processScoverageResources'].each { consumer ->
+        tasks.named(consumer) {
+            from(generate) { into 'xsl/opt' }
+        }
+    }
 }
-sourceSets.main.resources.srcDir(layout.buildDirectory.dir('generated/optimizer'))
 license { exclude '**/*' }
 
 tasks.named('processResources') {

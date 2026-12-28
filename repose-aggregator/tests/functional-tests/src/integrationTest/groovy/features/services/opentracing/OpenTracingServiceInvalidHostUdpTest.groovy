@@ -20,57 +20,23 @@
 package features.services.opentracing
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
-import spock.lang.Unroll
 
 @Tag("scaffold.category.Services")
-class OpenTracingServiceInvalidHostUdpTest extends ReposeValveTest {
-
-    def static originEndpoint
-
+class OpenTracingServiceInvalidHostUdpTest extends OpenTracingSpec {
     def setupSpec() {
-
-        deproxy = new Deproxy()
-
-        def params = properties.defaultTemplateParams
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/opentracing/common", params)
-        repose.configurationProvider.applyConfigs(
-            "features/services/opentracing/invalidhost/udp",
-            params + ['agentTracingPort': properties.agentTracingPort])
-
-        originEndpoint = deproxy.addEndpoint(params.targetPort, 'origin service')
-
-        repose.start(true, false, "node1")
-        repose.waitForNon500FromUrl(reposeEndpoint)
+        startTracing('invalidhost', 'udp')
     }
 
-    @Unroll("Should return 200 with #method")
-    def "when OpenTracing config has invalid host, no trace information is passed in tracing header"() {
+    def "continue serving #method after the UDP agent fails to connect"() {
+        when:
+        def span = getSpan(send(method).handlings.first().request)
 
-        when: "Request is sent through repose"
-        def messageChain = deproxy.makeRequest(url: reposeEndpoint, method: method)
-
-        then: "The request should have reached the origin service"
-        messageChain.handlings.size() == 1
-
-        and: "Repose should return with a 200"
-        messageChain.receivedResponse.code == "200"
-
-        and: "OpenTracingService has logged that the it cannot connect to tracer host"
-        def logLines = reposeLogSearch.searchByString("Configuration update error. Reason: TUDPTransport cannot connect:")
-        logLines.size() == 1
-
+        then:
+        // Jaeger connects on its reporter thread. It can retry a failed batch.
+        reposeLogSearch.awaitByString('TUDPTransport cannot connect:')
+        reposeLogSearch.awaitByString(spanLog(span)).size() == 1
 
         where:
-        method   | _
-        "GET"    | _
-        "PUT"    | _
-        "POST"   | _
-        "PATCH"  | _
-        "DELETE" | _
-        "TRACE"  | _
-        "HEAD"   | _
+        method << METHODS
     }
 }

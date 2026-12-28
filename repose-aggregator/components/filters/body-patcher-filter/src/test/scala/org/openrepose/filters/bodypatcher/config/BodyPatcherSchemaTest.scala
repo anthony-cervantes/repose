@@ -26,269 +26,62 @@ import org.openrepose.commons.test.ConfigurationTest
 import org.scalatestplus.junit.JUnitRunner
 import org.xml.sax.SAXParseException
 
-/**
-  * Created by adrian on 4/29/16.
-  */
 @RunWith(classOf[JUnitRunner])
 class BodyPatcherSchemaTest extends ConfigurationTest {
   override val schema: URL = getClass.getResource("/META-INF/schema/config/body-patcher.xsd")
   override val exampleConfig: URL = getClass.getResource("/META-INF/schema/examples/body-patcher.cfg.xml")
   override val jaxbContextPath: String = classOf[ObjectFactory].getPackage.getName
 
+  private val json = """<json>[{"op":"replace","path":"/a","value":6}]</json>"""
+  private val request = s"<request>$json</request>"
+  private val response = s"<response>$json</response>"
+
+  private def validate(change: String): Unit = {
+    validator.validateConfigString(
+      s"""<body-patcher xmlns="http://docs.openrepose.org/repose/bodypatcher/v1.0">
+         |  <change>$change</change>
+         |</body-patcher>""".stripMargin)
+  }
+
   describe("change") {
     it("should require at least request or response") {
-      val config =
-        """<body-patcher xmlns="http://docs.openrepose.org/repose/bodypatcher/v1.0">
-          |    <change/>
-          |</body-patcher>
-        """.stripMargin
       val exception = intercept[SAXParseException] {
-        validator.validateConfigString(config)
+        validate("")
       }
       exception.getLocalizedMessage should include ("You must specify request and/or response behavior")
     }
 
     it("should allow both request and response") {
-      val config =
-        """<body-patcher xmlns="http://docs.openrepose.org/repose/bodypatcher/v1.0">
-          |    <change>
-          |        <request>
-          |            <json>
-          |                [
-          |                    {
-          |                        "op" : "replace",
-          |                        "path" : "/a",
-          |                        "value" : 6
-          |                    }
-          |                ]
-          |            </json>
-          |        </request>
-          |        <response>
-          |            <json>
-          |                [
-          |                    {
-          |                        "op" : "replace",
-          |                        "path" : "/a",
-          |                        "value" : 6
-          |                    }
-          |                ]
-          |            </json>
-          |        </response>
-          |    </change>
-          |</body-patcher>
-        """.stripMargin
-      validator.validateConfigString(config)
+      validate(request + response)
     }
 
     it("should allow just request") {
-      val config =
-        """<body-patcher xmlns="http://docs.openrepose.org/repose/bodypatcher/v1.0">
-          |    <change>
-          |        <request>
-          |            <json>
-          |                [
-          |                    {
-          |                        "op" : "replace",
-          |                        "path" : "/a",
-          |                        "value" : 6
-          |                    }
-          |                ]
-          |            </json>
-          |        </request>
-          |    </change>
-          |</body-patcher>
-        """.stripMargin
-      validator.validateConfigString(config)
+      validate(request)
     }
 
     it("should allow just response") {
-      val config =
-        """<body-patcher xmlns="http://docs.openrepose.org/repose/bodypatcher/v1.0">
-          |    <change>
-          |        <response>
-          |            <json>
-          |                [
-          |                    {
-          |                        "op" : "replace",
-          |                        "path" : "/a",
-          |                        "value" : 6
-          |                    }
-          |                ]
-          |            </json>
-          |        </response>
-          |    </change>
-          |</body-patcher>
-        """.stripMargin
-      validator.validateConfigString(config)
+      validate(response)
     }
   }
 
-  //todo: when we add xml support revert the commit this was added in
-  describe("request") {
-    ignore("should require at least json or xml") {
-      val config =
-        """<body-patcher xmlns="http://docs.openrepose.org/repose/bodypatcher/v1.0">
-          |    <change>
-          |        <request/>
-          |    </change>
-          |</body-patcher>
-        """.stripMargin
-      val exception = intercept[SAXParseException] {
-        validator.validateConfigString(config)
+  for (side <- Seq("request", "response")) {
+    describe(side) {
+      it("should require a JSON patch") {
+        intercept[SAXParseException](validate(s"<$side/>"))
       }
-      exception.getLocalizedMessage should include ("You must specify a json and/or xml patch")
-    }
 
-    ignore("should allow both json and xml") {
-      val config =
-        """<body-patcher xmlns="http://docs.openrepose.org/repose/bodypatcher/v1.0">
-          |    <change>
-          |        <request>
-          |            <json>
-          |                [
-          |                    {
-          |                        "op" : "replace",
-          |                        "path" : "/a",
-          |                        "value" : 6
-          |                    }
-          |                ]
-          |            </json>
-          |            <xml>
-          |                <![CDATA[
-          |                <diff>
-          |                    <replace sel="example/patchTool/@url">https://tools.ietf.org/html/rfc5261</replace>
-          |                </diff>
-          |                ]]>
-          |            </xml>
-          |        </request>
-          |    </change>
-          |</body-patcher>
-        """.stripMargin
-      validator.validateConfigString(config)
-    }
-
-    ignore("should allow just json") {
-      val config =
-        """<body-patcher xmlns="http://docs.openrepose.org/repose/bodypatcher/v1.0">
-          |    <change>
-          |        <request>
-          |            <json>
-          |                [
-          |                    {
-          |                        "op" : "replace",
-          |                        "path" : "/a",
-          |                        "value" : 6
-          |                    }
-          |                ]
-          |            </json>
-          |        </request>
-          |    </change>
-          |</body-patcher>
-        """.stripMargin
-      validator.validateConfigString(config)
-    }
-
-    ignore("should allow just xml") {
-      val config =
-        """<body-patcher xmlns="http://docs.openrepose.org/repose/bodypatcher/v1.0">
-          |    <change>
-          |        <request>
-          |            <xml>
-          |                <![CDATA[
-          |                <diff>
-          |                    <replace sel="example/patchTool/@url">https://tools.ietf.org/html/rfc5261</replace>
-          |                </diff>
-          |                ]]>
-          |            </xml>
-          |        </request>
-          |    </change>
-          |</body-patcher>
-        """.stripMargin
-      validator.validateConfigString(config)
-    }
-  }
-
-  describe("response") {
-    ignore("should require at least json or xml") {
-      val config =
-        """<body-patcher xmlns="http://docs.openrepose.org/repose/bodypatcher/v1.0">
-          |    <change>
-          |        <response/>
-          |    </change>
-          |</body-patcher>
-        """.stripMargin
-      val exception = intercept[SAXParseException] {
-        validator.validateConfigString(config)
+      it("should accept a single JSON patch") {
+        validate(s"<$side>$json</$side>")
       }
-      exception.getLocalizedMessage should include ("You must specify a json and/or xml patch")
-    }
 
-    ignore("should allow both json and xml") {
-      val config =
-        """<body-patcher xmlns="http://docs.openrepose.org/repose/bodypatcher/v1.0">
-          |    <change>
-          |        <response>
-          |            <json>
-          |                [
-          |                    {
-          |                        "op" : "replace",
-          |                        "path" : "/a",
-          |                        "value" : 6
-          |                    }
-          |                ]
-          |            </json>
-          |            <xml>
-          |                <![CDATA[
-          |                <diff>
-          |                    <replace sel="example/patchTool/@url">https://tools.ietf.org/html/rfc5261</replace>
-          |                </diff>
-          |                ]]>
-          |            </xml>
-          |        </response>
-          |    </change>
-          |</body-patcher>
-        """.stripMargin
-      validator.validateConfigString(config)
-    }
+      it("should reject duplicate JSON patches") {
+        intercept[SAXParseException](validate(s"<$side>$json$json</$side>"))
+      }
 
-    ignore("should allow just json") {
-      val config =
-        """<body-patcher xmlns="http://docs.openrepose.org/repose/bodypatcher/v1.0">
-          |    <change>
-          |        <response>
-          |            <json>
-          |                [
-          |                    {
-          |                        "op" : "replace",
-          |                        "path" : "/a",
-          |                        "value" : 6
-          |                    }
-          |                ]
-          |            </json>
-          |        </response>
-          |    </change>
-          |</body-patcher>
-        """.stripMargin
-      validator.validateConfigString(config)
-    }
-
-    ignore("should allow just xml") {
-      val config =
-        """<body-patcher xmlns="http://docs.openrepose.org/repose/bodypatcher/v1.0">
-          |    <change>
-          |        <response>
-          |            <xml>
-          |                <![CDATA[
-          |                <diff>
-          |                    <replace sel="example/patchTool/@url">https://tools.ietf.org/html/rfc5261</replace>
-          |                </diff>
-          |                ]]>
-          |            </xml>
-          |        </response>
-          |    </change>
-          |</body-patcher>
-        """.stripMargin
-      validator.validateConfigString(config)
+      it("should reject XML patches, including alongside JSON") {
+        intercept[SAXParseException](validate(s"<$side><xml/></$side>"))
+        intercept[SAXParseException](validate(s"<$side>$json<xml/></$side>"))
+      }
     }
   }
 }

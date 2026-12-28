@@ -20,51 +20,67 @@
 
 package org.openrepose.framework.test
 
-import groovy.util.logging.Log4j
+import groovy.transform.PackageScope
 
-@Log4j
-@Singleton
-class PortFinder {
-    final int DEFAULT_START_PORT = 10000
-    final int DEFAULT_WAIT_TIME_MS = 100
+import java.nio.channels.FileChannel
+import java.nio.channels.OverlappingFileLockException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 
-    int maxPort = 65535
-    int sleepTime = DEFAULT_WAIT_TIME_MS
-    int startPort = DEFAULT_START_PORT
+class PortFinder implements Closeable {
+    private final FileChannel reservations
+    private final int startPort
+    private final int maxPort
+    private final int blockSize
+    private int scanned
 
-    private int currentPort = startPort
+    static PortFinder getInstance() {
+        TestProperties.portFinder
+    }
+
+    @PackageScope
+    PortFinder(Path root, int startPort, int maxPort, int blockSize) {
+        if (startPort < 1 || maxPort > 65535 || startPort > maxPort || blockSize < 1 || blockSize > 65535) {
+            throw new IllegalArgumentException('Invalid test port range or block size')
+        }
+        this.startPort = startPort
+        this.maxPort = maxPort
+        this.blockSize = blockSize
+        Path file = Files.createDirectories(root).resolve('repose-test-ports.lock')
+        reservations = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+    }
 
     synchronized int getNextOpenPort() {
-        // todo: consider using new ServerSocket(0).getLocalPort() instead of all of this, but then you would be getting
-        // todo: ports in the range where ports are frequently handed out for such things.  It may not be safe enough to
-        // todo: count on them still being available between the time we confirm they're good in this method and the
-        // todo: time Repose actually uses it.  ¯\_(ツ)_/¯
-        if (currentPort < startPort) {
-            // startPort must have changed, update the currentPort
-            currentPort = startPort
-        }
-
-        while (currentPort <= maxPort) {
-            try {
-                log.debug "Checking if port $currentPort is available..."
-                new Socket("localhost", currentPort)
-            } catch (ConnectException e) {
-                log.debug "...port $currentPort is available."
-                currentPort++
-                return currentPort - 1
-            } catch (IOException e) {
-                log.info "...port $currentPort does not seem to be available."
-                log.trace "Exception details: ", e
-            } catch (Exception e) {
-                log.warn "Got an exception: $e"
-                throw e
+        while (scanned <= maxPort - startPort) {
+            int candidate = startPort + scanned
+            if (scanned % blockSize == 0 && !reserve(candidate)) {
+                scanned += blockSize
+                continue
             }
-
-            log.trace "Taking a nap before trying the next port..."
-            Thread.sleep(sleepTime)
-            currentPort++
+            scanned++
+            try {
+                new ServerSocket(candidate).close()
+                return candidate
+            } catch (IOException ignored) {
+                // A service outside the test suite is using this port.
+            }
         }
+        throw new SocketException('Ran out of ports')
+    }
 
-        throw new SocketException("Ran out of ports")
+    // Keep the block locked for the worker's lifetime, including the gap
+    // between probing a port and starting the child JVM that binds it.
+    private boolean reserve(int first) {
+        try {
+            reservations.tryLock(first, Math.min(blockSize, maxPort - first + 1), false) != null
+        } catch (OverlappingFileLockException ignored) {
+            false // Another finder in this JVM already owns the block.
+        }
+    }
+
+    @Override
+    void close() {
+        reservations.close()
     }
 }

@@ -3,4 +3,4 @@
 <keystone-v2-basic-auth
         xmlns="http://docs.openrepose.org/repose/keystone-v2-basic-auth/v1.0"
         keystone-v2-service-uri="http://localhost:${identityPort}"
-        token-cache-timeout-millis="2000"/>
+        token-cache-timeout-millis="${cacheTtlMillis}"/>

@@ -19,85 +19,35 @@
  */
 package org.openrepose.framework.test.mocks
 
-import groovy.util.logging.Log4j
-import org.rackspace.deproxy.LineReader
-import org.rackspace.deproxy.UnbufferedStreamReader
+import io.jaegertracing.agent.thrift.Agent
+import io.jaegertracing.thriftjava.Batch
+import org.apache.thrift.protocol.TCompactProtocol
+import org.apache.thrift.transport.TMemoryInputTransport
 
-@Log4j
-class MockTracerAgent {
+/** Receives the Jaeger agent's compact Thrift messages on the configured UDP port. */
+class MockTracerAgent implements Closeable {
+    private final DatagramSocket socket
 
-    List<String> traces = new ArrayList<>()
-    int port
-    ServerSocket listener
-    boolean _stop
-    def threads = []
-    final Object threadsLock = new Object();
-
-    MockTracerAgent(int listenPort, boolean logTheData = false, String label = "MockTracerAgent") {
-
-        this.port = listenPort
-        listener = new ServerSocket(listenPort)
-        def t = Thread.startDaemon {
-
-            while (!_stop) {
-
-                def repose = listener.accept()
-                repose.soTimeout = 1000
-
-                def t1 = Thread.startDaemon {
-                    try {
-
-                        def reader = new UnbufferedStreamReader(repose.inputStream)
-                        while (!_stop) {
-                            try {
-                                String line = LineReader.readLine(reader)
-                                if (line == null) break;
-
-                                if (logTheData) {
-                                    logAndPrintln("${label}: read a line: ${line}")
-                                    traces.add(line)
-                                }
-
-                            } catch (Exception ignored) {
-                                logAndPrintln("${label}: Caught an exception: ${ignored}")
-                                sleep(100)
-                            }
-                        }
-                    } finally {
-                        repose.close()
-                    }
-                }
-                synchronized (threadsLock) {
-                    threads.add(t1)
-                }
-            }
-        }
-
-        synchronized (threadsLock) {
-            threads.add(t)
-        }
+    MockTracerAgent(int port) {
+        socket = new DatagramSocket(port, InetAddress.getByName('localhost'))
+        socket.soTimeout = 5000
     }
 
-    public void stop() {
-        _stop = true
+    Batch receiveBatch() {
+        byte[] data = new byte[65535]
+        def packet = new DatagramPacket(data, data.length)
+        socket.receive(packet)
 
-        Thread[] threads2
-        synchronized (threadsLock) {
-            threads2 = threads.toArray() as Thread[]
-            threads.clear()
-        }
-
-        try {
-            for (Thread th in threads2) {
-                th.interrupt()
-                th.join(100)
-            }
-        } catch (Exception ignored) {
-        }
+        def protocol = new TCompactProtocol(new TMemoryInputTransport(data, 0, packet.length))
+        assert protocol.readMessageBegin().name == 'emitBatch'
+        def args = new Agent.emitBatch_args()
+        args.read(protocol)
+        protocol.readMessageEnd()
+        args.batch
     }
 
-    static void logAndPrintln(String line) {
-        log.debug(line)
-        println(line)
+    @Override
+    void close() {
+        socket.close()
     }
 }

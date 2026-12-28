@@ -20,39 +20,20 @@
 package features.core.configloadingandreloading
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
-import spock.lang.Shared
 import spock.lang.Unroll
 
 @Tag("scaffold.category.Core")
-class StartWithMissingConfigsTest extends ReposeValveTest {
-
-    @Shared
-    Map params = [:]
-
-    def setupSpec() {
-
-        params = properties.getDefaultTemplateParams()
-
-        // start a deproxy
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-    }
+class StartWithMissingConfigsTest extends ConfigLoadingSpec {
 
     @Unroll("start with missing #componentLabel config")
     def "start with missing #componentLabel config"() {
 
         given:
-
-        // set the common configs, but not the component-specific configs
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/core/configloadingandreloading/${componentLabel}-common", params)
+        prepareConfigs(componentLabel, null)
 
         repose.start(killOthersBeforeStarting: false,
                 waitOnJmxAfterStarting: false)
-        repose.waitForNon500FromUrl(reposeEndpoint)
+        repose.waitForDesiredResponseCodeFromUrl(reposeEndpoint, [200])
 
         expect: "if the file is missing then the default should produce 200's"
         deproxy.makeRequest(url: reposeEndpoint).receivedResponse.code == "200"

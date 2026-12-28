@@ -20,8 +20,7 @@
 package org.openrepose.filters.herp
 
 import java.io.StringWriter
-import java.net.{URL, URLDecoder}
-import java.nio.charset.StandardCharsets
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 

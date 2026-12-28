@@ -18,42 +18,23 @@
 #=_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_=_
 #
 
-- name: Set the target endpoint to the load balancer pointing to Repose
-  set_fact: test_load_balancer="{{ groups.load_balancer[0] }}"
-  tags:
-    - repose
-
-- name: Printing load balancer endpoint details
-  debug: var=test_load_balancer
-  tags:
-    - repose
-
-- name: Run Gatling against Repose
-  command: "gatling -s {{ gatling.test.package }}.{{ gatling.test.name }} -rf /root/gatling/current/results/{{ gatling.test.id|default(gatling.test.name) }}Repose-{{ ansible_date_time.epoch }} -rd {{ gatling.test.id|default(gatling.test.name) }}Repose"
+- name: Run Gatling against {{ target }}
+  command:
+    argv:
+      - "{{ gatling_home }}/bin/gatling.sh"
+      - "-s"
+      - "{{ gatling.test.package }}.{{ gatling.test.name }}"
+      - "-rf"
+      - "{{ gatling_home }}/results/{{ simulation }}-{{ ansible_facts.date_time.epoch }}"
+      - "-rd"
+      - "{{ simulation }}"
+  vars:
+    simulation: "{{ gatling.test.id | default(gatling.test.name) }}{{ target }}"
   environment:
-    GATLING_HOME: /root/gatling/current
-    JAVA_OPTS: -Dtest.base_url={{ test_load_balancer }}
-  async: "{{ (gatling.test.params.warmup_duration_in_min|int + gatling.test.params.duration_in_min|int + 2) * 60 }}"
-  poll: 60
-  tags:
-    - repose
+    GATLING_HOME: "{{ gatling_home }}"
+    JAVA_OPTS: "-Dtest.base_url={{ groups[target_group][0] }}"
+  async: "{{ (gatling.test.params.warmup_duration_in_min | int + gatling.test.params.duration_in_min | int + 2) * 60 }}"
+  poll: 10
 
-- name: Set the target endpoint to the load balancer pointing directly to the mock origin service
-  set_fact: test_load_balancer="{{ groups.no_repose_load_balancer[0] }}"
-  tags:
-    - origin
-
-- name: Printing load balancer endpoint details
-  debug: var=test_load_balancer
-  tags:
-    - origin
-
-- name: Run Gatling against the mock origin service
-  command: "gatling -s {{ gatling.test.package }}.{{ gatling.test.name }} -rf /root/gatling/current/results/{{ gatling.test.id|default(gatling.test.name) }}Origin-{{ ansible_date_time.epoch }} -rd {{ gatling.test.id|default(gatling.test.name) }}Origin"
-  environment:
-    GATLING_HOME: /root/gatling/current
-    JAVA_OPTS: -Dtest.base_url={{ test_load_balancer }}
-  async: "{{ (gatling.test.params.warmup_duration_in_min|int + gatling.test.params.duration_in_min|int + 2) * 60 }}"
-  poll: 60
-  tags:
-    - origin
+- import_tasks: fetch_results.yml
+  tags: [fetch_gatling_results]

@@ -1,10 +1,10 @@
-#jinja2: trim_blocks: "true", lstrip_blocks: "true"
+#jinja2: trim_blocks: True, lstrip_blocks: True
 <?xml version="1.0" encoding="UTF-8"?>
 <system-model xmlns="http://docs.openrepose.org/repose/system-model/v2.0">
     <nodes>
         {% for node in groups.performance %}
         <node id="proxy-n0{{ loop.index }}"
-              hostname="{{ hostvars[node]['ansible_eth0']['ipv4']['address'] }}"
+              hostname="{{ hostvars[node].ansible_facts.default_ipv4.address }}"
               http-port="{{ repose.config.system_model.http_port }}"/>
         {% endfor %}
     </nodes>

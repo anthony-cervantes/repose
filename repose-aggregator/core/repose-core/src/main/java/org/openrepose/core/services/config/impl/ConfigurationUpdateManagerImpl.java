@@ -37,117 +37,121 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Named
 public class ConfigurationUpdateManagerImpl implements ConfigurationUpdateManager, EventListener<ConfigurationEvent, ConfigurationResource> {
 
     private static final Logger LOG = LoggerFactory.getLogger(ConfigurationUpdateManagerImpl.class);
 
-    private final ConcurrentHashMap<String, ConcurrentHashMap<Integer, ParserListenerPair>> listenerMap;
-    private final Object listenerLock = new Object(); //AUGH
+    private final Map<String, WatchedResource> resources = new HashMap<>();
     private final EventService eventManager;
-    private final ThreadingService threadingService;
-    private ConfigurationResourceWatcher resourceWatcher;
-    private DestroyableThreadWrapper resourceWatcherThread;
+    private final DestroyableThreadWrapper watcher;
 
     @Inject
-    public ConfigurationUpdateManagerImpl(
-            EventService eventManager,
-            ThreadingService threadingService
-    ) {
+    public ConfigurationUpdateManagerImpl(EventService eventManager, ThreadingService threadingService) {
         this.eventManager = eventManager;
-        this.threadingService = threadingService;
-
-        listenerMap = new ConcurrentHashMap<>();
+        Poller poller = new Poller(this::poll, 15000);
+        watcher = new DestroyableThreadWrapper(threadingService.newThread(poller, "Configuration Watcher Thread"), poller);
     }
 
     @PostConstruct
     public void initialize() {
-        // Initialize the resource watcher
-        resourceWatcher = new ConfigurationResourceWatcher(eventManager);
-
-        //TODO: Make this interval configurable
-        final Poller pollerLogic = new Poller(resourceWatcher, 15000);
-
-        resourceWatcherThread = new DestroyableThreadWrapper(
-                threadingService.newThread(pollerLogic, "Configuration Watcher Thread"), pollerLogic);
-        resourceWatcherThread.start();
-
-        // Listen for configuration events
         eventManager.listen(this, ConfigurationEvent.class);
+        watcher.start();
     }
 
     @PreDestroy
     @Override
     public void destroy() {
-        resourceWatcherThread.destroy();
-        listenerMap.clear();
-    }
-
-    @Override
-    public <T> void registerListener(UpdateListener<T> listener, ConfigurationResource resource, ConfigurationParser<T> parser, String filterName) {
-        synchronized (listenerLock) {
-            ConcurrentHashMap<Integer, ParserListenerPair> resourceListeners = listenerMap.get(resource.name());
-
-            if (resourceListeners == null) {
-                resourceListeners = new ConcurrentHashMap<>();
-
-                listenerMap.put(resource.name(), resourceListeners);
-                resourceWatcher.watch(resource);
-            }
-
-            resourceListeners.put(listener.hashCode(), new ParserListenerPair(listener, parser, filterName));
+        eventManager.squelch(this, ConfigurationEvent.class);
+        watcher.destroy();
+        synchronized (this) {
+            resources.clear();
         }
     }
 
     @Override
-    public <T> void unregisterListener(UpdateListener<T> listener, ConfigurationResource resource) {
-        synchronized (listenerLock) {
-            ConcurrentHashMap<Integer, ParserListenerPair> resourceListeners = listenerMap.get(resource.name());
+    public synchronized <T> void registerListener(UpdateListener<T> listener, ConfigurationResource resource,
+                                                   ConfigurationParser<T> parser, String filterName) {
+        WatchedResource watched = resources.computeIfAbsent(resource.name(), key -> new WatchedResource(resource, new ArrayList<>()));
+        watched.remove(listener);
+        watched.subscriptions().add(new Subscription<>(new WeakReference<>(listener), parser));
+    }
 
-            if (resourceListeners != null) {
-                resourceListeners.remove(listener.hashCode());
+    @Override
+    public synchronized <T> void unregisterListener(UpdateListener<T> listener, ConfigurationResource resource) {
+        WatchedResource watched = resources.get(resource.name());
+        if (watched != null) {
+            watched.remove(listener);
+            if (watched.subscriptions().isEmpty()) {
+                resources.remove(resource.name());
+            }
+        }
+    }
 
-                if (resourceListeners.isEmpty()) {
-                    resourceWatcher.stopWatching(resource.name());
-                    listenerMap.remove(resource.name());
+    private void poll() {
+        List<ConfigurationResource> snapshot = new ArrayList<>();
+        synchronized (this) {
+            resources.values().removeIf(watched -> {
+                watched.subscriptions().removeIf(subscription -> subscription.listener().refersTo(null));
+                return watched.subscriptions().isEmpty();
+            });
+            resources.values().forEach(watched -> snapshot.add(watched.resource()));
+        }
+        for (ConfigurationResource resource : snapshot) {
+            try {
+                if (resource.updated()) {
+                    eventManager.newEvent(ConfigurationEvent.UPDATE, resource);
+                    LOG.info("Updated {}", resource.name());
                 }
+            } catch (Exception ex) {
+                // Configuration files may appear after startup. Keep watching for the next update.
+                LOG.trace("Error updating resource: {}", resource.name(), ex);
             }
         }
     }
-
 
     @Override
-    public void onEvent(Event<ConfigurationEvent, ConfigurationResource> e) {
-        final String payloadName = e.payload().name();
-        Map<Integer, ParserListenerPair> listeners = listenerMap.get(payloadName);
-
-        LOG.info("Configuration event triggered for: " + payloadName);
-        LOG.info("Notifying " + listeners.values().size() + " listeners");
-        for (ParserListenerPair parserListener : listeners.values()) {
-            UpdateListener updateListener = parserListener.getListener();
-
-            if (updateListener != null) {
-                LOG.info("Notifying " + updateListener.getClass().getName());
-
-                try {
-                    configUpdate(updateListener, parserListener.getParser().read(e.payload()));
-                } catch (Exception ex) {
-                    LOG.error("Configuration update error. Reason: {}", ex.getLocalizedMessage());
-                    LOG.trace("", ex);
-                }
-            } else {
-                LOG.warn("Update listener is null for " + payloadName);
+    public void onEvent(Event<ConfigurationEvent, ConfigurationResource> event) {
+        ConfigurationResource resource = event.payload();
+        List<Subscription<?>> subscriptions;
+        synchronized (this) {
+            WatchedResource watched = resources.get(resource.name());
+            if (watched == null || watched.resource() != resource) {
+                return; // The watch ended while this event was queued.
+            }
+            subscriptions = List.copyOf(watched.subscriptions());
+        }
+        LOG.info("Configuration event triggered for: {}", resource.name());
+        for (Subscription<?> subscription : subscriptions) {
+            try {
+                subscription.update(resource);
+            } catch (Exception ex) {
+                LOG.error("Configuration update error. Reason: {}", ex.getLocalizedMessage());
+                LOG.trace("", ex);
             }
         }
     }
 
-    private void configUpdate(UpdateListener upd, Object cfg) throws UpdateFailedException {
-        upd.configurationUpdated(cfg);
-        LOG.debug("Configuration Updated: " + cfg.toString());
-
+    private record WatchedResource(ConfigurationResource resource, List<Subscription<?>> subscriptions) {
+        void remove(UpdateListener<?> listener) {
+            subscriptions.removeIf(s -> s.listener().refersTo(null) || s.listener().get() == listener);
+        }
     }
 
+    private record Subscription<T>(WeakReference<UpdateListener<T>> listener, ConfigurationParser<T> parser) {
+        void update(ConfigurationResource resource) throws UpdateFailedException {
+            UpdateListener<T> target = listener.get();
+            if (target != null) {
+                T configuration = parser.read(resource);
+                target.configurationUpdated(configuration);
+                LOG.debug("Configuration Updated: {}", configuration);
+            }
+        }
+    }
 }

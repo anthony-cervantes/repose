@@ -26,12 +26,7 @@ The preview uses `development` for version attributes. Set `REPOSE_DOC_VERSION`
 when previewing a specific release. Diagram extensions and the original site theme,
 navigation, and search are not part of this lightweight preview.
 
-== Publishing Status
-
-The Gradle AsciiBinder build and publishing tasks in `build.gradle` are commented
-out. `./gradlew build` does not publish this documentation or refresh the upstream
-website. The old Docker/Ruby publisher remains as historical infrastructure and
-needs a separate update before it can be used for a release.
+The preview is local. The Gradle build does not publish the guides or update the upstream website.
 
 Keep includes relative to the page directory so that examples from component
 sources render in a checkout. Before submitting documentation changes, render all

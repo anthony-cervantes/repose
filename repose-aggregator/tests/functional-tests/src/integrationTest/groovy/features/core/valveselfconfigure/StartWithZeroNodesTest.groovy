@@ -22,72 +22,45 @@ package features.core.valveselfconfigure
 import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
-import spock.lang.Shared
 
 import java.util.concurrent.TimeUnit
+
+import static org.openrepose.framework.test.ReposeLauncher.MAX_STARTUP_TIME
 
 @Tag("scaffold.category.Core")
 class StartWithZeroNodesTest extends ReposeValveTest {
 
-    @Shared
-    int port
-
     def setupSpec() {
-
         deproxy = new Deproxy()
         deproxy.addEndpoint(properties.targetPort)
 
-        port = properties.reposePort
-
-        def params = properties.getDefaultTemplateParams()
-        params += [
-                'host': 'example.com',
-                'port': port,
-        ]
-
-        repose.configurationProvider.cleanConfigDirectory()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/core/valveselfconfigure/container-no-port", params)
-        repose.configurationProvider.applyConfigs("features/core/valveselfconfigure/zero-nodes", params)
-        repose.start(killOthersBeforeStarting: false, waitOnJmxAfterStarting: false)
+        def params = properties.defaultTemplateParams
+        repose.configurationProvider.applyConfigs('common', params)
+        repose.configurationProvider.applyConfigs('features/core/valveselfconfigure/container-no-port', params)
+        repose.configurationProvider.applyConfigs('features/core/valveselfconfigure/zero-nodes', params)
+        reposeLogSearch.cleanLog()
+        repose.start(waitOnJmxAfterStarting: false)
         reposeLogSearch.awaitByString(
-            "Configuration update error. Reason: Parsed object from XML does not match the expected " +
-                "configuration class. Expected: org.openrepose.core.systemmodel.config.SystemModel",
-            1,
-            35,
-            TimeUnit.SECONDS
-        )
+            'Configuration update error. Reason: Parsed object from XML does not match the expected ' +
+                'configuration class. Expected: org.openrepose.core.systemmodel.config.SystemModel',
+            1, MAX_STARTUP_TIME, TimeUnit.SECONDS)
     }
 
-    def "when we start with zero nodes in the system model, then switch to a system model with one  localhost node"() {
-
-        when: "Repose first starts up with zero nodes"
-        deproxy.makeRequest(url: "http://localhost:${port}")
-        then: "it should not connect"
-        thrown(ConnectException)
-
-        when: "change the configs while it's running - add a single localhost node"
-        def params = properties.getDefaultTemplateParams()
-        params += [
-                'host': 'localhost',
-                'port': port,
-        ]
-        repose.configurationProvider.applyConfigs('features/core/valveselfconfigure/one-node', params)
-        // note: this seems to be logged multiple times
-        reposeLogSearch.awaitByString(
-            "Configuration Updated: SystemModel",
-            3,
-            35,
-            TimeUnit.SECONDS
-        )
+    def "a running Valve starts serving after a valid node replaces the empty system model"() {
+        when:
+        deproxy.makeRequest(url: reposeEndpoint)
 
         then:
-        1 == 1
+        thrown(ConnectException)
 
-        when: "Repose reloads the configs"
-        def mc = deproxy.makeRequest(url: "http://localhost:${port}")
-        then: "the first node should be available"
-        mc.receivedResponse.code == "200"
-        mc.handlings.size() == 1
+        when:
+        def params = properties.defaultTemplateParams + [host: 'localhost', port: properties.reposePort]
+        repose.configurationProvider.applyConfigs('features/core/valveselfconfigure/one-node', params)
+        reposeLogSearch.awaitByString('node-1 -- Repose ready', 1, MAX_STARTUP_TIME, TimeUnit.SECONDS)
+        def chain = deproxy.makeRequest(url: reposeEndpoint)
+
+        then:
+        chain.receivedResponse.code == '200'
+        chain.handlings.size() == 1
     }
 }

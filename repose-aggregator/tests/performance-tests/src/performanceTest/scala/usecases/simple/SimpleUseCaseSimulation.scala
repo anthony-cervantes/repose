@@ -29,20 +29,7 @@ import org.openrepose.performance.test.AbstractReposeSimulation
   * Simple use case performance simulation.
   */
 class SimpleUseCaseSimulation extends AbstractReposeSimulation {
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .forever {
-      exec(postRequest)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("Simple Use Case Test")
-    .forever {
-      exec(postRequest)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("Simple Use Case Test")(_.forever(postRequest))
 
   def postRequest: HttpRequestBuilder = {
     http(session => session.scenario)

@@ -16,28 +16,25 @@
 package com.rackspace.com.papi.components.checker.step
 
 import java.net.URL
-import javax.xml.namespace.{NamespaceContext, QName}
+import javax.xml.XMLConstants.W3C_XML_SCHEMA_NS_URI
+import javax.xml.namespace.QName
 import javax.xml.transform.{Source, Templates, TransformerFactory}
 import javax.xml.transform.dom.{DOMResult, DOMSource}
 import javax.xml.transform.sax.{SAXSource, SAXTransformerFactory, TransformerHandler}
 import javax.xml.transform.stream.StreamSource
 import javax.xml.validation.{Schema, SchemaFactory}
-import javax.xml.xpath.XPathExpression
 
-import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
+import com.fasterxml.jackson.databind.JsonNode
 import com.github.fge.jsonschema.main.JsonSchemaFactory
 import com.github.fge.jsonschema.core.report.{ListReportProvider, LogLevel}
 import com.rackspace.com.papi.components.checker.Config
 import com.rackspace.com.papi.components.checker.step.base.{ConnectedStep, Step}
 import com.rackspace.com.papi.components.checker.step.startend._
-import com.rackspace.com.papi.components.checker.util.{ImmutableNamespaceContext, ObjectMapperPool, XPathExpressionPool}
-import com.saxonica.config.EnterpriseTransformerFactory
+import com.rackspace.com.papi.components.checker.util.{ImmutableNamespaceContext, JSONConverter, XPathExpressionPool}
 import net.sf.saxon.TransformerFactoryImpl
-import org.w3c.dom.Document
 import org.xml.sax.{Attributes, ContentHandler, InputSource, Locator, SAXParseException}
 
 import scala.collection.mutable.{ArrayBuffer, HashMap, Map}
-import scala.util.matching.Regex
 
 
 /**
@@ -48,14 +45,8 @@ import scala.util.matching.Regex
  * The StepHandler is also <b>not</b> thread safe.
  */
 class StepHandler(var contentHandler : ContentHandler, val config : Config) extends ContentHandler {
-  //
-  // ID -> Step
-  //
-  private[this] val steps : Map[String, Step] = new HashMap[String, Step]
-  //
-  // ID -> Next Step IDs
-  //
-  private[this] val next  : Map[String, Array[String]] = new HashMap[String, Array[String]]
+  private val steps = new HashMap[String, Step]
+  private val pendingLinks = ArrayBuffer.empty[(Array[Step], Array[String])]
   //
   // The start step
   //
@@ -84,7 +75,7 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
   //
   // JSON Schema buffer
   //
-  private[this] var jsonBuffer : StringBuilder = new StringBuilder()
+  private val jsonBuffer = new StringBuilder()
   //
   // Should we be processing the JSON buffer
   //
@@ -121,47 +112,17 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
     sf
   }
 
-  //
-  //  XSL 2.0 schema factory
-  //
-  private[this] val transformFactoryXSL2 : TransformerFactory = {
-    /**
-     * Packages up a saxon factory, but also specifies the classloader for the DynamicLoader within saxon
-     * @return
-     */
-    def saxonFactory() = {
-      val factory = TransformerFactory.newInstance("net.sf.saxon.TransformerFactoryImpl", this.getClass.getClassLoader)
-      val cast = factory.asInstanceOf[TransformerFactoryImpl]
-      cast.getConfiguration.getDynamicLoader.setClassLoader(this.getClass.getClassLoader)
-      factory
+  // Xalan only supports XSLT 1.0. Use Saxon HE for 2.0 unless EE was requested.
+  private[this] val transformFactoryXSL2: TransformerFactory = {
+    val name = config.xslEngine match {
+      case "SaxonEE" => "com.saxonica.config.EnterpriseTransformerFactory"
+      case _ => "net.sf.saxon.TransformerFactoryImpl"
     }
-    config.xslEngine match  {
-
-
-      case "SaxonEE" => {
-        val factory = TransformerFactory.newInstance("com.saxonica.config.EnterpriseTransformerFactory", this.getClass.getClassLoader)
-       /*
-       * I found this through here: http://sourceforge.net/p/saxon/mailman/message/29737564/
-       * A bit of deduction and stuff let me to assume that all dynamic loading is done with the DynamicLoader
-       * object. The only way to get ahold of that is to typecast the TransformerFactory to the actual class, and
-       * then get the DynamicLoader out of it, and set it's classloader to the one where the saxonica classes
-       * are located.
-       */
-        //Now that we have a Saxon EE transformer factory, we need to configure it...
-        //We have to do casting to get the configuration object, to configure the DynamicLoader for our classloader
-        //This is only needed for saxon EE, because it generates bytecode.
-        val cast = factory.asInstanceOf[EnterpriseTransformerFactory]
-        cast.getConfiguration.getDynamicLoader.setClassLoader(this.getClass.getClassLoader)
-        factory
-      }
-      case "SaxonHE" => saxonFactory()
-      // TODO:  if the wadl every explicitly calls out for  XSLT2 , we need to give them a SAXON transformer,
-      // Xalan doesn't support 2
-      case _ =>  saxonFactory()
-    }
+    val loader = getClass.getClassLoader
+    val factory = TransformerFactory.newInstance(name, loader).asInstanceOf[TransformerFactoryImpl]
+    factory.getConfiguration.getDynamicLoader.setClassLoader(loader)
+    factory
   }
-
-
 
   //
   //  XSL schema factory
@@ -175,35 +136,14 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
     }
   }
 
-  //
-  // Our schema...
-  //
-  private[this] var _schema : Schema = null
-  private[this] def schema(qn : QName) : Schema = {
-    if ((_schema == null) && (qn.getNamespaceURI != "http://www.w3.org/2001/XMLSchema")) {
-      throw new SAXParseException("No schema available.", locator)
-    } else if (_schema == null) {
-      schemaFactory.newSchema(new StreamSource(getClass.getResourceAsStream("/xsd/blank.xsd")))
-    } else {
-      _schema
-    }
-  }
-  private[this] def schema (qn : Array[QName]) : Schema = {
-    if ((_schema == null) && (qn.exists(q => q.getNamespaceURI != "http://www.w3.org/2001/XMLSchema"))) {
-      throw new SAXParseException("No schema available.", locator)
-    } else if (_schema == null) {
-      schemaFactory.newSchema(new StreamSource(getClass.getResourceAsStream("/xsd/blank.xsd")))
-    } else {
-      _schema
-    }
-  }
-  private[this] def schema : Schema = {
-    _schema
-  }
-  private[this] def schema_= (sch : Schema) : Unit = {
-    _schema = sch
-  }
+  private var schema: Schema = null
+  private lazy val builtInSchema = schemaFactory.newSchema(getClass.getResource("/xsd/blank.xsd"))
 
+  private def schemaFor(types: QName*): Schema = {
+    if (schema != null) schema
+    else if (types.forall(_.getNamespaceURI == W3C_XML_SCHEMA_NS_URI)) builtInSchema
+    else throw new SAXParseException("No schema available.", locator)
+  }
 
   //
   //  The document locator...
@@ -232,51 +172,67 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
 
   def this() = this( null, new Config() )
 
-  override def startElement (uri : String, localName : String, qname : String, atts : Attributes) = {
-    uri match {
-      case "http://www.rackspace.com/repose/wadl/checker" => startCheckerElement(uri, localName, qname, atts)
-      case "http://www.w3.org/2001/XMLSchema" => startSchemaElement(uri, localName, qname, atts)
-      case "http://www.w3.org/1999/XSL/Transform" => startTransformElement(uri, localName, qname, atts)
-      case _ => // ignore
-    }
-    if (contentHandler != null) {
-      contentHandler.startElement(uri, localName, qname, atts)
-    }
-    if (currentSchemaHandler != null) {
-      currentSchemaHandler.startElement(uri, localName, qname, atts)
-    }
-    if (currentXSLHandler != null) {
-      currentXSLHandler.startElement(uri, localName, qname, atts)
-    }
+  private final val CheckerNamespace = "http://www.rackspace.com/repose/wadl/checker"
+  private final val XslNamespace = "http://www.w3.org/1999/XSL/Transform"
+
+  // The optional downstream handler sees the whole document. Each inline
+  // schema or stylesheet has a separate handler for just its subtree.
+  private def forward(send: ContentHandler => Unit): Unit = {
+    if (contentHandler != null) send(contentHandler)
+    if (currentSchemaHandler != null) send(currentSchemaHandler)
+    if (currentXSLHandler != null) send(currentXSLHandler)
   }
 
-  override def endElement(uri : String, localName : String, qname : String) = {
-    uri match {
-      case "http://www.rackspace.com/repose/wadl/checker" => endCheckerElement(uri, localName, qname)
-      case "http://www.w3.org/2001/XMLSchema" => endSchemaElement(uri, localName, qname)
-      case "http://www.w3.org/1999/XSL/Transform" => endTransformElement(uri, localName, qname)
-      case _ => // ignore
+  override def startElement(uri: String, localName: String, qname: String, atts: Attributes): Unit = {
+    (uri, localName) match {
+      case (CheckerNamespace, "step") =>
+        if (processGrammar) setupGrammar
+        val step = new StepBuilder(atts).build()
+        steps(step.id) = step
+      case (CheckerNamespace, "grammar") => addGrammar(atts)
+      case (W3C_XML_SCHEMA_NS_URI, "schema") if currentSchemaHandler == null =>
+        currentSchemaResult = new DOMResult()
+        currentSchemaHandler = inlineHandler(currentSchemaResult)
+      case (XslNamespace, "transform" | "stylesheet") if currentXSLHandler == null =>
+        currentXSLResult = new DOMResult()
+        currentXSLHandler = inlineHandler(currentXSLResult)
+      case _ =>
     }
-
-    if (contentHandler != null) {
-      contentHandler.endElement(uri, localName, qname)
-    }
-    if (currentSchemaHandler != null) {
-      currentSchemaHandler.endElement(uri, localName, qname)
-    }
-    if (currentXSLHandler != null) {
-      currentXSLHandler.endElement(uri, localName, qname)
-    }
+    forward(_.startElement(uri, localName, qname, atts))
   }
 
-  override def endDocument = {
-    next.foreach { case (id, nexts) =>
-      val step = steps(id).asInstanceOf[ConnectedStep]
-      for ( i <- nexts.indices) {
-        step.next(i) = steps(nexts(i))
-      }
+  override def endElement(uri: String, localName: String, qname: String): Unit = {
+    (uri, localName) match {
+      case (CheckerNamespace, "step") if lastXSL != null => closeXSLTStep
+      case (CheckerNamespace, "grammar") => endGrammar
+      case (W3C_XML_SCHEMA_NS_URI, "schema") if currentSchemaHandler != null =>
+        currentSchemaHandler.endDocument()
+        currentSchemaHandler = null
+        grammarSources += new DOMSource(currentSchemaResult.getNode)
+        currentSchemaResult = null
+      case (XslNamespace, "transform" | "stylesheet") if currentXSLHandler != null =>
+        currentXSLHandler.endDocument()
+        currentXSLHandler = null
+        // The enclosing step compiles currentXSLResult when it closes.
+      case _ =>
     }
-    next.clear
+    forward(_.endElement(uri, localName, qname))
+  }
+
+  private def inlineHandler(result: DOMResult): TransformerHandler = {
+    val handler = saxTransformerFactory.newTransformerHandler()
+    handler.setResult(result)
+    handler.startDocument()
+    handler.setDocumentLocator(locator)
+    prefixes.foreach { case (prefix, uri) => handler.startPrefixMapping(prefix, uri) }
+    handler
+  }
+
+  override def endDocument(): Unit = {
+    pendingLinks.foreach { case (edges, targets) =>
+      targets.indices.foreach(i => edges(i) = steps(targets(i)))
+    }
+    pendingLinks.clear()
     if (contentHandler != null) {
       contentHandler.endDocument()
     }
@@ -285,97 +241,8 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
   //
   //  Returns the start step after the document has been parsed.
   //
-  def step : Step = start
+  def step: Step = start
 
-  //
-  //  Element handlers
-  //
-  private[this] def startCheckerElement (uri : String, localName : String, qname : String, atts : Attributes) = {
-    localName match {
-      case "step" =>
-        if (processGrammar) {
-          setupGrammar
-        }
-        atts.getValue("type") match {
-          case "START"       => addStart(atts)
-          case "ACCEPT"      => addAccept(atts)
-          case "URL_FAIL"    => addURLFail(atts)
-          case "METHOD_FAIL" => addMethodFail(atts)
-          case "REQ_TYPE_FAIL" => addReqTypeFail(atts)
-          case "CONTENT_FAIL" => addContentFail(atts)
-          case "URL"         => addURL(atts)
-          case "METHOD"      => addMethod(atts)
-          case "URLXSD"      => addURLXSD(atts)
-          case "REQ_TYPE"    => addReqType(atts)
-          case "WELL_XML"    => addWellXML(atts)
-          case "WELL_JSON"   => addWellJSON(atts)
-          case "XSD"         => addXSD(atts)
-          case "XPATH"       => addXPath(atts)
-          case "XSL"         => addXSLT(atts)
-          case "HEADER"      => addHeader(atts)
-          case "HEADERXSD"   => addHeaderXSD(atts)
-          case "HEADER_SINGLE" => addHeaderSingle(atts)
-          case "HEADERXSD_SINGLE" => addHeaderXSDSingle(atts)
-          case "HEADER_ANY"  => addHeaderAny(atts)
-          case "HEADERXSD_ANY"  => addHeaderXSDAny(atts)
-          case "HEADER_ALL" => addHeaderAll(atts)
-          case "SET_HEADER"  => addSetHeader(atts)
-          case "SET_HEADER_ALWAYS"  => addSetHeaderAlways(atts)
-          case "JSON_SCHEMA" => addJSONSchema(atts)
-          case "JSON_XPATH" => addJSONXPath(atts)
-          case "ASSERT"     => addAssert(atts)
-          case "CAPTURE_HEADER" => addCaptureHeader(atts)
-          case "POP_REP" => addPopRep(atts)
-          case "PUSH_XML_REP" => addPushXML(atts)
-          case "PUSH_JSON_REP" => addPushJSON(atts)
-        }
-      case "grammar" =>
-        addGrammar(atts)
-      case _ =>  // ignore
-    }
-  }
-
-  private[this] def endCheckerElement (uri : String, localName : String, qname : String) = {
-    localName match {
-      case "step" => if (lastXSL != null) closeXSLTStep
-      case "grammar" => endGrammar
-      case _ => //ignore
-    }
-  }
-
-  private[this] def startSchemaElement (uri : String, localName : String, qname : String, atts : Attributes) = {
-    localName match {
-      case "schema" => startInlineSchema
-      case _ => //ignore
-    }
-  }
-
-  private[this] def endSchemaElement (uri : String, localName : String, qname : String) = {
-    localName match {
-      case "schema" => endInlineSchema
-      case _ => //ignore
-    }
-  }
-
-  private[this] def startTransformElement (uri : String, localName : String, qname : String, atts : Attributes) = {
-    localName match {
-      case "transform" => startInlineXSL
-      case "stylesheet" => startInlineXSL
-      case _ => //ignore
-    }
-  }
-
-  private[this] def endTransformElement (uri : String, localName : String, qname : String) = {
-    localName match {
-      case "transform" => endInlineXSL
-      case "stylesheet" => endInlineXSL
-      case _ => //ignore
-    }
-  }
-
-  //
-  //  We add new grammar source, we use it for processing later.
-  //
   private[this] def addGrammar(atts : Attributes) : Unit = {
     val href = atts.getValue("href")
 
@@ -391,13 +258,7 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
       }
       case "SCHEMA_JSON" => {
         if (href != null) {
-          var om : ObjectMapper = null
-          try {
-            om = ObjectMapperPool.borrowParser
-            jsonGrammar = om.readValue(new URL(href), classOf[JsonNode])
-          } finally {
-            if (om != null) ObjectMapperPool.returnParser(om)
-          }
+          jsonGrammar = JSONConverter.reader.readValue[JsonNode](new URL(href))
         } else {
           processJSONBuffer = true
         }
@@ -405,77 +266,11 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
     }
   }
 
-  //
-  //  Grammar section ends
-  //
-  private[this] def endGrammar : Unit = {
+  private def endGrammar: Unit = {
     if (processJSONBuffer) {
-      var om : ObjectMapper = null
-      try {
-        om = ObjectMapperPool.borrowParser
-        jsonGrammar = om.readValue(jsonBuffer.toString, classOf[JsonNode])
-        jsonBuffer.setLength(0)
-        processJSONBuffer = false
-      } finally {
-        if (om != null) ObjectMapperPool.returnParser(om)
-      }
-    }
-  }
-
-  //
-  //  Handle internal schema....
-  //
-  private[this] def startInlineSchema : Unit = {
-    if (currentSchemaHandler == null) {
-      currentSchemaHandler = saxTransformerFactory.newTransformerHandler()
-      currentSchemaResult  = new DOMResult()
-      currentSchemaHandler.setResult (currentSchemaResult)
-
-      currentSchemaHandler.startDocument()
-      currentSchemaHandler.setDocumentLocator(locator)
-      prefixes.foreach { case (prefix, uri) => {
-        currentSchemaHandler.startPrefixMapping (prefix, uri)
-      }}
-    }
-  }
-
-  private[this] def endInlineSchema : Unit = {
-    if (currentSchemaHandler != null) {
-      currentSchemaHandler.endDocument()
-      currentSchemaHandler = null
-
-      grammarSources += new DOMSource(currentSchemaResult.getNode)
-
-      currentSchemaResult = null
-    }
-  }
-
-  //
-  //  Handle internal XSL...
-  //
-  private[this] def startInlineXSL : Unit = {
-    if (currentXSLHandler == null) {
-      currentXSLHandler = saxTransformerFactory.newTransformerHandler()
-      currentXSLResult = new DOMResult()
-      currentXSLHandler.setResult (currentXSLResult)
-
-      currentXSLHandler.startDocument()
-      currentXSLHandler.setDocumentLocator(locator)
-      prefixes.foreach { case (prefix, uri) => {
-        currentXSLHandler.startPrefixMapping (prefix, uri)
-      }}
-    }
-  }
-
-  private[this] def endInlineXSL : Unit = {
-    if (currentXSLHandler != null) {
-      currentXSLHandler.endDocument()
-      currentXSLHandler = null
-
-      //
-      //  The currentXSLResult is cleared by the step that consumes
-      //  it.
-      //
+      jsonGrammar = JSONConverter.reader.readValue[JsonNode](jsonBuffer.toString)
+      jsonBuffer.setLength(0)
+      processJSONBuffer = false
     }
   }
 
@@ -489,201 +284,177 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
     processGrammar = false
   }
 
+  // SAX reuses the Attributes object. Read it only while processing this step.
+  private final class StepBuilder(atts: Attributes) {
+    private val kind = atts.getValue("type")
+    private val id = atts.getValue("id")
+    private val label = atts.getValue("label")
+    private val name = atts.getValue("name")
+    private val pattern = atts.getValue("match")
 
-  private[this] def getPriority(atts : Attributes) : Long = atts.getValue("priority") match {
-    case null => 1
-    case s : String => s.toLong
-  }
+    private def priority: Long = Option(atts.getValue("priority")).fold(1L)(_.toLong)
+    private def message = Option(atts.getValue("message"))
+    private def code = Option(atts.getValue("code")).map(_.toInt)
+    private def captureHeader = Option(atts.getValue("captureHeader"))
+    private def isTenant: Boolean = atts.getValue("isTenant") match {
+      case "true" | "1" => true
+      case _ => false
+    }
 
-  //
-  //  The following add steps...
-  //
-  private[this] def addStart(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
+    private def matchingRoles: Option[Set[String]] =
+      Option(atts.getValue("matchingRoles")).map(_.split(" ").iterator.map(_.replace('\u00A0', ' ')).toSet)
 
-    start = new Start(id, label, new Array[Step](nexts.length))
-    next  +=  (id -> nexts)
-    steps +=  (id -> start)
-  }
+    def build(): Step = kind match {
+      case "ACCEPT" => new Accept(id, label, priority)
+      case "CONTENT_FAIL" => new ContentFail(id, label, priority)
+      case "REQ_TYPE_FAIL" => new ReqTypeFail(id, label, atts.getValue("notMatch").r, priority)
+      case "METHOD_FAIL" => Option(atts.getValue("notMatch")) match {
+        case Some(regex) => new MethodFailMatch(id, label, regex.r, priority)
+        case None => new MethodFail(id, label, priority)
+      }
+      case "URL_FAIL" => urlFailure()
+      case _ =>
+        // Forward references are resolved by endDocument, in the declared order.
+        val targets = Option(atts.getValue("next")).getOrElse {
+          throw new SAXParseException(s"Missing next attribute on $kind step $id", locator)
+        }.split(" ")
+        val edges = new Array[Step](targets.length)
+        val step = connected(edges)
+        pendingLinks += ((edges, targets))
+        step
+    }
 
-  private[this] def addAccept(atts : Attributes) : Unit = {
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val priority = getPriority (atts)
-
-    steps += (id -> new Accept(id, label, priority))
-  }
-
-  private[this] def addURLFail(atts : Attributes) : Unit = {
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val notMatch : String = atts.getValue("notMatch")
-    val notTypes : Array[String] = {
-      val nt = atts.getValue("notTypes")
-      if (nt != null) {
-        nt.split(" ")
-      } else {
-        null
+    private def urlFailure(): Step = {
+      val regex = Option(atts.getValue("notMatch")).map(_.r)
+      val types = Option(atts.getValue("notTypes")).map(_.split(" ").map(qname))
+      (regex, types) match {
+        case (None, None) => new URLFail(id, label, priority)
+        case (Some(r), None) => new URLFailMatch(id, label, r, priority)
+        case (None, Some(q)) => new URLFailXSD(id, label, q, schemaFor(q*), priority)
+        case (Some(r), Some(q)) => new URLFailXSDMatch(id, label, r, q, schemaFor(q*), priority)
       }
     }
-    val priority = getPriority (atts)
 
-    val notQNames : Array[QName] = {
-      if (notTypes != null) {
-        notTypes.map(x => qname(x))
-      } else {
-        null
+    private def connected(edges: Array[Step]): ConnectedStep = kind match {
+      case "START" =>
+        val root = new Start(id, label, edges)
+        start = root
+        root
+      case "URL" => new URI(id, label, Option(name), pattern.r, captureHeader, isTenant, edges)
+      case "URLXSD" =>
+        val qn = qname(pattern)
+        new URIXSD(id, label, Option(name), qn, schemaFor(qn), captureHeader, isTenant, edges)
+      case "METHOD" => new Method(id, label, pattern.r, edges)
+      case "REQ_TYPE" => new ReqType(id, label, pattern.r, edges)
+      case "WELL_XML" => new WellFormedXML(id, label, priority, edges)
+      case "WELL_JSON" => new WellFormedJSON(id, label, priority, edges)
+      case "XSD" =>
+        val transform = Option(atts.getValue("transform")).fold(config.doXSDGrammarTransform)(_.toBoolean)
+        new XSD(id, label, schema, transform, priority, edges)
+      case "JSON_SCHEMA" => new JSONSchema(id, label, jsonSchemaFactory.getJsonSchema(jsonGrammar), priority, edges)
+      case "XSL" => stylesheet(edges)
+      case "XPATH" | "JSON_XPATH" => xpath(edges)
+      case "ASSERT" | "CAPTURE_HEADER" | "PUSH_XML_REP" | "PUSH_JSON_REP" => expression(edges)
+      case "POP_REP" => new PopRep(id, label, edges)
+      case "SET_HEADER" => new SetHeader(id, label, name, atts.getValue("value"), edges)
+      case "SET_HEADER_ALWAYS" => new SetHeaderAlways(id, label, name, atts.getValue("value"), edges)
+      case "HEADER" | "HEADER_SINGLE" | "HEADER_ANY" | "HEADER_ALL" |
+           "HEADERXSD" | "HEADERXSD_SINGLE" | "HEADERXSD_ANY" => header(edges)
+      case _ => throw new SAXParseException(s"Unknown checker step $kind", locator)
+    }
+
+    private def header(edges: Array[Step]): ConnectedStep = kind match {
+      case "HEADER" =>
+        new Header(id, label, name, pattern.r, message, code, captureHeader, matchingRoles, isTenant, priority, edges)
+      case "HEADER_SINGLE" =>
+        new HeaderSingle(id, label, name, pattern.r, message, code, captureHeader, isTenant, priority, edges)
+      case "HEADER_ANY" =>
+        new HeaderAny(id, label, name, pattern.r, message, code, captureHeader, matchingRoles, isTenant, priority, edges)
+      case "HEADER_ALL" =>
+        val types = Option(pattern).map(_.split(" ").toList.map(qname))
+        val regex = Option(atts.getValue("matchRegEx")).map(_.r)
+        new HeaderAll(id, label, name, types, types.map(q => schemaFor(q.head)), regex,
+          message, code, captureHeader, matchingRoles, isTenant, priority, edges)
+      case "HEADERXSD" =>
+        val qn = qname(pattern)
+        new HeaderXSD(id, label, name, qn, schemaFor(qn), message, code, captureHeader, matchingRoles, isTenant, priority, edges)
+      case "HEADERXSD_SINGLE" =>
+        val qn = qname(pattern)
+        new HeaderXSDSingle(id, label, name, qn, schemaFor(qn), message, code, captureHeader, isTenant, priority, edges)
+      case "HEADERXSD_ANY" =>
+        val qn = qname(pattern)
+        new HeaderXSDAny(id, label, name, qn, schemaFor(qn), message, code, captureHeader, matchingRoles, isTenant, priority, edges)
+    }
+
+    private def checkXPath(description: String)(compile: => Unit): Unit = {
+      try compile
+      catch {
+        case e: SAXParseException => throw e
+        case e: Exception => throw new SAXParseException(s"Error while compiling $description: ${e.getMessage}", locator, e)
       }
     }
 
-    if (notMatch == null && notTypes == null) {
-      steps += (id -> new URLFail(id, label, priority))
-    } else if (notMatch != null && notTypes == null) {
-      steps += (id -> new URLFailMatch(id, label, notMatch.r, priority))
-    } else if (notMatch == null && notTypes != null) {
-      steps += (id -> new URLFailXSD(id, label, notQNames, schema(notQNames), priority))
-    } else {
-      steps += (id -> new URLFailXSDMatch(id, label, notMatch.r, notQNames, schema(notQNames), priority))
+    private def xpath(edges: Array[Step]): ConnectedStep = {
+      val context = ImmutableNamespaceContext(prefixes)
+      val version = Option(atts.getValue("version")).fold(config.xpathVersion)(_.toInt)
+      checkXPath("XPath expression") {
+        val compiled = XPathExpressionPool.borrowExpression(pattern, context, version)
+        XPathExpressionPool.returnExpression(pattern, context, version, compiled)
+      }
+      if (kind == "JSON_XPATH")
+        new JSONXPath(id, label, Option(name), pattern, message, code, context, version, captureHeader, isTenant, priority, edges)
+      else
+        new XPath(id, label, Option(name), pattern, message, code, context, version, captureHeader, isTenant, priority, edges)
     }
-  }
 
-  private[this] def addReqTypeFail(atts : Attributes) : Unit = {
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val notMatch : String = atts.getValue("notMatch")
-    val priority = getPriority (atts)
-
-    steps += (id -> new ReqTypeFail(id, label, notMatch.r, priority))
-  }
-
-  private[this] def addContentFail(atts : Attributes) : Unit = {
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val priority = getPriority (atts)
-
-    steps += (id -> new ContentFail(id, label, priority))
-  }
-
-  private[this] def addMethodFail(atts : Attributes) : Unit = {
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val notMatch : String = atts.getValue("notMatch")
-    val priority = getPriority (atts)
-
-    if (notMatch == null) {
-      steps += (id -> new MethodFail(id, label, priority))
-    } else {
-      steps += (id -> new MethodFailMatch (id, label, notMatch.r, priority))
-    }
-  }
-
-  private[this] def addReqType(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val _match : String = atts.getValue("match")
-
-    next += (id -> nexts)
-    steps += (id -> new ReqType(id, label, _match.r, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addWellXML(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val priority = getPriority (atts)
-
-    next += (id -> nexts)
-    steps += (id -> new WellFormedXML (id, label, priority, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addWellJSON(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val priority = getPriority (atts)
-
-    next += (id -> nexts)
-    steps += (id -> new WellFormedJSON (id, label, priority, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addXSD(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val transform : Boolean = {
-      val stransform = atts.getValue("transform")
-
-      if (stransform == null) {
-        config.doXSDGrammarTransform
-      } else {
-        stransform.toBoolean
+    private def expression(edges: Array[Step]): ConnectedStep = {
+      val context = ImmutableNamespaceContext(prefixes)
+      val version = Option(atts.getValue("version")).fold(Config.RAX_ASSERT_XPATH_VERSION)(_.toInt)
+      val path = if (kind == "ASSERT") pattern else atts.getValue("path")
+      val description = kind match {
+        case "ASSERT" => "assert"
+        case "CAPTURE_HEADER" => "capture header"
+        case _ => "rax:representation"
+      }
+      checkXPath(s"$description XPath expression") {
+        XPathStepUtil.parseXPath(path, context, version)
+      }
+      kind match {
+        case "ASSERT" => new Assert(id, label, path, message, code, context, version, priority, edges)
+        case "CAPTURE_HEADER" => new CaptureHeader(id, label, name, path, context, version, matchingRoles, isTenant, edges)
+        case "PUSH_XML_REP" => new PushXML(id, label, name, path, context, version, priority, edges)
+        case "PUSH_JSON_REP" => new PushJSON(id, label, name, path, context, version, priority, edges)
       }
     }
-    val priority = getPriority (atts)
 
-    next += (id -> nexts)
-    steps += (id -> new XSD(id, label, schema, transform, priority, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addJSONSchema(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val priority = getPriority (atts)
-
-    next += (id -> nexts)
-    steps += (id -> new JSONSchema(id, label, jsonSchemaFactory.getJsonSchema(jsonGrammar), priority, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addXSLT(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val href : String = atts.getValue("href")
-    val version : String = atts.getValue("version")
-    val priority = getPriority (atts)
-
-    try {
-      val templates : Templates = {
-        if (href != null) {
-          version match {
-            case "1" => transformFactoryXSL1.newTemplates(new StreamSource(href))
-            case vr : String  if (vr == "2" || vr == "3") => transformFactoryXSL2.newTemplates(new StreamSource(href))
-          }
-        } else {
-          null
+    private def stylesheet(edges: Array[Step]): XSL = {
+      val version = atts.getValue("version")
+      try {
+        val templates = Option(atts.getValue("href")).map { href =>
+          compileStylesheet(version, new StreamSource(href))
         }
+        val xsl = new XSL(id, label, templates.orNull, priority, edges)
+        if (templates.isEmpty) {
+          lastXSL = xsl
+          lastXSLVersion = version
+        }
+        xsl
+      } catch {
+        case e: Exception => throw new SAXParseException("Error while parsing XSLT", locator, e)
       }
-
-      val xsl = new XSL(id, label, templates, priority, new Array[Step](nexts.length))
-
-      next += (id -> nexts)
-      steps += (id -> xsl)
-
-      if (templates == null) {
-        lastXSL = xsl
-        lastXSLVersion = version
-      }
-    } catch {
-      case e : Exception => throw new SAXParseException("Error while parsing XSLT", locator, e)
     }
   }
 
-  private[this] def closeXSLTStep : Unit = {
+  private def compileStylesheet(version: String, source: Source): Templates = version match {
+    case "1" => transformFactoryXSL1.newTemplates(source)
+    case "2" | "3" => transformFactoryXSL2.newTemplates(source)
+    case _ => throw new IllegalArgumentException(s"Unsupported XSLT version $version")
+  }
+
+  private def closeXSLTStep: Unit = {
     try {
-      val templates : Templates = {
-        val xslDoc = currentXSLResult.getNode.asInstanceOf[Document]
-        lastXSLVersion match {
-          case "1" => transformFactoryXSL1.newTemplates(new DOMSource(xslDoc))
-          case vr : String if (vr == "2" || vr == "3")  => transformFactoryXSL2.newTemplates(new DOMSource(xslDoc))
-        }
-      }
-
-      steps += (lastXSL.id -> new XSL(lastXSL.id, lastXSL.label, templates, lastXSL.priority, lastXSL.next))
-
+      val templates = compileStylesheet(lastXSLVersion, new DOMSource(currentXSLResult.getNode))
+      steps(lastXSL.id) = new XSL(lastXSL.id, lastXSL.label, templates, lastXSL.priority, lastXSL.next)
     } catch {
       case e : Exception => throw new SAXParseException("Error while parsing XSLT", locator, e)
     } finally {
@@ -691,486 +462,6 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
       lastXSLVersion = null
       currentXSLResult = null
     }
-  }
-
-  private[this] def getOptQNameList(name : String, atts : Attributes) : Option[List[QName]] = {
-    val qlistString = atts.getValue(name)
-    if (qlistString == null) {
-      None
-    } else {
-      Some(qlistString.split(" ").toList.map(q => qname(q)))
-    }
-  }
-
-  private[this] def getOptRegex(name : String, atts : Attributes) : Option[Regex] = {
-    val rString = atts.getValue(name)
-    if (rString == null) {
-      None
-    } else {
-      Some(rString.r)
-    }
-  }
-
-  private[this] def getMessageCode(atts : Attributes) = {
-    val message : Option[String] = {
-      if (atts.getValue("message") == null) {
-        None
-      } else {
-        Some(atts.getValue("message"))
-      }
-    }
-    val code : Option[Int] = {
-      if (atts.getValue("code") == null) {
-        None
-      } else {
-        Some(atts.getValue("code").toInt)
-      }
-    }
-    (message, code)
-  }
-
-  private[this] def getCaptureHeader(atts : Attributes) = atts.getValue("captureHeader") match {
-    case s : String => Some(s)
-    case null => None
-  }
-
-  private[this] def getIsTenant(atts : Attributes) : Boolean = atts.getValue("isTenant") match {
-    case s : String if (s == "true" || s == "1") => true
-    case _ => false
-  }
-
-  private[this] def getMatchingRoles(atts : Attributes) : Option[Set[String]] = atts.getValue("matchingRoles") match {
-    case s : String => Some(Set[String]() ++ s.split(" ").map(_.replaceAll("\u00A0"," ")))
-    case _ => None
-  }
-
-  private[this] def addXPath(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val name : Option[String] = Option(atts.getValue("name"))
-    val _match : String = atts.getValue("match")
-    val captureHeader = getCaptureHeader(atts)
-    val mc = getMessageCode(atts)
-    val message = mc._1
-    val code = mc._2
-    val context : NamespaceContext = ImmutableNamespaceContext(prefixes)
-    val version : Int = {
-      val sversion = atts.getValue("version")
-
-      if (sversion == null) {
-        config.xpathVersion
-      } else {
-        sversion.toInt
-      }
-    }
-    val priority = getPriority (atts)
-    val isTenant = getIsTenant (atts)
-
-    //
-    //  Make an attempt to compile the XPath expression. Throw a
-    //  SAXParseException if something goes wrong.
-    //
-    var expression : XPathExpression = null
-    try {
-      expression = XPathExpressionPool.borrowExpression(_match, context, version)
-    } catch {
-      case spe : SAXParseException => throw spe
-      case e : Exception => throw new SAXParseException ("Error while compiling XPath expression: "+e.getMessage(), locator, e)
-    } finally {
-      if (expression != null) XPathExpressionPool.returnExpression(_match, context, version, expression)
-    }
-
-    next += (id -> nexts)
-    steps += (id -> new XPath(id, label, name, _match, message, code, context, version, captureHeader, isTenant, priority, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addJSONXPath(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val name : Option[String] = Option(atts.getValue("name"))
-    val _match : String = atts.getValue("match")
-    val captureHeader = getCaptureHeader(atts)
-    val mc = getMessageCode(atts)
-    val message = mc._1
-    val code = mc._2
-    val context : NamespaceContext = ImmutableNamespaceContext(prefixes)
-    val version : Int = {
-      val sversion = atts.getValue("version")
-
-      if (sversion == null) {
-        config.xpathVersion
-      } else {
-        sversion.toInt
-      }
-    }
-    val priority = getPriority (atts)
-    val isTenant = getIsTenant (atts)
-
-    //
-    //  Make an attempt to compile the XPath expression. Throw a
-    //  SAXParseException if something goes wrong.
-    //
-    var expression : XPathExpression = null
-    try {
-      expression = XPathExpressionPool.borrowExpression(_match, context, version)
-    } catch {
-      case spe : SAXParseException => throw spe
-      case e : Exception => throw new SAXParseException ("Error while compiling XPath expression: "+e.getMessage(), locator, e)
-    } finally {
-      if (expression != null) XPathExpressionPool.returnExpression(_match, context, version, expression)
-    }
-
-    next += (id -> nexts)
-    steps += (id -> new JSONXPath(id, label, name, _match, message, code, context, version, captureHeader, isTenant, priority, new Array[Step](nexts.length)))
-  }
-
-
-  private[this] def addAssert(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val _match : String = atts.getValue("match")
-    val mc = getMessageCode(atts)
-    val message = mc._1
-    val code = mc._2
-    val context : ImmutableNamespaceContext = ImmutableNamespaceContext(prefixes)
-    val version : Int = {
-      val sversion = atts.getValue("version")
-
-      if (sversion == null) {
-        Config.RAX_ASSERT_XPATH_VERSION
-      } else {
-        sversion.toInt
-      }
-    }
-    val priority = getPriority (atts)
-
-    //
-    //  Make an attempt to parse the XPath expression. Throw a
-    //  SAXParseException if something goes wrong.
-    //
-    try {
-      XPathStepUtil.parseXPath(_match, context, version)
-    } catch {
-      case spe : SAXParseException => throw spe
-      case e : Exception => throw new SAXParseException ("Error while compiling assert XPath expression: "+e.getMessage(), locator, e)
-    }
-
-    next += (id -> nexts)
-    steps += (id -> new Assert(id, label, _match, message, code, context, version, priority, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addCaptureHeader(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val name : String = atts.getValue("name")
-    val path : String = atts.getValue("path")
-    val context : ImmutableNamespaceContext = ImmutableNamespaceContext(prefixes)
-    val version : Int = {
-      val sversion = atts.getValue("version")
-
-      if (sversion == null) {
-        Config.RAX_ASSERT_XPATH_VERSION
-      } else {
-        sversion.toInt
-      }
-    }
-    val isTenant = getIsTenant (atts)
-    val matchingRoles = getMatchingRoles(atts)
-
-    //
-    //  Make an attempt to parse the XPath expression. Throw a
-    //  SAXParseException if something goes wrong.
-    //
-    try {
-      XPathStepUtil.parseXPath(path, context, version)
-    } catch {
-      case spe : SAXParseException => throw spe
-      case e : Exception => throw new SAXParseException ("Error while compiling capture header XPath expression: "+e.getMessage(), locator, e)
-    }
-
-    next += (id -> nexts)
-    steps += (id -> new CaptureHeader(id, label, name, path, context, version, matchingRoles, isTenant, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addPushXML(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val name : String = atts.getValue("name")
-    val path : String = atts.getValue("path")
-    val context : ImmutableNamespaceContext = ImmutableNamespaceContext(prefixes)
-    val version : Int = {
-      val sversion = atts.getValue("version")
-
-      if (sversion == null) {
-        Config.RAX_ASSERT_XPATH_VERSION
-      } else {
-        sversion.toInt
-      }
-    }
-    val priority = getPriority (atts)
-
-    //
-    //  Make an attempt to parse the XPath expression. Throw a
-    //  SAXParseException if something goes wrong.
-    //
-    try {
-      XPathStepUtil.parseXPath(path, context, version)
-    } catch {
-      case spe : SAXParseException => throw spe
-      case e : Exception => throw new SAXParseException ("Error while compiling rax:representation XPath expression: "+e.getMessage(), locator, e)
-    }
-
-    next += (id -> nexts)
-    steps += (id -> new PushXML(id, label, name, path, context, version, priority, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addPushJSON(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val name : String = atts.getValue("name")
-    val path : String = atts.getValue("path")
-    val context : ImmutableNamespaceContext = ImmutableNamespaceContext(prefixes)
-    val version : Int = {
-      val sversion = atts.getValue("version")
-
-      if (sversion == null) {
-        Config.RAX_ASSERT_XPATH_VERSION
-      } else {
-        sversion.toInt
-      }
-    }
-    val priority = getPriority (atts)
-
-    //
-    //  Make an attempt to parse the XPath expression. Throw a
-    //  SAXParseException if something goes wrong.
-    //
-    try {
-      XPathStepUtil.parseXPath(path, context, version)
-    } catch {
-      case spe : SAXParseException => throw spe
-      case e : Exception => throw new SAXParseException ("Error while compiling rax:representation XPath expression: "+e.getMessage(), locator, e)
-    }
-
-    next += (id -> nexts)
-    steps += (id -> new PushJSON(id, label, name, path, context, version, priority, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addPopRep(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-
-    next += (id -> nexts)
-    steps += (id -> new PopRep(id, label, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addURL(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val name : Option[String] = Option(atts.getValue("name"))
-    val _match : String = atts.getValue("match")
-    val captureHeader = getCaptureHeader(atts)
-    val isTenant = getIsTenant (atts)
-
-    next  += (id -> nexts)
-    steps += (id -> new URI(id, label, name, _match.r, captureHeader, isTenant, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addHeader(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val _match : String = atts.getValue("match")
-    val name : String = atts.getValue("name")
-    val mc = getMessageCode(atts)
-    val message = mc._1
-    val code = mc._2
-    val priority = getPriority (atts)
-    val captureHeader = getCaptureHeader(atts)
-    val isTenant = getIsTenant (atts)
-    val matchingRoles = getMatchingRoles(atts)
-
-    next += (id -> nexts)
-    steps += (id -> new Header(id, label, name, _match.r,
-                               message, code, captureHeader, matchingRoles, isTenant, priority,
-                               new Array[Step](nexts.length)))
-  }
-
-  private[this] def addHeaderSingle(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val _match : String = atts.getValue("match")
-    val name : String = atts.getValue("name")
-    val mc = getMessageCode(atts)
-    val message = mc._1
-    val code = mc._2
-    val priority = getPriority (atts)
-    val captureHeader = getCaptureHeader(atts)
-    val isTenant = getIsTenant (atts)
-
-    next += (id -> nexts)
-    steps += (id -> new HeaderSingle(id, label, name, _match.r,
-                               message, code, captureHeader, isTenant, priority,
-                               new Array[Step](nexts.length)))
-  }
-
-  private[this] def addHeaderAny(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val _match : String = atts.getValue("match")
-    val name : String = atts.getValue("name")
-    val mc = getMessageCode(atts)
-    val message = mc._1
-    val code = mc._2
-    val priority = getPriority (atts)
-    val captureHeader = getCaptureHeader(atts)
-    val isTenant = getIsTenant (atts)
-    val matchingRoles = getMatchingRoles(atts)
-
-    next += (id -> nexts)
-    steps += (id -> new HeaderAny(id, label, name, _match.r,
-                                  message, code, captureHeader, matchingRoles, isTenant,
-                                  priority, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addHeaderXSD(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val _match : String = atts.getValue("match")
-    val name : String = atts.getValue("name")
-    val qn : QName = qname(_match)
-    val mc = getMessageCode(atts)
-    val message = mc._1
-    val code = mc._2
-    val priority = getPriority (atts)
-    val captureHeader = getCaptureHeader(atts)
-    val isTenant = getIsTenant (atts)
-    val matchingRoles = getMatchingRoles(atts)
-
-    next += (id -> nexts)
-    steps += (id -> new HeaderXSD(id, label, name, qn, schema(qn),
-                                  message, code, captureHeader, matchingRoles, isTenant,
-                                  priority, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addHeaderXSDSingle(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val _match : String = atts.getValue("match")
-    val name : String = atts.getValue("name")
-    val qn : QName = qname(_match)
-    val mc = getMessageCode(atts)
-    val message = mc._1
-    val code = mc._2
-    val priority = getPriority (atts)
-    val captureHeader = getCaptureHeader(atts)
-    val isTenant = getIsTenant (atts)
-
-    next += (id -> nexts)
-    steps += (id -> new HeaderXSDSingle(id, label, name, qn, schema(qn),
-                                  message, code, captureHeader, isTenant,
-                                  priority, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addHeaderXSDAny(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val _match : String = atts.getValue("match")
-    val name : String = atts.getValue("name")
-    val qn : QName = qname(_match)
-    val mc = getMessageCode(atts)
-    val message = mc._1
-    val code = mc._2
-    val priority = getPriority (atts)
-    val captureHeader = getCaptureHeader(atts)
-    val isTenant = getIsTenant (atts)
-    val matchingRoles = getMatchingRoles(atts)
-
-    next += (id -> nexts)
-    steps += (id -> new HeaderXSDAny(id, label, name, qn, schema(qn),
-                                     message, code, captureHeader, matchingRoles, isTenant,
-                                     priority, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addHeaderAll(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val _match : Option[List[QName]] = getOptQNameList("match", atts)
-    val _schema : Option[Schema]  = if (_match.isEmpty) None else Some(schema(_match.get.head))
-    val value  = getOptRegex("matchRegEx", atts)
-    val name : String = atts.getValue("name")
-    val mc = getMessageCode(atts)
-    val message = mc._1
-    val code = mc._2
-    val priority = getPriority (atts)
-    val captureHeader = getCaptureHeader(atts)
-    val isTenant = getIsTenant (atts)
-    val matchingRoles = getMatchingRoles(atts)
-
-    next += (id -> nexts)
-    steps += (id -> new HeaderAll(id, label, name, _match, _schema, value,
-                                  message, code, captureHeader, matchingRoles, isTenant,
-                                  priority, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addSetHeader(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val name : String = atts.getValue("name")
-    val value : String = atts.getValue("value")
-
-    next += (id -> nexts)
-    steps += (id -> new SetHeader(id, label, name, value, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addSetHeaderAlways(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val name : String = atts.getValue("name")
-    val value : String = atts.getValue("value")
-
-    next += (id -> nexts)
-    steps += (id -> new SetHeaderAlways(id, label, name, value, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addMethod(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val _match : String = atts.getValue("match")
-
-    next  += (id -> nexts)
-    steps += (id -> new Method(id, label, _match.r, new Array[Step](nexts.length)))
-  }
-
-  private[this] def addURLXSD(atts : Attributes) : Unit = {
-    val nexts : Array[String] = atts.getValue("next").split(" ")
-    val id : String = atts.getValue("id")
-    val label : String = atts.getValue("label")
-    val name : Option[String] = Option(atts.getValue("name"))
-    val _match : String = atts.getValue("match")
-    val qn : QName = qname(_match)
-    val captureHeader = getCaptureHeader(atts)
-    val isTenant = getIsTenant (atts)
-
-    next  += (id -> nexts)
-    steps += (id -> new URIXSD(id, label, name, qn, schema(qn), captureHeader, isTenant, new Array[Step](nexts.length)))
   }
 
   private[this] def qname(_match : String)  : QName = {
@@ -1185,95 +476,35 @@ class StepHandler(var contentHandler : ContentHandler, val config : Config) exte
   //
   //  Other content handler methods
   //
-  override def characters(ch : Array[Char], start : Int, length : Int) = {
-    if (contentHandler != null) {
-      contentHandler.characters(ch, start, length)
-    }
-    if (currentSchemaHandler != null) {
-      currentSchemaHandler.characters(ch, start, length)
-    }
-    if (currentXSLHandler != null) {
-      currentXSLHandler.characters(ch, start, length)
-    }
-    if (processJSONBuffer) {
-      jsonBuffer.appendAll (ch, start, length)
-    }
+  override def characters(ch: Array[Char], start: Int, length: Int): Unit = {
+    forward(_.characters(ch, start, length))
+    if (processJSONBuffer) jsonBuffer.appendAll(ch, start, length)
   }
-  override def startPrefixMapping (prefix : String, uri : String) = {
-    prefixes += (prefix -> uri)
 
-    if (contentHandler != null) {
-      contentHandler.startPrefixMapping(prefix, uri)
-    }
-    if (currentSchemaHandler != null) {
-      currentSchemaHandler.startPrefixMapping(prefix, uri)
-    }
-    if (currentXSLHandler != null) {
-      currentXSLHandler.startPrefixMapping(prefix, uri)
-    }
+  override def startPrefixMapping(prefix: String, uri: String): Unit = {
+    prefixes(prefix) = uri
+    forward(_.startPrefixMapping(prefix, uri))
   }
-  override def endPrefixMapping (prefix : String) = {
+
+  override def endPrefixMapping(prefix: String): Unit = {
     prefixes -= prefix
+    forward(_.endPrefixMapping(prefix))
+  }
 
-    if (contentHandler != null) {
-      contentHandler.endPrefixMapping(prefix)
-    }
-    if (currentSchemaHandler != null) {
-      currentSchemaHandler.endPrefixMapping(prefix)
-    }
-    if (currentXSLHandler != null) {
-      currentXSLHandler.endPrefixMapping(prefix)
-    }
-  }
-  override def ignorableWhitespace(ch : Array[Char], start : Int, length : Int) = {
-    if (contentHandler != null) {
-      contentHandler.ignorableWhitespace(ch, start, length)
-    }
-    if (currentSchemaHandler != null) {
-      currentSchemaHandler.ignorableWhitespace(ch, start, length)
-    }
-    if (currentXSLHandler != null) {
-      currentXSLHandler.ignorableWhitespace(ch, start, length)
-    }
-  }
-  override def processingInstruction(target : String, data : String) = {
-    if (contentHandler != null) {
-      contentHandler.processingInstruction(target, data)
-    }
-    if (currentSchemaHandler != null) {
-      currentSchemaHandler.processingInstruction(target, data)
-    }
-    if (currentXSLHandler != null) {
-      currentXSLHandler.processingInstruction(target, data)
-    }
-  }
-  override def setDocumentLocator(locator : Locator) = {
+  override def ignorableWhitespace(ch: Array[Char], start: Int, length: Int): Unit =
+    forward(_.ignorableWhitespace(ch, start, length))
+
+  override def processingInstruction(target: String, data: String): Unit =
+    forward(_.processingInstruction(target, data))
+
+  override def setDocumentLocator(locator: Locator): Unit = {
     this.locator = locator
+    forward(_.setDocumentLocator(locator))
+  }
 
-    if (contentHandler != null) {
-      contentHandler.setDocumentLocator(locator)
-    }
-    if (currentSchemaHandler != null) {
-      currentSchemaHandler.setDocumentLocator(locator)
-    }
-    if (currentXSLHandler != null) {
-      currentXSLHandler.setDocumentLocator(locator)
-    }
-  }
-  override def skippedEntity (name : String) = {
-    if (contentHandler != null) {
-      contentHandler.skippedEntity(name)
-    }
-    if (currentSchemaHandler != null) {
-      currentSchemaHandler.skippedEntity(name)
-    }
-    if (currentXSLHandler != null) {
-      currentXSLHandler.skippedEntity(name)
-    }
-  }
-  override def startDocument = {
-    if (contentHandler != null) {
-      contentHandler.startDocument()
-    }
+  override def skippedEntity(name: String): Unit = forward(_.skippedEntity(name))
+
+  override def startDocument(): Unit = {
+    if (contentHandler != null) contentHandler.startDocument()
   }
 }

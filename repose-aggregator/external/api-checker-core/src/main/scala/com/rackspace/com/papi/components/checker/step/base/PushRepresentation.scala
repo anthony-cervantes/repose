@@ -15,14 +15,8 @@
  */
 package com.rackspace.com.papi.components.checker.step.base
 
-
-import java.io.ByteArrayInputStream
-
-import java.nio.charset.StandardCharsets
-
 import jakarta.servlet.FilterChain
 
-import com.rackspace.com.papi.components.checker.Config
 import com.rackspace.com.papi.components.checker.step.XPathStepUtil
 import com.rackspace.com.papi.components.checker.step.results.{MismatchResult, MultiFailResult, Result}
 import com.rackspace.com.papi.components.checker.servlet._

@@ -20,73 +20,21 @@
 package features.services.opentracing
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.openrepose.framework.test.mocks.MockTracerCollector
-import org.rackspace.deproxy.Deproxy
-import spock.lang.Unroll
 
 @Tag("scaffold.category.Services")
-class OpenTracingServiceInvalidHostHttpTest extends ReposeValveTest {
-
-    def static originEndpoint
-    def static tracerEndpoint
-
-    static MockTracerCollector fakeTracer
-
-    static String TRACING_HEADER = "uber-trace-id"
-
+class OpenTracingServiceInvalidHostHttpTest extends OpenTracingSpec {
     def setupSpec() {
-
-        deproxy = new Deproxy()
-
-        def params = properties.defaultTemplateParams
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/services/opentracing/common", params)
-        repose.configurationProvider.applyConfigs(
-            "features/services/opentracing/invalidhost/http",
-            params + ['collectorTracingPort': properties.collectorTracingPort])
-
-        originEndpoint = deproxy.addEndpoint(params.targetPort, 'origin service')
-
-
-        fakeTracer = new MockTracerCollector(properties.collectorTracingPort)
-
-        tracerEndpoint = deproxy.addEndpoint(properties.collectorTracingPort,
-            'tracer http service', null, fakeTracer.handler)
-
-
-        repose.start(true, false, "node1")
-        repose.waitForNon500FromUrl(reposeEndpoint)
+        startTracing('invalidhost', 'http')
     }
 
-    @Unroll("Should return 200 with #method")
-    def "when OpenTracing config has invalid host, no trace information is passed in tracing header"() {
+    def "report the span locally even if the HTTP collector cannot be reached on #method"() {
+        when:
+        def span = getSpan(send(method).handlings.first().request)
 
-        when: "Request is sent through repose"
-        def messageChain = deproxy.makeRequest(url: reposeEndpoint, method: method)
-
-        then: "The request should have reached the origin service"
-        messageChain.handlings.size() == 1
-
-        and: "Repose should return with a 200"
-        messageChain.receivedResponse.code == "200"
-
-        and: "OpenTracingService has logged that span was sent to tracer"
-        //TODO: right now this is a no-op.  We aren't told that the trace is lost.  Not good.  However, in future
-        // releases, we should have a story to add support for dropwizard
-        def traceId = URLDecoder.decode(messageChain.handlings.get(0).request.headers.getFirstValue(TRACING_HEADER), "UTF-8")
-        def logLines = reposeLogSearch.searchByString("Span reported: $traceId")
-        logLines.size() == 1
-
+        then:
+        reposeLogSearch.awaitByString(spanLog(span)).size() == 1
 
         where:
-        method   | _
-        "GET"    | _
-        "PUT"    | _
-        "POST"   | _
-        "PATCH"  | _
-        "DELETE" | _
-        "TRACE"  | _
-        "HEAD"   | _
+        method << METHODS
     }
 }

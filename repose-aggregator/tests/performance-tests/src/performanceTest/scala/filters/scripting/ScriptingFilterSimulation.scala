@@ -29,20 +29,7 @@ import org.openrepose.performance.test.AbstractReposeSimulation
   * Scripting filter performance simulation.
   */
 class ScriptingFilterSimulation extends AbstractReposeSimulation {
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .forever {
-      exec(getFooBarBaz)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("Scripting Filter Test")
-    .forever {
-      exec(getFooBarBaz)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("Scripting Filter Test")(_.forever(getFooBarBaz))
 
   def getFooBarBaz: HttpRequestBuilder = {
     http(session => session.scenario)

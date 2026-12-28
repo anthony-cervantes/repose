@@ -5,27 +5,17 @@ dependencies {
     api project(':repose-aggregator:core:repose-core-api')
     api "xalan:xalan"
     api "org.slf4j:slf4j-api"
-    api "commons-io:commons-io"
     api "com.google.guava:guava" // Forces the version used by jtwig-core
     api "org.jtwig:jtwig-core"
     api "org.parboiled:parboiled-java"
     api platform("org.ow2.asm:asm-bom")
 
-    compileOnly "jakarta.servlet:jakarta.servlet-api"
-
-    testImplementation "junit:junit"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.hamcrest:hamcrest"
-    testImplementation "org.mockito:mockito-core"
-    testImplementation "org.scala-lang:scala-library"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
     testImplementation "com.typesafe.scala-logging:scala-logging_$scalaMajDotMin"
     testImplementation "org.apache.groovy:groovy-all"
     testImplementation "org.spockframework:spock-core"
-    testImplementation "org.apache.logging.log4j:log4j-slf4j2-impl"
-    testImplementation "org.apache.logging.log4j:log4j-core"
-    testImplementation "org.apache.logging.log4j:log4j-core-test"
+    testRuntimeOnly "org.apache.logging.log4j:log4j-slf4j2-impl"
 }
 
 test {
@@ -33,20 +23,7 @@ test {
 }
 
 license {
-    excludes(["**/limits.xsd", "**/atom.xsd", "**/httpx-headers.xsd", "**/httpx-common.xsd", "**/httpx.xsd",
-              "**/versioning-schema1.1.xsd.txt", "**/versioning.xsd", "**/xproc-papi.xsd", "**/xml.xsd", "**/xproc.xsd",
-              "**/test.properties", "**/README.md"])
+    excludes(["**/test.properties"])
 }
 
-jacocoTestCoverageVerification {
-    violationRules {
-        rules.forEach { rule ->
-            rule.limits.forEach { limit ->
-                if (limit.counter == 'INSTRUCTION' && limit.value == 'COVEREDRATIO') {
-                    // todo: set to the current coverage -- need more coverage, but we don't want the build to fail for the baseline
-                    limit.minimum = 0.56
-                }
-            }
-        }
-    }
-}
+ext.jacocoMinimum = 0.56

@@ -1,3 +1,7 @@
+import javax.xml.transform.TransformerFactory
+import javax.xml.transform.stream.StreamResult
+import javax.xml.transform.stream.StreamSource
+
 // JAXB was removed from the JDK in Java 11. Keep schema generation and its
 // compiler plugins on their own classpath, separate from application classes.
 configurations {
@@ -10,26 +14,55 @@ configurations {
     }
 }
 
+def schemaBase = findProperty('jaxbSchemaBase') ?: 'src/main/resources/META-INF/schema'
+def stylesheet = file(findProperty('jaxbXsltFile') ?: rootProject.file('repose-aggregator/src/config/xsl/remove-1.1-elements.xsl'))
+def schemas = fileTree(schemaBase) {
+    include '**/*.xsd', '**/*.xjb'
+    exclude '**/examples/**/*.xjb'
+    exclude stylesheet.isFile() ? '**/system-model.xsd' : '**/examples/**'
+}
+
+def preparedSchemas = layout.buildDirectory.dir('src/generated-xsd')
+def transformXSDs = tasks.register('transformXSDs', Sync) {
+    description = 'Prepare XML schemas and bindings for XJC'
+    from schemas
+    includeEmptyDirs = false
+    into preparedSchemas
+    inputs.files(stylesheet)
+
+    doLast {
+        if (!stylesheet.isFile()) return
+        def templates = TransformerFactory.newDefaultInstance().newTemplates(new StreamSource(stylesheet))
+        schemas.visit { entry ->
+            if (!entry.directory && entry.name.endsWith('.xsd')) {
+                def target = entry.relativePath.getFile(destinationDir)
+                templates.newTransformer().transform(new StreamSource(entry.file), new StreamResult(target))
+            }
+        }
+    }
+}
+
 tasks.register('xjc', JavaExec) {
-    ext.schemaDirectory = file('src/main/resources/META-INF/schema')
-    ext.destinationDirectory = file("$buildDir/src/generated-sources")
+    dependsOn transformXSDs
+    def sources = fileTree(preparedSchemas) { include '**/*.xsd' }
+    def bindings = fileTree(preparedSchemas) { include '**/*.xjb' }
+    def output = layout.buildDirectory.dir('src/generated-sources').get().asFile
     ext.extraArgs = []
 
     mainClass = 'com.sun.tools.xjc.Driver'
     classpath = configurations.xjc
     maxHeapSize = '256m'
 
-    inputs.files(provider { fileTree(schemaDirectory) { include '**/*.xsd', '**/*.xjb' } })
-    inputs.files(configurations.xjc)
+    inputs.files(sources).skipWhenEmpty().ignoreEmptyDirectories()
+    inputs.files(bindings)
     inputs.property('extraArgs', provider { extraArgs })
-    outputs.dir(provider { destinationDirectory })
-    onlyIf { !fileTree(schemaDirectory) { include '**/*.xsd' }.empty }
+    outputs.dir(output)
 
     doFirst {
-        destinationDirectory.mkdirs()
-        def schemas = fileTree(schemaDirectory) { include '**/*.xsd' }.files.sort()
-        def bindings = fileTree(schemaDirectory) { include '**/*.xjb' }.files.sort()
-        args = ['-d', destinationDirectory.absolutePath, '-extension', '-no-header', '-quiet'] + extraArgs +
-            bindings.collectMany { ['-b', it.absolutePath] } + schemas.collect { it.absolutePath }
+        // A removed schema must not leave Java types behind in an incremental build.
+        output.deleteDir()
+        output.mkdirs()
+        args = ['-d', output.absolutePath, '-extension', '-no-header', '-quiet'] + extraArgs +
+            bindings.files.sort().collectMany { ['-b', it.absolutePath] } + sources.files.sort()*.absolutePath
     }
 }

@@ -20,13 +20,16 @@
 package org.openrepose.valve
 
 import java.io.File
+import java.util.concurrent.CountDownLatch
 
 import com.typesafe.config.Config
 import javax.net.ssl.SSLContext
 import org.openrepose.core.spring.CoreSpringProvider
 import org.openrepose.valve.spring.ValveRunner
 import org.slf4j.LoggerFactory
+import org.springframework.context.{ApplicationEvent, ApplicationListener, ConfigurableApplicationContext}
 import org.springframework.context.annotation.AnnotationConfigApplicationContext
+import org.springframework.context.event.ContextClosedEvent
 
 class Valve {
 
@@ -108,34 +111,16 @@ class Valve {
       } else {
         val logger = LoggerFactory.getLogger(this.getClass)
 
-        //If we're going to start up stuff for realsies, register a shutdown hook now.
-        sys.ShutdownHookThread {
-          shutdown()
-        }
-
         logger.info(banner)
 
         logger.info("Starting up Repose Core...")
-        //Set up the core spring services, and get a ValveRunner
         val coreSpringProvider = CoreSpringProvider.getInstance()
-        //Fire up the core spring context, configuring repose and such
         coreSpringProvider.initializeCoreContext(valveConfig.configDirectory.getAbsolutePath, valveConfig.insecure)
-
-        val coreContext = coreSpringProvider.getCoreContext
-
-        //TODO: in theory, the logging spring bean will have been activated, and I can probably get a logger
-
-        //Set up all the valve context, it's lazy, so it won't get instantiated until here as well.
-        valveContext.setParent(coreContext)
-        valveContext.scan("org.openrepose.valve") //TODO: config file?
+        valveContext.setParent(coreSpringProvider.getCoreContext)
+        valveContext.scan("org.openrepose.valve")
         valveContext.refresh()
 
-        //Get dat bean
-        val valveRunner: ValveRunner = valveContext.getBean[ValveRunner](classOf[ValveRunner])
-
-        //make it go
-        //TODO: possibly a try/catch around this guy to deal with exceptions
-        valveRunner.run(valveConfig.configDirectory.getAbsolutePath, valveConfig.insecure, valveConfig.testMode)
+        run(valveConfig.testMode)
       }
     } getOrElse {
       //Not a valid config!
@@ -143,23 +128,33 @@ class Valve {
     }
   }
 
-  def shutdown() = {
+  private[valve] def run(testMode: Boolean): Int = {
+    val core = valveContext.getParent.asInstanceOf[ConfigurableApplicationContext]
+    val runner = valveContext.getBean(classOf[ValveRunner])
+    val stopped = new CountDownLatch(1)
+
+    // The core owns the JVM shutdown hook. Its services must outlive every
+    // Jetty node. Ignore close events propagated from child contexts on reload.
+    val onClose: ApplicationListener[ApplicationEvent] = {
+      case event: ContextClosedEvent if event.getApplicationContext eq core =>
+        shutdown()
+        stopped.await()
+      case _ =>
+    }
+    core.addApplicationListener(onClose)
     try {
-      val valveRunner: ValveRunner = valveContext.getBean[ValveRunner](classOf[ValveRunner])
-      //Tell the valve runner to unlatch
-      valveRunner.destroy()
-
-    } catch {
-      case e: Exception =>
-      //Unable to shut stuff down nicely, maybe because it's not been fired up yet...
+      if (core.isClosed) 0 else runner.run(testMode)
+    } finally {
+      try shutdown()
+      finally {
+        stopped.countDown()
+        core.removeApplicationListener(onClose)
+      }
     }
-
-    if (valveContext.isActive && valveContext.isRunning) {
-      //Shutdown the spring context, which should kill everything
-      valveContext.stop()
-    }
-
   }
+
+  // Closing the child context invokes ValveRunner.destroy(), releasing run().
+  def shutdown(): Unit = valveContext.close()
 
   case class ValveConfig(configDirectory: File = new File("/etc/repose"),
                          insecure: Boolean = false,

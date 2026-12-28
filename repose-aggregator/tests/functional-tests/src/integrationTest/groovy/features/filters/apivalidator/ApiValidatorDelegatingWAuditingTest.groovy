@@ -27,12 +27,10 @@ import org.rackspace.deproxy.MessageChain
 
 @Tag("scaffold.category.XmlParsing")
 class ApiValidatorDelegatingWAuditingTest extends ReposeValveTest {
-    def static originEndpoint
-
     def setupSpec() {
         reposeLogSearch.cleanLog()
         deproxy = new Deproxy()
-        originEndpoint = deproxy.addEndpoint(properties.targetPort, 'origin service')
+        deproxy.addEndpoint(properties.targetPort, 'origin service')
 
         def params = properties.getDefaultTemplateParams()
         repose.configurationProvider.applyConfigs("common", params)
@@ -46,27 +44,21 @@ class ApiValidatorDelegatingWAuditingTest extends ReposeValveTest {
         when:
         MessageChain mc = deproxy.makeRequest(
             url: reposeEndpoint + "/audit",
-            method: method,
-            headers: ['x-tRACE-rEQUEST': 'true'] + headers,
+            method: "POST",
+            headers: ['x-tRACE-rEQUEST': 'true', 'x-roles': 'default', 'Content-Type': 'application/atom+xml'],
             requestBody: "horrible input")
 
         then:
         String logLine = reposeLogSearch.searchByString("TRACE intrafilter-logging - .*\"currentFilter\":\"derp\",\"httpMethod\":\"POST\"")
         logLine.length() > 0
-        String jsonpart = logLine.substring(logLine.indexOf("{"))
-        println(jsonpart)
-        def slurper = new JsonSlurper()
-        def result = slurper.parseText(jsonpart)
+        def result = new JsonSlurper().parseText(logLine.substring(logLine.indexOf("{")))
         reposeLogSearch.searchByString("intrafilterlogging.RequestLog - Unable to populate request body").size() != 0
         reposeLogSearch.searchByString("java.io.IOException: Stream closed").size() != 0
         mc.receivedResponse.code == "400"
-        mc.receivedResponse.message == "Bad Content: Content is not allowed in prolog."
-        result.httpMethod == method
+        mc.handlings.empty
+        result.headers["x-delegated"].contains("status_code=400`component=api-validator`message=Bad Content: Content is not allowed in prolog.")
+        result.httpMethod == "POST"
         result.headers["Host"] == reposeEndpoint - "http://"
         result.headers["User-Agent"].contains("deproxy")
-
-        where:
-        method | headers
-        "POST" | ["x-roles": "default", "Content-Type": "application/atom+xml"]
     }
 }

@@ -1,9 +1,5 @@
 apply plugin: 'com.gradleup.shadow'
 
-configurations {
-    fatJar
-}
-
 dependencies {
     api project(':repose-aggregator:commons:commons-utilities')
     api project(':repose-aggregator:components:services:datastore-service:datastore-service-api')
@@ -26,10 +22,6 @@ shadowJar {
     exclude 'META-INF/*.RSA'
 }
 
-artifacts {
-    fatJar shadowJar
-}
-
 build.dependsOn shadowJar
 
 // The CLI JAR remains available to developers, but has no native package.
@@ -41,9 +33,5 @@ publishing {
     }
 }
 
-jacocoTestCoverageVerification {
-    violationRules {
-        // todo: coverage is currently around 9% -- it is known, but should not fail the build
-        setFailOnViolation(false)
-    }
-}
+// Coverage for the developer CLI is advisory.
+jacocoTestCoverageVerification.violationRules.failOnViolation = false

@@ -2,56 +2,50 @@ buildscript {
     repositories {
         mavenCentral()
         maven {
-            url "https://plugins.gradle.org/m2/"
+            url = "https://plugins.gradle.org/m2/"
         }
     }
 
     dependencies {
-        classpath 'org.unbroken-dome.gradle-plugins:gradle-testsets-plugin:4.1.0'
-        classpath 'com.netflix.nebula:nebula-dependency-recommender:14.2.3'
         classpath 'org.scoverage:gradle-scoverage:9.1'
         classpath 'com.gradleup.shadow:shadow-gradle-plugin:9.6.1'
         classpath 'com.github.alisiikh:gradle-scalastyle-plugin:3.5.0'
         classpath 'gradle.plugin.com.hierynomus.gradle.plugins:license-gradle-plugin:0.16.1'
         classpath 'com.netflix.nebula:nebula-publishing-plugin:23.2.0'
-        classpath 'org.owasp:dependency-check-gradle:13.0.0'
+        classpath 'org.owasp:dependency-check-gradle:13.1.0'
     }
 }
 
-// Keep existing version lookups and Nebula recommendations backed by the
-// standard Gradle catalog, which Dependabot can read and update directly.
+// Use the version catalog for modules declared without a version.
 def dependencyCatalog = extensions.getByType(VersionCatalogsExtension).named('libs')
-project.ext.versionProperties = new Properties()
-def catalogRecommendations = [:]
-dependencyCatalog.versionAliases.each { alias ->
-    versionProperties.setProperty(alias, dependencyCatalog.findVersion(alias).get().requiredVersion)
-}
-dependencyCatalog.libraryAliases.each { alias ->
+def catalogRecommendations = dependencyCatalog.libraryAliases.collectEntries { alias ->
     def dependency = dependencyCatalog.findLibrary(alias).get().get()
-    def module = dependency.module.toString()
-    def requiredVersion = dependency.versionConstraint.requiredVersion
-    versionProperties.setProperty(module, requiredVersion)
-    catalogRecommendations[module] = requiredVersion
+    [(dependency.module.toString()): dependency.versionConstraint.requiredVersion]
 }
 
-ext {
-    reposeCodename = "Falco"
-    scalaMajDotMin = '3'
-}
+def scalaVersion = libs.versions.scalaVersion.get()
+def scalaBinaryVersion = scalaVersion.tokenize('.').first()
+def log4jVersion = libs.versions.log4jVersion.get()
 
 task('buildAll', description: 'Builds all the sub-projects.', group: 'build')
 
 allprojects {
     group = 'org.openrepose'
+    ext.scalaMajDotMin = scalaBinaryVersion
     def baseVersion = '10.1.2'
     // Container releases use the stable application version; development builds remain snapshots.
     version = project.hasProperty('containerRelease') ? baseVersion : "$baseVersion~SNAPSHOT"
 
     apply plugin: 'idea'
-    apply plugin: 'com.netflix.nebula.dependency-recommender'
     apply from: rootProject.file('gradle/jakarta-servlet.gradle')
 
     configurations.configureEach {
+        resolutionStrategy.eachDependency { details ->
+            if (!details.requested.version) {
+                def version = catalogRecommendations[details.requested.module.toString()]
+                if (version) details.useVersion(version)
+            }
+        }
         // Do not let a transitive XSD 1.0-only Xerces implementation shadow
         // the selected XSD 1.1 provider. Java 27 supplies the XML API classes.
         if (name.endsWith('Classpath') || name in ['earlib', 'deploy', 'optimizerXslt']) {
@@ -60,23 +54,23 @@ allprojects {
         }
         resolutionStrategy.dependencySubstitution {
             substitute module('net.sf.ehcache:ehcache-core') using module(
-                "net.sf.ehcache:ehcache:${rootProject.versionProperties.get('net.sf.ehcache:ehcache')}")
+                "net.sf.ehcache:ehcache:${catalogRecommendations['net.sf.ehcache:ehcache']}")
             ['hamcrest-core', 'hamcrest-library'].each { artifact ->
                 substitute module("org.hamcrest:$artifact") using module(
-                    "org.hamcrest:hamcrest:${rootProject.versionProperties.get('org.hamcrest:hamcrest')}")
+                    "org.hamcrest:hamcrest:${catalogRecommendations['org.hamcrest:hamcrest']}")
             }
             all { substitution ->
                 def requested = substitution.requested
                 if (requested instanceof org.gradle.api.artifacts.component.ModuleComponentSelector &&
                         requested.group == 'org.codehaus.groovy') {
-                    substitution.useTarget("org.apache.groovy:${requested.module}:${rootProject.versionProperties.get('org.apache.groovy:groovy-all')}")
+                    substitution.useTarget("org.apache.groovy:${requested.module}:${catalogRecommendations['org.apache.groovy:groovy-all']}")
                 }
             }
             substitute module('org.apache.logging.log4j:log4j-slf4j-impl') using module(
-                "org.apache.logging.log4j:log4j-slf4j2-impl:${rootProject.versionProperties.get('log4jVersion')}")
+                "org.apache.logging.log4j:log4j-slf4j2-impl:$log4jVersion")
             ['play-json', 'play-functional'].each { artifact ->
                 substitute module("com.typesafe.play:${artifact}_$scalaMajDotMin") using module(
-                    "org.playframework:${artifact}_$scalaMajDotMin:${rootProject.versionProperties.get('org.playframework:play-json_3')}")
+                    "org.playframework:${artifact}_$scalaMajDotMin:${catalogRecommendations['org.playframework:play-json_3']}")
             }
         }
     }
@@ -86,14 +80,11 @@ allprojects {
         // Only the two remaining legacy artifacts may use Rackspace.
         // The clean-cache audit must confirm no other modules need this host.
         maven {
-            url "https://maven.research.rackspacecloud.com/content/groups/aggregate/"
+            url = "https://maven.research.rackspacecloud.com/content/groups/aggregate/"
             content {
                 includeModule('net.sf.saxon', 'Saxon-EE')
                 includeModule('org.rackspace', 'deproxy')
             }
-        }
-        maven {
-            url 'https://build.shibboleth.net/nexus/content/repositories/releases'
         }
     }
 
@@ -102,12 +93,22 @@ allprojects {
     }
 }
 
+def coverageBaselines = tasks.register('verifyCoverageBaselines') {
+    group = 'verification'
+    description = 'Run unit tests and check the coverage limits declared by individual modules.'
+}
+def defaultCoverage = providers.gradleProperty('minCoverageRatio').map { (it ?: '0.75') as BigDecimal }.orNull
+
 subprojects {
+    // Parent projects only group modules. Keep their lifecycle tasks without producing empty JARs.
+    if (!childProjects.isEmpty()) {
+        apply plugin: 'base'
+        return
+    }
 
     apply plugin: 'java-library'
     apply plugin: 'groovy'
     apply plugin: 'scala'
-    apply plugin: 'org.unbroken-dome.test-sets'
     apply from: rootProject.file('gradle/jaxb.gradle')
     apply plugin: 'checkstyle'
     apply plugin: 'codenarc'
@@ -131,7 +132,12 @@ subprojects {
         jaxb "jakarta.xml.bind:jakarta.xml.bind-api"
         jaxb "org.jvnet.jaxb:jaxb-plugins"
 
+        // Scala 3 also brings in the matching standard library for every module.
         api "org.scala-lang:scala3-library_3"
+        // Scoverage resolves its compiler tools separately from the application.
+        constraints {
+            add('scoverage', "org.scala-lang:scala3-library_3:$scalaVersion")
+        }
         api "jakarta.xml.bind:jakarta.xml.bind-api"
         api "jakarta.annotation:jakarta.annotation-api"
         runtimeOnly "org.glassfish.jaxb:jaxb-runtime"
@@ -142,13 +148,6 @@ subprojects {
         testRuntimeOnly "org.springframework:spring-web"
         mockitoAgent "org.mockito:mockito-core"
 
-        // Scala 3 instruments coverage in the compiler; the Scoverage plugin
-        // supplies the report dependencies. Do not resolve a Scala 2-style runtime.
-
-    }
-
-    testSets {
-        integrationTest
     }
 
     tasks.withType(Test).configureEach {
@@ -158,9 +157,6 @@ subprojects {
         } as CommandLineArgumentProvider)
     }
 
-    check.dependsOn integrationTest
-    integrationTest.mustRunAfter test
-
     java {
         toolchain {
             languageVersion = JavaLanguageVersion.of(27)
@@ -169,153 +165,82 @@ subprojects {
 
     // Compile maintained application and checker sources against Java 27 APIs.
     tasks.withType(ScalaCompile).configureEach {
-        scalaCompileOptions.additionalParameters = ['-release:27', '-source:3.0-migration']
-    }
-
-    task transformXSDs() {
-        description "Runs xml through an xslt transform"
-        ext.outputDir = "$buildDir/src/generated-xsd"
-        def xsltFile = "$rootDir/repose-aggregator/src/config/xsl/remove-1.1-elements.xsl"
-        def schemaBaseDir = "$projectDir/src/main/resources/META-INF/schema"
-
-        //If they set a property for the jaxbXSLT file override our default
-        if (project.hasProperty('jaxbXsltFile')) {
-            xsltFile = project.jaxbXsltFile
-        }
-
-        if (project.hasProperty('jaxbSchemaBase')) {
-            schemaBaseDir = project.jaxbSchemaBase
-        }
-
-        inputs.files(
-            fileTree(dir: schemaBaseDir, includes: ["**/*.xsd", "**/*.xjb"]),
-            file(xsltFile)
-        )
-        outputs.dir outputDir
-
-        doLast {
-            file(outputDir).mkdirs()
-
-            //Find all XSDs in the src/main/resources/META-INF.schema
-            if (file(xsltFile).exists() && file(schemaBaseDir).exists()) {
-                logger.info("Transforming Schemas")
-                ant.xslt(
-                    extension: '.xsd',
-                    basedir: schemaBaseDir,
-                    includes: "**/*.xsd",
-                    excludes: "**/system-model.xsd",
-                    style: xsltFile,
-                    destdir: "${outputDir}"
-                )
-            } else {
-                logger.info("NOT Transforming Schemas")
-                copy {
-                    from schemaBaseDir
-                    into outputDir
-                    include "**/*.xsd"
-                    exclude "**/examples"
-                }
-            }
-
-            //Copy over any bindings.xjb into their appropriate directories
-            logger.info("Copying xjb's")
-            copy {
-                from schemaBaseDir
-                into outputDir
-                include "**/*.xjb"
-                exclude "**/examples"
-            }
-        }
-    }
-
-    def generatedDir = "${buildDir}/src/generated-sources"
-
-    xjc {
-        dependsOn transformXSDs
-        schemaDirectory = file(transformXSDs.outputDir)
-        destinationDirectory = file(generatedDir)
+        scalaCompileOptions.additionalParameters = ['-release:27', '-source:3.0']
     }
 
     sourceSets {
         generated {
-            java {
-                srcDirs += generatedDir
-            }
+            java.srcDir(tasks.named('xjc'))
         }
         main {
             output.dir([builtBy: 'compileGeneratedJava'], sourceSets.generated.java.classesDirectory)
-            compileClasspath += files([sourceSets.generated.java.classesDirectory])
-            runtimeClasspath += files([sourceSets.generated.java.classesDirectory])
             java {
                 exclude '**/*.jaxb'
                 exclude '**/README'
             }
         }
-        test {
-            compileClasspath += files([sourceSets.generated.java.classesDirectory])
-            runtimeClasspath += files([sourceSets.generated.java.classesDirectory])
-        }
-        integrationTest {
-            compileClasspath += files([sourceSets.generated.java.classesDirectory])
-            runtimeClasspath += files([sourceSets.generated.java.classesDirectory])
-        }
     }
-
-    compileJava.dependsOn compileGeneratedJava
-    compileScala.dependsOn compileGeneratedJava
-    compileIntegrationTestGroovy.dependsOn compileGeneratedJava
 
     dependencies {
         generatedImplementation "jakarta.xml.bind:jakarta.xml.bind-api"
         generatedImplementation "org.jvnet.jaxb:jaxb-plugins-runtime"
-    }
 
-    [JavaCompile, ScalaCompile, GroovyCompile].collect { type ->
-        tasks.withType(type) {
-            dependsOn('xjc')
-        }
+        // The main output already includes these classes. Expose them at compile time
+        // to all consumers, including instrumented sources, without repackaging them.
+        compileOnly files(sourceSets.generated.java.classesDirectory).builtBy('compileGeneratedJava')
     }
 
     configurations {
         testCompileOnly.extendsFrom compileOnly
         testRuntimeOnly.extendsFrom compileOnly
-        integrationTestCompileOnly.extendsFrom compileOnly
-        integrationTestRuntimeOnly.extendsFrom compileOnly
 
         api.exclude group: 'commons-logging', module: 'commons-logging'
 
         testImplementation.exclude group: 'xerces', module: 'xerces'
     }
 
+    // XJC generates its sources and Scoverage reuses main's sources.
+    def derivedSources = ['generated', 'scoverage']
+    def maintainedSources = sourceSets.matching { !(it.name in derivedSources) }
     checkstyle {
         toolVersion = "14.4.0"
         configFile = file("$rootDir/repose-aggregator/src/config/styles/checkstyle.xml")
-        sourceSets = sourceSets.matching {it.name != 'generated'}
+        sourceSets = maintainedSources
     }
 
     codenarc {
         configFile = file("$rootDir/repose-aggregator/src/config/styles/codenarc.xml")
-        sourceSets = sourceSets.matching {it.name != 'generated'}
+        sourceSets = maintainedSources
         toolVersion = "4.0.0"
     }
 
-    //todo: write a good one of these plugins, because this is garbage
     scalastyle {
         config = file("$rootDir/repose-aggregator/src/config/styles/scalastyle_config.xml")
         failOnWarning = true
+        sourceSets {
+            scoverage { skip = true }
+        }
     }
 
     license {
-        header file("$rootDir/repose-aggregator/src/config/license/LICENSE.txt")
+        header = file("$rootDir/repose-aggregator/src/config/license/LICENSE.txt")
         mapping {
             scala = 'SLASHSTAR_STYLE'
         }
         exclude "**/*.cfg.xml"
         exclude "**/log4j2*.xml"
-        sourceSets = sourceSets.matching {it.name != 'generated'}
     }
 
-    //todo: for some reason jacoco freaks when we do clean and build together
+    // License 0.16.1 registers tasks for every source set. Limit these two to
+    // their own source trees so formatting can never edit XJC output or main twice.
+    derivedSources.each { sourceName ->
+        ['license', 'licenseFormat'].each { action ->
+            tasks.named("${action}${sourceName.capitalize()}") {
+                setSource(fileTree("src/$sourceName"))
+            }
+        }
+    }
+
     jacoco {
         toolVersion = "0.8.16"
     }
@@ -324,30 +249,22 @@ subprojects {
         scoverageVersion = '2.5.2'
     }
 
-    jacocoTestReport {
-        afterEvaluate {
-            sourceDirectories.setFrom files([sourceSets.main.java.srcDirs, sourceSets.generated.java.srcDirs])
-            classDirectories.setFrom files([sourceSets.main.java.classesDirectory, sourceSets.generated.java.classesDirectory])
-            classDirectories.setFrom files(classDirectories.files.collect { classDirectory ->
-                fileTree(dir: classDirectory, excludes: ['**/ObjectFactory.class'])
-            })
-        }
+    tasks.withType(JacocoReportBase).configureEach {
+        // Java's default source directory exists in Gradle even in Scala-only modules.
+        def main = sourceSets.main
+        def sources = [main.java, main.scala, main.groovy, sourceSets.generated.java]
+        sourceDirectories.setFrom(sources.collect { it.srcDirs })
+        classDirectories.setFrom(sources.collect { source ->
+            source.classesDirectory.asFileTree.matching { exclude '**/ObjectFactory.class' }
+        })
     }
 
     test {
+        // Scoverage also puts these directories on the test classpath when
+        // generating reports. Order them only when both tasks are requested.
+        mustRunAfter 'compileScoverageGroovy', 'processScoverageResources'
         jacoco {
             destinationFile = file("$buildDir/jacoco/jacocoTest.exec")
-        }
-    }
-
-    integrationTest {
-        jacoco {
-            destinationFile = file("$buildDir/jacoco/jacocoIntegrationTest.exec")
-        }
-        systemProperty 'jacocoArguments', jacoco.getAsJvmArg()
-
-        if (project.hasProperty('javaArguments')) {
-            systemProperty 'javaArguments', project.getProperty('javaArguments')
         }
     }
 
@@ -384,8 +301,9 @@ subprojects {
 
     idea {
         module {
-            sourceDirs += file("$generatedDir")
-            generatedSourceDirs += file("$generatedDir")
+            def generatedDir = layout.buildDirectory.dir('src/generated-sources').get().asFile
+            sourceDirs += generatedDir
+            generatedSourceDirs += generatedDir
         }
     }
 
@@ -402,42 +320,48 @@ subprojects {
         }
     }
 
-    if (project.hasProperty("minCoverageRatio")) {
-        def minCoverageRatio = (project.findProperty("minCoverageRatio") ?: "0.75") as double
-
-        // Configure the JaCoCo test coverage verification
-        jacocoTestCoverageVerification {
-            violationRules {
-                rule {
-                    limit {
-                        minimum = minCoverageRatio
-                    }
-                }
-            }
-            afterEvaluate {
-                sourceDirectories.setFrom files([sourceSets.main.java.srcDirs, sourceSets.generated.java.srcDirs])
-                classDirectories.setFrom files([sourceSets.main.java.classesDirectory, sourceSets.generated.java.classesDirectory])
-                classDirectories.setFrom files(classDirectories.files.collect { classDirectory ->
-                    fileTree(dir: classDirectory, excludes: ['**/ObjectFactory.class'])
-                })
-            }
+    // Give bundle consumers just the EAR. The Java plugin also produces a descriptor JAR.
+    pluginManager.withPlugin('ear') {
+        def bundle = tasks.named('ear')
+        configurations.consumable('earElements') {
+            outgoing.artifact(bundle)
         }
-
-        // Configure the Scoverage test coverage verification
-        scoverage {
-            minimumRate = minCoverageRatio
+        publishing.publications.named('nebula', MavenPublication) {
+            artifact bundle
+            pom.withXml { asNode().appendNode('packaging', 'ear') }
         }
-
-        // Wire in test coverage verification tasks
-        //
-        // Note: To take advantage of Scoverage aggregation, the check dependency on
-        // Scoverage was placed in the repose-aggregator sub-project.
-        check.dependsOn jacocoTestCoverageVerification
     }
 
-    buildAll.dependsOn build
-}
+    if (defaultCoverage != null) {
+        scoverage.minimumRate = defaultCoverage
+        check.dependsOn 'jacocoTestCoverageVerification'
+    }
 
-dependencyRecommendations {
-    map recommendations: catalogRecommendations
+    // Read module-specific limits and test sources after the module build file has run.
+    afterEvaluate { module ->
+        def declared = module.ext.has('jacocoMinimum')
+        def baseline = declared ? module.jacocoMinimum : defaultCoverage
+        if (baseline == null) return
+
+        def unitTests = module.tasks.named('test')
+        def otherTests = module.ext.has('jacocoTests') ? module.jacocoTests : null
+        module.tasks.withType(JacocoReportBase).configureEach {
+            dependsOn unitTests
+            if (otherTests != null) {
+                executionData.from(otherTests.map { it.jacoco.destinationFile })
+            }
+        }
+        def verification = module.tasks.named('jacocoTestCoverageVerification') {
+            violationRules {
+                rule {
+                    limit { minimum = baseline }
+                }
+            }
+        }
+        if (declared) {
+            def report = module.tasks.named('jacocoTestReport')
+            coverageBaselines.configure { dependsOn verification, report }
+        }
+    }
+    buildAll.dependsOn build
 }

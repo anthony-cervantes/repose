@@ -19,26 +19,16 @@
  */
 package features.core.proxy
 
+import org.eclipse.jetty.http.HttpStatus
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.Response
 import spock.lang.Unroll
 
 @Tag("scaffold.category.Core")
-class ResponseStatusMessageTest extends ReposeValveTest {
-
-    def setupSpec() {
-        def params = properties.getDefaultTemplateParams()
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.getTargetPort())
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/core/proxy", params)
-        repose.start()
-    }
+class ResponseStatusMessageTest extends ProxySpec {
 
     @Unroll
-    def "should not modify the status message from origin service when code is #code"() {
+    def "preserve status #code and use the container reason phrase"() {
         given: "a non-standard status message"
         def message = 'This is weird!?!?'
 
@@ -47,9 +37,9 @@ class ResponseStatusMessageTest extends ReposeValveTest {
             url: reposeEndpoint,
             defaultHandler: { request -> new Response(code, message) })
 
-        then: "the code and message should not be modified"
+        then: "the HTTP/1.1 status line uses the Jetty message"
         mc.receivedResponse.code as Integer == code
-        mc.receivedResponse.message == message
+        mc.receivedResponse.message == HttpStatus.getMessage(code)
 
         where:
         // todo: add tests for 1xx codes which are currently not supported by Repose

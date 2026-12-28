@@ -25,10 +25,6 @@ import com.rackspace.com.papi.components.checker.util.HeaderUtil._
 
 import com.rackspace.com.papi.components.checker.util.TenantUtil._
 
-import org.xml.sax.SAXParseException
-
-import scala.jdk.CollectionConverters._
-
 class HeaderXSDSingle(id : String, label : String, val name : String, val value : QName, schema : Schema,
                 val message : Option[String], val code : Option[Int], val captureHeader : Option[String],
                 val isTenant : Boolean, val priority : Long, next : Array[Step]) extends ConnectedStep(id, label, next) {

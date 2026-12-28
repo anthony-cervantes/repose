@@ -19,14 +19,10 @@
  */
 package features.services.logging
 
-import org.apache.http.HttpResponse
 import org.apache.http.ProtocolVersion
-import org.apache.http.client.HttpClient
 import org.apache.http.client.methods.HttpGet
 import org.apache.http.client.methods.HttpUriRequest
 import org.apache.http.impl.client.HttpClients
-import org.junit.Before
-import org.junit.BeforeClass
 import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.openrepose.framework.test.mocks.MockIdentityV2Service
@@ -45,13 +41,11 @@ import static org.rackspace.deproxy.Deproxy.REQUEST_ID_HEADER_NAME
 
 @Tag("scaffold.category.Services")
 class LoggingServiceTest extends ReposeValveTest {
-    def static identityEndpoint
     @Shared
     MockIdentityV2Service fakeIdentityV2Service
     @Shared
     CustomizableSocketServerConnector socketServerConnector
 
-    @BeforeClass
     def setupSpec() {
         deproxy = new Deproxy()
         Endpoint originService = deproxy.addEndpoint(
@@ -62,7 +56,7 @@ class LoggingServiceTest extends ReposeValveTest {
         socketServerConnector = originService.serverConnector as CustomizableSocketServerConnector
 
         fakeIdentityV2Service = new MockIdentityV2Service(properties.identityPort, properties.targetPort)
-        identityEndpoint = deproxy.addEndpoint(
+        deproxy.addEndpoint(
             properties.identityPort,
             'identity service',
             null,
@@ -77,7 +71,6 @@ class LoggingServiceTest extends ReposeValveTest {
         waitUntilReadyToServiceRequests()
     }
 
-    @Before
     def setup() {
         fakeIdentityV2Service.resetDefaultParameters()
         reposeLogSearch.cleanLog()
@@ -219,7 +212,7 @@ class LoggingServiceTest extends ReposeValveTest {
         reposeLogSearch.awaitByString("INFO  trace-log - traceId=$traceId")
     }
 
-    def "Should log the error"() {
+    def "Jetty logs the status code for an unknown status with a custom reason"() {
         when: "Request is sent through repose"
         def messageChain = deproxy.makeRequest(
             url: reposeEndpoint,
@@ -233,22 +226,29 @@ class LoggingServiceTest extends ReposeValveTest {
         messageChain.handlings.size() == 0
 
         and: "The error-log should have been logged"
-        reposeLogSearch.awaitByString("INFO  error-log - outboundResponseStatusCode=525 - outboundResponseReasonPhrase=Supercalifragilisticexpialidocious")
+        reposeLogSearch.awaitByString("INFO  error-log - outboundResponseStatusCode=525 - outboundResponseReasonPhrase=525")
     }
 
     def "Should log an error even if Jetty rejects the request"() {
-        HttpClient client = HttpClients.createDefault()
         HttpUriRequest request = new HttpGet(reposeEndpoint)
         request.setProtocolVersion(new ProtocolVersion("HTTP", 0, 0))
 
         when: "Request is sent through repose"
-        HttpResponse response = client.execute(request)
+        def status = execute(request)
 
         then: "Jetty should reject it"
-        response.statusLine.statusCode == SC_BAD_REQUEST
+        status == SC_HTTP_VERSION_NOT_SUPPORTED
 
         and: "The error-log should have been logged"
-        reposeLogSearch.awaitByString("INFO  error-log - outboundResponseStatusCode=$SC_BAD_REQUEST - outboundResponseReasonPhrase=Unknown Version")
+        reposeLogSearch.awaitByString("INFO  error-log - outboundResponseStatusCode=$SC_HTTP_VERSION_NOT_SUPPORTED - outboundResponseReasonPhrase=HTTP Version Not Supported")
+    }
+
+    private static int execute(HttpUriRequest request) {
+        HttpClients.createDefault().withCloseable { client ->
+            client.execute(request).withCloseable { response ->
+                response.statusLine.statusCode
+            }
+        }
     }
 
     static def PROTOCOLS = [
@@ -259,7 +259,6 @@ class LoggingServiceTest extends ReposeValveTest {
     @Unroll
     def "Should log the protocols (#clientProtocol : #outboundProtocol : #originProtocol)"() {
         given: "the client will make a(n) #clientProtocol request"
-        HttpClient client = HttpClients.createDefault()
         HttpUriRequest request = new HttpGet(reposeEndpoint + "/modifyMe/protocol/")
         request.setProtocolVersion(clientProtocol)
 
@@ -274,10 +273,10 @@ class LoggingServiceTest extends ReposeValveTest {
         request.addHeader("X-Protocol-Outbound", outboundProtocol.toString())
 
         when:
-        HttpResponse response = client.execute(request)
+        def status = execute(request)
 
         then: "Repose should return the code"
-        response.statusLine.statusCode == SC_OK
+        status == SC_OK
 
         and: "The request should have reached the origin service"
         messageChain.handlings.size() == 1

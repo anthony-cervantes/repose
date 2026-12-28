@@ -19,76 +19,28 @@
  */
 package features.core.headers
 
-import spock.lang.Tag
-import org.openrepose.framework.test.ReposeConfigurationProvider
-import org.openrepose.framework.test.ReposeValveLauncher
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
-import org.rackspace.deproxy.MessageChain
 import org.rackspace.deproxy.Response
-import spock.lang.Unroll
+import spock.lang.Tag
 
-/**
- * Created by jennyvo on 8/27/14.
- * Test with redirect url from header keep query params
- */
 @Tag("scaffold.category.Core")
-class RedirectKeepQueryParamsTest extends ReposeValveTest {
+class RedirectKeepQueryParamsTest extends HeaderHandlingSpec {
+    def "redirect preserves the query string from #path"() {
+        given:
+        def location = reposeEndpoint + target
 
-    static int originServicePort
-    static int reposePort
-    static String url
-    static ReposeConfigurationProvider reposeConfigProvider
-
-    def setupSpec() {
-        deproxy = new Deproxy()
-        originServicePort = properties.targetPort
-        deproxy.addEndpoint(originServicePort)
-
-        reposePort = properties.reposePort
-        url = "http://localhost:${reposePort}"
-
-        reposeConfigProvider = new ReposeConfigurationProvider(configDirectory, configTemplates)
-        repose = new ReposeValveLauncher(
-                reposeConfigProvider,
-                properties.getReposeJar(),
-                url,
-                properties.getConfigDirectory(),
-                reposePort
-        )
-        repose.enableDebug()
-
-        def params = properties.getDefaultTemplateParams()
-
-        reposeConfigProvider.cleanConfigDirectory()
-        reposeConfigProvider.applyConfigs("common", params)
-        reposeConfigProvider.applyConfigs("features/core/headers", params)
-
-        repose.start(killOthersBeforeStarting: false,
-                waitOnJmxAfterStarting: false)
-
-        repose.waitForNon500FromUrl(url)
-    }
-
-    @Unroll("#newlocation")
-    def "When endpoint using resp with 302 redirect a new location the query params should be kept"() {
-        when: "make a request with the given header and value"
-        def headers = [
-                'Content-Length': '0',
-                'Location'      : newlocation
-        ]
-
-        MessageChain mc = deproxy.makeRequest(url: url + queryparam, defaultHandler: {
-            new Response(302, null, headers)
+        when:
+        def result = deproxy.makeRequest(url: reposeEndpoint + path, defaultHandler: {
+            new Response(302, null, ['Content-Length': '0', 'Location': location])
         })
 
         then:
-        mc.handlings.size() == 1
-        mc.handlings[0].response.headers.getFirstValue("Location") == newlocation
+        result.handlings.size() == 1
+        result.receivedResponse.code == '302'
+        result.receivedResponse.headers.getFirstValue('Location') == location
 
         where:
-        newlocation                        | queryparam
-        "${url}/test/test?query=info"      | "/test?query=info"
-        "${url}/details/details?query=all" | "/details?query=all"
+        path                 | target
+        '/test?query=info'   | '/test/test?query=info'
+        '/details?query=all' | '/details/details?query=all'
     }
 }

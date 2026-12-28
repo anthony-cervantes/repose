@@ -202,30 +202,19 @@ class RateLimitingTest extends ReposeValveTest {
         messageChain.receivedResponse.code as Integer == SC_REQUEST_ENTITY_TOO_LARGE
     }
 
-    def "When requesting rate limits with an invalid Accept header, Should receive 406 response when invalid Accept header"() {
-        when:
-        MessageChain messageChain = deproxy.makeRequest(url: reposeEndpoint + LIMITS_URL, method: "GET",
-                headers: ["X-PP-Groups": "customer;q=1.0", "X-PP-User": "user", "Accept": "application/unknown"])
-
-        then:
-        messageChain.receivedResponse.code as Integer == SC_NOT_ACCEPTABLE
+    private MessageChain requestLimits(List acceptValues) {
+        def headers = [new Header("X-PP-Groups", "customer;q=1.0"), new Header("X-PP-User", "user")]
+        headers.addAll(acceptValues.collect { new Header(ACCEPT, it) })
+        deproxy.makeRequest(url: reposeEndpoint + LIMITS_URL, method: "GET", headers: headers)
     }
 
     @Unroll
     def "When requesting rate limits with the Accept header values '#acceptHeaderValues', the response Content-Type should be '#expectedContentType'"() {
-        given:
-        def headers = [
-                new Header("X-PP-Groups", "customer;q=1.0"),
-                new Header("X-PP-User", "user")
-        ] + acceptHeaderValues.collect { new Header(ACCEPT, it) }
-
         when:
-        def messageChain = deproxy.makeRequest(
-                url: reposeEndpoint + LIMITS_URL,
-                method: "GET",
-                headers: headers)
+        def messageChain = requestLimits(acceptHeaderValues)
 
         then:
+        messageChain.receivedResponse.code as Integer == SC_OK
         messageChain.receivedResponse.headers.getFirstValue(CONTENT_TYPE) == expectedContentType
 
         where:
@@ -236,14 +225,14 @@ class RateLimitingTest extends ReposeValveTest {
         APPLICATION_JSON    | [APPLICATION_JSON]
         APPLICATION_XML     | [APPLICATION_XML]
         // is okay with having a quality value
-        APPLICATION_JSON    | ["$APPLICATION_JSON;q0.6"]
-        APPLICATION_XML     | ["$APPLICATION_XML;q0.5"]
+        APPLICATION_JSON    | ["$APPLICATION_JSON;q=0.6"]
+        APPLICATION_XML     | ["$APPLICATION_XML;q=0.5"]
         // uses the quality value (single string of header values)
-        APPLICATION_JSON    | ["$APPLICATION_JSON;q0.9,$APPLICATION_XML;q=0.8"]
-        APPLICATION_XML     | ["$APPLICATION_XML;q0.7,$APPLICATION_JSON;q=0.6"]
+        APPLICATION_JSON    | ["$APPLICATION_JSON;q=0.9,$APPLICATION_XML;q=0.8"]
+        APPLICATION_XML     | ["$APPLICATION_XML;q=0.7,$APPLICATION_JSON;q=0.6"]
         // uses the quality value (multiple strings of header values)
-        APPLICATION_JSON    | ["$APPLICATION_JSON;q0.9", "$APPLICATION_XML;q=0.8"]
-        APPLICATION_XML     | ["$APPLICATION_XML;q0.7", "$APPLICATION_JSON;q=0.6"]
+        APPLICATION_JSON    | ["$APPLICATION_JSON;q=0.9", "$APPLICATION_XML;q=0.8"]
+        APPLICATION_XML     | ["$APPLICATION_XML;q=0.7", "$APPLICATION_JSON;q=0.6"]
         // correctly defaults no quality value to 1.0
         APPLICATION_JSON    | ["$APPLICATION_XML;q=0.8,$APPLICATION_JSON"]
         APPLICATION_JSON    | ["$APPLICATION_XML;q=0.8", APPLICATION_JSON]
@@ -335,19 +324,11 @@ class RateLimitingTest extends ReposeValveTest {
 
     @Unroll
     def "When requesting rate limits with the Accept header values '#acceptHeaderValues', the response Content-Type should be application/json or application/xml"() {
-        given:
-        def headers = [
-                new Header("X-PP-Groups", "customer;q=1.0"),
-                new Header("X-PP-User", "user")
-        ] + acceptHeaderValues.collect { new Header(ACCEPT, it) }
-
         when:
-        def messageChain = deproxy.makeRequest(
-                url: reposeEndpoint + LIMITS_URL,
-                method: "GET",
-                headers: headers)
+        def messageChain = requestLimits(acceptHeaderValues)
 
         then: "the response Content-Type is either JSON or XML"
+        messageChain.receivedResponse.code as Integer == SC_OK
         messageChain.receivedResponse.headers.getFirstValue(CONTENT_TYPE) in [APPLICATION_JSON, APPLICATION_XML]
 
         where:
@@ -356,25 +337,16 @@ class RateLimitingTest extends ReposeValveTest {
                 [APPLICATION_JSON, APPLICATION_XML],
                 ["$APPLICATION_XML,$APPLICATION_JSON"],
                 [APPLICATION_XML, APPLICATION_JSON],
-                ["$APPLICATION_JSON;q0.7,$APPLICATION_XML;q0.7"],
-                ["$APPLICATION_JSON;q0.4", "$APPLICATION_XML;q0.4"],
-                ["$APPLICATION_XML;q0.3,$APPLICATION_JSON;q0.3"],
-                ["$APPLICATION_XML;q0.02", "$APPLICATION_JSON;q0.02"]]
+                ["$APPLICATION_JSON;q=0.7,$APPLICATION_XML;q=0.7"],
+                ["$APPLICATION_JSON;q=0.4", "$APPLICATION_XML;q=0.4"],
+                ["$APPLICATION_XML;q=0.3,$APPLICATION_JSON;q=0.3"],
+                ["$APPLICATION_XML;q=0.02", "$APPLICATION_JSON;q=0.02"]]
     }
 
     @Unroll
     def "When requesting rate limits with Accept values that aren't supported '#acceptHeaderValues', a 406 is returned"() {
-        given:
-        def headers = [
-                new Header("X-PP-Groups", "customer;q=1.0"),
-                new Header("X-PP-User", "user")
-        ] + acceptHeaderValues.collect { new Header(ACCEPT, it) }
-
         when:
-        def messageChain = deproxy.makeRequest(
-                url: reposeEndpoint + LIMITS_URL,
-                method: "GET",
-                headers: headers)
+        def messageChain = requestLimits(acceptHeaderValues)
 
         then: "a 406 is returned"
         messageChain.receivedResponse.code as Integer == SC_NOT_ACCEPTABLE
@@ -384,10 +356,14 @@ class RateLimitingTest extends ReposeValveTest {
 
         where:
         acceptHeaderValues << [
+                // A missing equals sign makes the quality parameter invalid.
+                ["$APPLICATION_JSON;q0.6"],
+                ["$APPLICATION_XML;q0.5"],
                 // unsupported value
                 [""],
                 [TEXT_XML],
                 ["stone/hieroglyphs"],
+                ["application/unknown"],
                 // wildcards with zero quality
                 ["$WILDCARD;q=0"],
                 ["application/*;q=0"],

@@ -10,7 +10,6 @@ dependencies {
     api project(":repose-aggregator:commons:commons-utilities")
     api project(":repose-aggregator:components:services:http-logging-service:http-logging-service-api")
     api project(":repose-aggregator:core:repose-core")
-    api "org.scala-lang:scala-library"
     api "com.typesafe.scala-logging:scala-logging_$scalaMajDotMin"
     api "org.slf4j:jcl-over-slf4j"
     api "com.github.scopt:scopt_$scalaMajDotMin"
@@ -25,20 +24,15 @@ dependencies {
 
     compileOnly "jakarta.inject:jakarta.inject-api"
 
-    testImplementation "junit:junit"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
-    testImplementation "org.mockito:mockito-core"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.apache.httpcomponents:httpclient"
 }
 
 processResources {
-    inputs.property('reposeVersion', version.toString())
-    inputs.property('jettyVersion', versionProperties.get('jettyVersion'))
-    expand(reposeVersion: version, jettyVersion: versionProperties.get('jettyVersion'))
+    def tokens = [reposeVersion: version.toString(), jettyVersion: libs.versions.jettyVersion.get()]
+    inputs.properties(tokens)
+    expand(tokens)
 }
-
 
 jar {
     manifest {
@@ -49,6 +43,10 @@ jar {
 shadowJar {
     destinationDirectory = project.layout.buildDirectory.dir('libs')
     archiveFileName = 'repose.jar'
+    // Shadow's Kotlin metadata transformer needs every matching entry.
+    filesMatching('META-INF/*.kotlin_module') {
+        duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    }
     exclude 'META-INF/*.SF'
     exclude 'META-INF/*.DSA'
     exclude 'META-INF/*.RSA'

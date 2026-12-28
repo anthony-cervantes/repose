@@ -40,10 +40,17 @@ import org.scalatestplus.mockito.MockitoSugar
 import org.springframework.http.HttpHeaders
 import org.springframework.mock.web.{MockHttpServletRequest, MockHttpServletResponse}
 
+import scala.jdk.CollectionConverters._
 import scala.util.{Failure, Try}
 
 @RunWith(classOf[JUnitRunner])
-class OpenStackIdentityV3HandlerTest extends FunSpec with BeforeAndAfterEach with Matchers with PrivateMethodTester with MockitoSugar {
+class OpenStackIdentityV3HandlerTest extends OpenStackIdentityV3HandlerSuite(_.setPreAuthorizedRoles(_))
+
+@RunWith(classOf[JUnitRunner])
+class OpenStackIdentityV3HandlerDeprecatedTest extends OpenStackIdentityV3HandlerSuite(_.setRolesWhichBypassProjectIdCheck(_))
+
+abstract class OpenStackIdentityV3HandlerSuite(setRoles: (OpenstackIdentityV3Config, PreAuthRolesList) => Unit)
+  extends FunSpec with BeforeAndAfterEach with Matchers with PrivateMethodTester with MockitoSugar {
 
   private final val SC_TOO_MANY_REQUESTS = 429
 
@@ -62,9 +69,14 @@ class OpenStackIdentityV3HandlerTest extends FunSpec with BeforeAndAfterEach wit
     identityConfig.setValidateProjectIdInUri(new ValidateProjectID())
     identityConfig.getValidateProjectIdInUri.setRegex("""/foo/(\d+)""")
     identityConfig.getValidateProjectIdInUri.setStripTokenProjectPrefixes("foo:/bar:")
-    identityConfig.setPreAuthorizedRoles(new PreAuthRolesList())
-    identityConfig.getPreAuthorizedRoles.getRole.add("admin")
+    configureRoles("admin")
     identityConfig.setForwardGroups(false)
+  }
+
+  private def configureRoles(names: String*): Unit = {
+    val roles = new PreAuthRolesList()
+    names.foreach(role => roles.getRole.add(role))
+    setRoles(identityConfig, roles)
   }
 
   def defaultHeaderConfig(): Unit = {
@@ -353,64 +365,32 @@ class OpenStackIdentityV3HandlerTest extends FunSpec with BeforeAndAfterEach wit
   }
 
   describe("handleResponse") {
-    // TODO: Get this to work, or make it a system level test
-    ignore("should set the appropriate response status") {
-      val mockServletResponse = new MockHttpServletResponse()
+    val delegated = OpenStackIdentityV3Headers.X_DELEGATED
+    val keystone = "Keystone uri=http://test-uri.com"
+    Seq(
+      (SC_OK, Nil, SC_OK, Nil),
+      (SC_FORBIDDEN, List(delegated), SC_FORBIDDEN, List(keystone)),
+      (SC_UNAUTHORIZED, List(delegated, "Basic"), SC_UNAUTHORIZED, List(keystone, "Basic")),
+      (SC_UNAUTHORIZED, Nil, SC_INTERNAL_SERVER_ERROR, Nil),
+      (SC_FORBIDDEN, List("Basic"), SC_INTERNAL_SERVER_ERROR, List("Basic")),
+      (SC_NOT_IMPLEMENTED, List(delegated), SC_INTERNAL_SERVER_ERROR, List(delegated)),
+      (SC_NOT_IMPLEMENTED, Nil, SC_NOT_IMPLEMENTED, Nil)
+    ).foreach { case (status, challenges, expectedStatus, expectedChallenges) =>
+      it(s"returns $expectedStatus for a $status response with challenges $challenges") {
+        val response = new MockHttpServletResponse()
+        response.setStatus(status)
+        challenges.foreach(response.addHeader(HttpHeaders.WWW_AUTHENTICATE, _))
 
-      val responseStatus = "response-status-key"
-      val responseWwwAuthenticate = "response-www-authenticate"
-      val resultStatus = "result-status"
-      val resultWwwAuthenticate = "result-www-authenticate"
+        identityV3Handler.handleResponse(response)
 
-      List(
-        Map(
-          responseStatus -> SC_OK,
-          resultStatus -> SC_OK
-        ),
-        Map(
-          responseStatus -> SC_FORBIDDEN,
-          responseWwwAuthenticate -> OpenStackIdentityV3Headers.X_DELEGATED,
-          resultStatus -> SC_FORBIDDEN,
-          resultWwwAuthenticate -> "Keystone uri=http://test-uri.com"
-        ),
-        Map(
-          responseStatus -> SC_UNAUTHORIZED,
-          responseWwwAuthenticate -> OpenStackIdentityV3Headers.X_DELEGATED,
-          resultStatus -> SC_FORBIDDEN,
-          resultWwwAuthenticate -> "Keystone uri=http://test-uri.com"
-        ),
-        Map(
-          responseStatus -> SC_UNAUTHORIZED,
-          resultStatus -> SC_INTERNAL_SERVER_ERROR
-        ),
-        Map(
-          responseStatus -> SC_NOT_IMPLEMENTED,
-          responseWwwAuthenticate -> OpenStackIdentityV3Headers.X_DELEGATED,
-          resultStatus -> SC_INTERNAL_SERVER_ERROR
-        ),
-        Map(
-          responseStatus -> SC_NOT_IMPLEMENTED,
-          resultStatus -> SC_NOT_IMPLEMENTED
-        )
-      ) foreach { parameterMap =>
-        mockServletResponse.setStatus(parameterMap(responseStatus).asInstanceOf[Integer])
-        if (parameterMap.get(responseWwwAuthenticate).isDefined) {
-          mockServletResponse.addHeader(HttpHeaders.WWW_AUTHENTICATE, parameterMap(responseWwwAuthenticate).asInstanceOf[String])
-        }
-
-        val filterAction = identityV3Handler.handleResponse(mockServletResponse)
-
-        filterAction should not be FilterAction.NOT_SET
-        mockServletResponse.getStatus shouldBe parameterMap(resultStatus)
-        if (parameterMap.get(resultWwwAuthenticate).isDefined) {
-          mockServletResponse.getHeaders(HttpHeaders.WWW_AUTHENTICATE) should contain(parameterMap(resultWwwAuthenticate))
-        }
+        response.getStatus shouldBe expectedStatus
+        response.getHeaders(HttpHeaders.WWW_AUTHENTICATE).asScala.toList shouldBe expectedChallenges
       }
     }
   }
 
   describe("authenticate") {
-    val authenticate = PrivateMethod[Try[ValidToken]]('authenticate)
+    val authenticate = PrivateMethod[Try[ValidToken]](Symbol("authenticate"))
 
     it("should return a Failure when the x-subject-token header is not present") {
       identityV3Handler invokePrivate authenticate(None, None) shouldBe a[Failure[_]]
@@ -419,7 +399,7 @@ class OpenStackIdentityV3HandlerTest extends FunSpec with BeforeAndAfterEach wit
   }
 
   describe("writeProjectHeader") {
-    val writeProjectHeader = PrivateMethod[Unit]('writeProjectHeader)
+    val writeProjectHeader = PrivateMethod[Unit](Symbol("writeProjectHeader"))
     val roles = List(Role(null, Option("12345"), null), Role(null, Option("67890"), null))
 
     it("should only provide the url project when the flag says to not write all") {
@@ -489,7 +469,7 @@ class OpenStackIdentityV3HandlerTest extends FunSpec with BeforeAndAfterEach wit
   }
 
   describe("containsRequiredEndpoint") {
-    val containsRequiredEndpoint = PrivateMethod[Boolean]('containsRequiredEndpoint)
+    val containsRequiredEndpoint = PrivateMethod[Boolean](Symbol("containsRequiredEndpoint"))
 
     it("should return true when there is an endpoint that matches the url") {
       identityV3Handler invokePrivate containsRequiredEndpoint(
@@ -556,7 +536,7 @@ class OpenStackIdentityV3HandlerTest extends FunSpec with BeforeAndAfterEach wit
   }
 
   describe("isAuthorized") {
-    val isAuthorized = PrivateMethod[Boolean]('isAuthorized)
+    val isAuthorized = PrivateMethod[Boolean](Symbol("isAuthorized"))
 
     it("should return true when not configured to check endpoints") {
       val config = new OpenstackIdentityV3Config()
@@ -584,7 +564,7 @@ class OpenStackIdentityV3HandlerTest extends FunSpec with BeforeAndAfterEach wit
   }
 
   describe("base64Encode") {
-    val base64Encode = PrivateMethod[String]('base64Encode)
+    val base64Encode = PrivateMethod[String](Symbol("base64Encode"))
 
     it("should return a base64 encoded string") {
       identityV3Handler invokePrivate base64Encode("""{"endpoints":["endpoint":{"id":"test-id","url":"http://test-url.com/test"}]}""") should fullyMatch regex "eyJlbmRwb2ludHMiOlsiZW5kcG9pbnQiOnsiaWQiOiJ0ZXN0LWlkIiwidXJsIjoiaHR0cDovL3Rlc3QtdXJsLmNvbS90ZXN0In1dfQ=="
@@ -592,7 +572,7 @@ class OpenStackIdentityV3HandlerTest extends FunSpec with BeforeAndAfterEach wit
   }
 
   describe("isProjectIdValid") {
-    val isProjectIdValid = PrivateMethod[Boolean]('isProjectIdValid)
+    val isProjectIdValid = PrivateMethod[Boolean](Symbol("isProjectIdValid"))
 
     it("should return true if no valid project id in uri config element is present") {
       val config = new OpenstackIdentityV3Config()
@@ -610,7 +590,7 @@ class OpenStackIdentityV3HandlerTest extends FunSpec with BeforeAndAfterEach wit
   }
 
   describe("extractProjectIdFromUri") {
-    val extractProjectIdFromUri = PrivateMethod[Option[String]]('extractProjectIdFromUri)
+    val extractProjectIdFromUri = PrivateMethod[Option[String]](Symbol("extractProjectIdFromUri"))
 
     it("should return None if the regex does not match") {
       identityV3Handler invokePrivate extractProjectIdFromUri("""/foo/(\d+)""".r, "/bar/12345") shouldBe None
@@ -628,7 +608,7 @@ class OpenStackIdentityV3HandlerTest extends FunSpec with BeforeAndAfterEach wit
   }
 
   describe("projectMatches") {
-    val projectMatches = PrivateMethod[Boolean]('projectMatches)
+    val projectMatches = PrivateMethod[Boolean](Symbol("projectMatches"))
 
     it("should return false if no project IDs match") {
       identityV3Handler invokePrivate projectMatches("12345", Some("09876"), List(Role("name", Some("09876")))) shouldBe false
@@ -652,25 +632,21 @@ class OpenStackIdentityV3HandlerTest extends FunSpec with BeforeAndAfterEach wit
   }
 
   describe("isUserPreAuthed") {
-    val isUserPreAuthed = PrivateMethod[Boolean]('isUserPreAuthed)
+    val isUserPreAuthed = PrivateMethod[Boolean](Symbol("isUserPreAuthed"))
 
     it("should return true if the user had a role which bypasses validation") {
       identityV3Handler invokePrivate isUserPreAuthed(ValidToken(None, None, None, null, None, None, None, List(), List(Role("admin")))) shouldBe true
     }
 
     it("should return false if the user does not have a role which is in the bypass roles list") {
-      identityConfig.getPreAuthorizedRoles.getRole.add("a")
-      identityConfig.getPreAuthorizedRoles.getRole.add("b")
-      identityConfig.getPreAuthorizedRoles.getRole.add("c")
+      configureRoles("admin", "a", "b", "c")
       identityV3Handler = new OpenStackIdentityV3Handler(identityConfig, identityAPI)
 
       identityV3Handler invokePrivate isUserPreAuthed(ValidToken(None, None, None, null, None, None, None, List(), List(Role("d"), Role("e")))) shouldBe false
     }
 
     it("should return true if the user does have a role which is in the bypass roles list") {
-      identityConfig.getPreAuthorizedRoles.getRole.add("a")
-      identityConfig.getPreAuthorizedRoles.getRole.add("b")
-      identityConfig.getPreAuthorizedRoles.getRole.add("c")
+      configureRoles("admin", "a", "b", "c")
       identityV3Handler = new OpenStackIdentityV3Handler(identityConfig, identityAPI)
 
       identityV3Handler invokePrivate isUserPreAuthed(ValidToken(None, None, None, null, None, None, None, List(), List(Role("a"), Role("e")))) shouldBe true

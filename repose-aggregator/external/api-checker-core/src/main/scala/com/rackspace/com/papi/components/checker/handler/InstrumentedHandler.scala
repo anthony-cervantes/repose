@@ -29,7 +29,6 @@ import com.rackspace.com.papi.components.checker.step.results.{MismatchResult, M
 import com.rackspace.com.papi.components.checker.util.Instrumented
 import org.w3c.dom.{Document, Element}
 
-
 import com.rackspace.com.papi.components.checker.Validator._
 
 class InstrumentedHandler extends ResultHandler with Instrumented with InstrumentedHandlerMBean {
@@ -60,7 +59,6 @@ class InstrumentedHandler extends ResultHandler with Instrumented with Instrumen
         val elm = elms.item(i).asInstanceOf[Element]
 
         val id = elm.getAttribute("id")
-        val etype = elm.getAttribute("type")
 
         stepMeters += (id -> metricRegistry.meter(MetricRegistry.name(getRegistryClassName(getClass), validator.name, id)))
       }

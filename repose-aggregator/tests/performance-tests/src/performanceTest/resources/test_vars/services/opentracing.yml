@@ -30,7 +30,6 @@
         ],
         services: [
           "dist-datastore"
-          # todo: when it becomes a service, add "opentracing"
         ]
       },
       container: {
@@ -42,7 +41,7 @@
         "container.cfg.xml",
         "system-model.cfg.xml",
         "{{ dir_prefix }}/dist-datastore.cfg.xml",
-        "{{ dir_prefix }}/opentracing.cfg.xml",
+        "{{ dir_prefix }}/open-tracing.cfg.xml",
         "{{ dir_prefix }}/keystone-v2.cfg.xml"
       ],
       files: [

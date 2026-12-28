@@ -37,7 +37,9 @@ class BasicAuthUtilsTest extends FunSpec with Matchers with BasicAuthUtils {
       "userName:apiKey::" ->("userName", "apiKey::"), // Extra trailing colons
       "userName::a:p:i:K:e:y:" ->("userName", ":a:p:i:K:e:y:"), // Just crazy
       ":" ->("", ""), // Empty username, password
-      "username:" ->("username", "") // Empty password
+      "username:" ->("username", ""), // Empty password
+      "user:user:key" -> ("user", "user:key"),
+      "missing-separator" -> ("", "")
     )
     cases.foreach { case (decoded, (expectedUsername, expectedPassword)) =>
       it(s"decodes $decoded into $expectedUsername and $expectedPassword") {

@@ -49,9 +49,6 @@ class VersioningForIdentityTest extends ReposeValveTest {
     def static Map acceptV1VendorXML = [accept: 'application/vnd.vendor.service+xml; version=1']
     def static Map acceptV1VendorXML2 = [accept: 'application/vnd.vendor.service-v1+xml']
 
-    def static Map contentXML = ["content-type": "application/xml"]
-    def static Map contentJSON = ["content-type": "application/json"]
-
     //Start repose once for this particular translation test
     def setupSpec() {
         deproxy = new Deproxy()
@@ -91,7 +88,7 @@ class VersioningForIdentityTest extends ReposeValveTest {
 
         def json = new JsonSlurper().parseText(mc.receivedResponse.body as String)
         json.versions.values
-        json.versions.values.size == 5
+        json.versions.values.size() == 5
         json.versions.values[0].id
         json.versions.values[0].id.contains("/v")
         json.versions.values[0].links

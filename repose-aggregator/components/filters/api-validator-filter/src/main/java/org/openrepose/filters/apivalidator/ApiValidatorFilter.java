@@ -47,7 +47,7 @@ public class ApiValidatorFilter implements Filter {
     private final Optional<MetricsService> metricsService;
     private String configFileName;
     private ApiValidatorHandlerFactory handlerFactory;
-    private String configurationRoot;
+    private final String configurationRoot;
 
     @Inject
     public ApiValidatorFilter(
@@ -88,5 +88,6 @@ public class ApiValidatorFilter implements Filter {
     @Override
     public void destroy() {
         configurationService.unsubscribeFrom(configFileName, handlerFactory);
+        handlerFactory.destroy();
     }
 }

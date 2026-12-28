@@ -3,9 +3,4 @@ dependencies {
     compileOnly 'jakarta.inject:jakarta.inject-api'
     api 'org.apache.commons:commons-lang3'
     api project(':repose-aggregator:tests:test-bundles:classloader-dependency-one')
-    api "org.scala-lang:scala-library"
-}
-
-dependencyCheck {
-    skip = true
 }

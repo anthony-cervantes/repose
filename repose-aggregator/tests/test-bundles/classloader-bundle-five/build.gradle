@@ -3,19 +3,3 @@ apply plugin: 'ear'
 dependencies {
     earlib project(':repose-aggregator:tests:test-bundles:filter-five')
 }
-
-publishing {
-    publications {
-        nebula(MavenPublication) {
-            artifact source: ear, extension: 'ear'
-
-            pom.withXml {
-                asNode().appendNode('packaging', 'ear')
-            }
-        }
-    }
-}
-
-dependencyCheck {
-    skip = true
-}

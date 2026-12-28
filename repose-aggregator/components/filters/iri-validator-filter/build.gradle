@@ -1,5 +1,4 @@
 dependencies {
-    api "org.scala-lang:scala-library"
     api "com.typesafe.scala-logging:scala-logging_$scalaMajDotMin"
     api("org.apache.jena:jena-iri") {
         exclude group: 'log4j', module: 'log4j'
@@ -10,9 +9,5 @@ dependencies {
 
     compileOnly "jakarta.servlet:jakarta.servlet-api"
 
-    testImplementation "junit:junit"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
-    testImplementation "org.mockito:mockito-core"
+    testImplementation libs.bundles.scalaTest
 }

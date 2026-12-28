@@ -19,87 +19,58 @@
  */
 package org.openrepose.commons.config.parser.jaxb;
 
-import org.junit.Test;
-import org.openrepose.commons.config.parser.common.ConfigurationParser;
-import org.openrepose.commons.config.resource.ConfigurationResource;
-
 import jakarta.xml.bind.JAXBContext;
 import jakarta.xml.bind.JAXBException;
+import org.junit.Before;
+import org.junit.Test;
+import org.openrepose.commons.config.resource.ConfigurationResource;
+
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.Assert.*;
 import static org.junit.Assume.assumeTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
 
 public class TemplatingJaxbConfigurationParserTest {
-    private static final String TEST_USER_ENV_VAR = "TEST_USER";
-    private static final String TEST_USER_NAME = "World";
 
-    @Test
-    public void shouldTemplateEnvironmentVariableInConfigurationResource() throws JAXBException, IOException {
-        assumeTrue(
-            "The " + TEST_USER_ENV_VAR + " environment variable must be set to" + TEST_USER_NAME + " for this test",
-            TEST_USER_NAME.equals(System.getenv(TEST_USER_ENV_VAR))
-        );
+    private final ConfigurationResource resource = mock(ConfigurationResource.class);
+    private TemplatingJaxbConfigurationParser<Element> parser;
 
-        final JAXBContext jaxbContext = JAXBContext.newInstance(Element.class);
-        ConfigurationParser<Element> parser = new TemplatingJaxbConfigurationParser<>(Element.class, jaxbContext, null);
+    @Before
+    public void setUp() throws JAXBException {
+        parser = new TemplatingJaxbConfigurationParser<>(Element.class, JAXBContext.newInstance(Element.class), null);
+    }
 
-        ConfigurationResource cfgResource = mock(ConfigurationResource.class);
-        ByteArrayInputStream cfgStream = new ByteArrayInputStream(createConfig(createHelloMsg("{$(" + TEST_USER_ENV_VAR + ")$}")).getBytes());
-        when(cfgResource.newInputStream()).thenReturn(cfgStream);
-
-        Element element = parser.read(cfgResource);
-
-        assertNotNull(element);
-        assertEquals(createHelloMsg(TEST_USER_NAME), element.hello);
+    private InputStream template(String expression) throws IOException {
+        String xml = "<element><hello>Hello " + expression + "!</hello></element>";
+        InputStream input = spy(new ByteArrayInputStream(xml.getBytes(UTF_8)));
+        when(resource.newInputStream()).thenReturn(input);
+        return input;
     }
 
     @Test
-    public void shouldRemoveTemplateCommentInConfigurationResource() throws JAXBException, IOException {
-        final JAXBContext jaxbContext = JAXBContext.newInstance(Element.class);
-        ConfigurationParser<Element> parser = new TemplatingJaxbConfigurationParser<>(Element.class, jaxbContext, null);
-
-        ConfigurationResource cfgResource = mock(ConfigurationResource.class);
-        ByteArrayInputStream cfgStream = new ByteArrayInputStream(createConfig(createHelloMsg("{!COMMENT!}")).getBytes());
-        when(cfgResource.newInputStream()).thenReturn(cfgStream);
-
-        Element element = parser.read(cfgResource);
-
-        assertNotNull(element);
-        assertEquals(createHelloMsg(""), element.hello);
+    public void shouldTemplateEnvironmentVariableInConfigurationResource() throws IOException {
+        assumeTrue("World".equals(System.getenv("TEST_USER")));
+        InputStream input = template("{$(TEST_USER)$}");
+        assertEquals("Hello World!", parser.read(resource).hello);
+        verify(input).close();
     }
 
-    @Test(expected = ClassCastException.class)
-    public void shouldThrowExceptionWhenMissingEnvironmentVariable() throws JAXBException, IOException {
-        assumeTrue(
-            "The NOT_A_VAR environment variable must NOT be set for this test",
-            System.getenv("NOT_A_VAR") == null
-        );
-
-        final JAXBContext jaxbContext = JAXBContext.newInstance(Element.class);
-        ConfigurationParser<Element> parser = new TemplatingJaxbConfigurationParser<>(Element.class, jaxbContext, null);
-
-        ConfigurationResource cfgResource = mock(ConfigurationResource.class);
-        ByteArrayInputStream cfgStream = new ByteArrayInputStream(createConfig(createHelloMsg("{$(NOT_A_VAR)$}")).getBytes());
-        when(cfgResource.newInputStream()).thenReturn(cfgStream);
-
-        parser.read(cfgResource);
+    @Test
+    public void shouldRemoveTemplateCommentAndPreserveUtf8() throws IOException {
+        template("世界{!COMMENT!}");
+        assertEquals("Hello 世界!", parser.read(resource).hello);
     }
 
-    private static String createHelloMsg(String name) {
-        return String.format("Hello %s!", name);
-    }
-
-    private static String createConfig(String helloMsg) {
-        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
-            "\n" +
-            "<element>\n" +
-            "    <hello>" + helloMsg + "</hello>\n" +
-            "    <goodbye>See ya.</goodbye>\n" +
-            "</element>\n";
+    @Test
+    public void shouldCloseTheResourceEvenWhenTheTemplateFails() throws IOException {
+        assumeTrue(System.getenv("NOT_A_VAR") == null);
+        InputStream input = template("{$(NOT_A_VAR)$}");
+        var ex = assertThrows(ClassCastException.class, () -> parser.read(resource));
+        assertNotNull(ex.getCause());
+        verify(input).close();
     }
 }

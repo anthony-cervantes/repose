@@ -34,9 +34,8 @@ import org.apache.http.protocol.HttpContext
 import org.apache.http.{HttpEntity, HttpVersion}
 import org.hamcrest.{Matchers => HC}
 import org.junit.runner.RunWith
-import org.mockito.AdditionalMatchers._
-import org.mockito.ArgumentMatchers._
-import org.mockito.Mockito._
+import org.mockito.ArgumentMatchers.{any, nullable}
+import org.mockito.Mockito.when
 import org.mockito.hamcrest.MockitoHamcrest.argThat
 import org.openrepose.commons.test.HttpUriRequestMatchers.{hasHeader, hasMethod, hasUri}
 import org.openrepose.commons.utils.http._
@@ -78,7 +77,7 @@ class KeystoneV2FilterRcnTest extends FunSpec
   override def beforeEach(): Unit = {
     mockConfigurationService = mock[ConfigurationService]
     mockHttpClient = mock[HttpClientServiceClient]
-    when(mockHttpClientService.getClient(or(anyString(), isNull.asInstanceOf[String]))).thenReturn(mockHttpClient)
+    when(mockHttpClientService.getClient(nullable(classOf[String]))).thenReturn(mockHttpClient)
   }
 
   Seq(true, false) foreach { applyRcnRoles =>
@@ -152,7 +151,7 @@ class KeystoneV2FilterRcnTest extends FunSpec
 
         val filterChainRequest = filterChain.getRequest.asInstanceOf[HttpServletRequest]
         filterChainRequest shouldNot be(null)
-        filterChainRequest.getHeaders(PowerApiHeader.X_CATALOG).asScala.toTraversable shouldNot be(empty)
+        filterChainRequest.getHeaders(PowerApiHeader.X_CATALOG).asScala.toList shouldNot be(empty)
         val filterChainResponse = filterChain.getResponse.asInstanceOf[HttpServletResponse]
         filterChainResponse shouldNot be(null)
         filterChainResponse.getStatus shouldBe responseStatus

@@ -59,7 +59,8 @@
 
     <check enabled="true" class="org.scalastyle.file.RegexChecker" level="warning">
         <parameters>
-            <parameter name="regex">class .*[^\s-]\{|def .*[^\s-]\{</parameter>
+            <!-- Dollar-braces introduce string interpolation. -->
+            <parameter name="regex">(?:class|def) .*[^\s$-]\{</parameter>
         </parameters>
         <customMessage>No space before class or method left brace</customMessage>
     </check>
@@ -88,7 +89,8 @@
 
     <check enabled="true" class="org.scalastyle.file.RegexChecker" level="warning">
         <parameters>
-            <parameter name="regex">^[^"]*:[^\s-]|^[^"]*;[^\s-]|^[^"]*,[^\s-]</parameter>
+            <!-- URI schemes and Scala list operators contain non-separator colons. -->
+            <parameter name="regex">^[^"]*(?:[,;][^\s-]|(?&lt;!:):(?!//)[^\s:-])</parameter>
         </parameters>
         <customMessage>Require space after comma, semicolon, and colon not in string</customMessage>
     </check>

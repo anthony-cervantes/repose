@@ -19,12 +19,13 @@
  */
 package features.filters.simplerbac
 
+import groovy.json.JsonOutput
 import spock.lang.Tag
 import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
 import org.rackspace.deproxy.MessageChain
-import spock.lang.Shared
-import spock.lang.Unroll
+
+import java.util.concurrent.ThreadLocalRandom
 
 import static jakarta.servlet.http.HttpServletResponse.*
 import static org.openrepose.commons.utils.http.OpenStackServiceHeader.TENANT_ID
@@ -34,11 +35,6 @@ import static org.openrepose.commons.utils.string.Base64Helper.base64EncodeUtf8
 
 @Tag("scaffold.category.XmlParsing")
 class SimpleRBACMultitenantTest extends ReposeValveTest {
-
-    def static random = new Random()
-
-    @Shared
-    def tenant = Math.abs(random.nextInt())
 
     def setupSpec() {
         deproxy = new Deproxy()
@@ -51,19 +47,17 @@ class SimpleRBACMultitenantTest extends ReposeValveTest {
         repose.start()
     }
 
-    def setup() {
-        tenant = Math.abs(random.nextInt())
+    private MessageChain request(String path, String method, List<String> roles) {
+        String tenant = ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE).toString()
+        String roleMap = JsonOutput.toJson([(tenant): roles])
+        deproxy.makeRequest(url: reposeEndpoint + path, method: method, headers: [
+            (TENANT_ROLES_MAP): base64EncodeUtf8(roleMap),
+            (TENANT_ID): tenant])
     }
 
-    @Unroll
     def "#method to #path with #roles will result in #respcode"() {
         when:
-        MessageChain mc = deproxy.makeRequest(
-            url: "$reposeEndpoint$path",
-            method: method,
-            headers: [
-                (TENANT_ROLES_MAP): base64EncodeUtf8("""{"$tenant":["$roles"]}"""),
-                (TENANT_ID)       : "$tenant"])
+        def mc = request(path, method, [roles])
 
         then:
         mc.receivedResponse.code as Integer == respcode
@@ -120,15 +114,9 @@ class SimpleRBACMultitenantTest extends ReposeValveTest {
         "/path/to/space"     | "GET"    | "wsp"           | SC_FORBIDDEN
     }
 
-    @Unroll
     def "#method to #path results in #respcode"() {
         when:
-        MessageChain mc = deproxy.makeRequest(
-            url: "$reposeEndpoint$path",
-            method: method,
-            headers: [
-                (TENANT_ROLES_MAP): base64EncodeUtf8("""{"$tenant":["anything"]}"""),
-                (TENANT_ID)       : "$tenant"])
+        def mc = request(path, method, ['anything'])
 
         then:
         mc.receivedResponse.code as Integer == respcode
@@ -141,15 +129,9 @@ class SimpleRBACMultitenantTest extends ReposeValveTest {
         "/path/to/that" | "DELETE" | SC_FORBIDDEN
     }
 
-    @Unroll
     def "#method to #path with #roles will succeed with #relevantRoles"() {
         when:
-        MessageChain mc = deproxy.makeRequest(
-            url: "$reposeEndpoint$path",
-            method: method,
-            headers: [
-                (TENANT_ROLES_MAP): base64EncodeUtf8("""{"$tenant":[$roles]}"""),
-                (TENANT_ID)       : "$tenant"])
+        def mc = request(path, method, roles)
 
         then:
         mc.receivedResponse.code as Integer == SC_OK
@@ -162,23 +144,17 @@ class SimpleRBACMultitenantTest extends ReposeValveTest {
 
         where:
         path            | method   | roles                                 | relevantRoles
-        "/path/to/this" | "GET"    | """"roleX","super","none","admin" """ | ["super/{X-TENANT-ID}", "admin/{X-TENANT-ID}"]
-        "/path/to/this" | "PUT"    | """"roleX","super","none","admin" """ | ["super/{X-TENANT-ID}", "admin/{X-TENANT-ID}"]
-        "/path/to/this" | "POST"   | """"roleX","super","none","admin" """ | ["super/{X-TENANT-ID}"]
-        "/path/to/this" | "DELETE" | """"roleX","super","none","admin" """ | ["super/{X-TENANT-ID}"]
-        "/path/to/this" | "GET"    | """"roleX","user","none","admin" """  | ["admin/{X-TENANT-ID}", "user/{X-TENANT-ID}"]
-        "/path/to/this" | "PUT"    | """"roleX","user","none","admin" """  | ["admin/{X-TENANT-ID}"]
+        "/path/to/this" | "GET"    | ['roleX', 'super', 'none', 'admin'] | ["super/{X-TENANT-ID}", "admin/{X-TENANT-ID}"]
+        "/path/to/this" | "PUT"    | ['roleX', 'super', 'none', 'admin'] | ["super/{X-TENANT-ID}", "admin/{X-TENANT-ID}"]
+        "/path/to/this" | "POST"   | ['roleX', 'super', 'none', 'admin'] | ["super/{X-TENANT-ID}"]
+        "/path/to/this" | "DELETE" | ['roleX', 'super', 'none', 'admin'] | ["super/{X-TENANT-ID}"]
+        "/path/to/this" | "GET"    | ['roleX', 'user', 'none', 'admin']  | ["admin/{X-TENANT-ID}", "user/{X-TENANT-ID}"]
+        "/path/to/this" | "PUT"    | ['roleX', 'user', 'none', 'admin']  | ["admin/{X-TENANT-ID}"]
     }
 
-    @Unroll
-    def "#method to #path with #roles will fail with #relevantRoles"() {
+    def "#method to #path with #roles is forbidden"() {
         when:
-        MessageChain mc = deproxy.makeRequest(
-            url: reposeEndpoint + path,
-            method: method,
-            headers: [
-                (TENANT_ROLES_MAP): base64EncodeUtf8("""{"$tenant":["$roles"]}"""),
-                (TENANT_ID)       : "$tenant"])
+        def mc = request(path, method, roles)
 
         then:
         mc.receivedResponse.code as Integer == SC_FORBIDDEN
@@ -188,7 +164,7 @@ class SimpleRBACMultitenantTest extends ReposeValveTest {
 
         where:
         path            | method   | roles
-        "/path/to/this" | "POST"   | """"roleX","user","none","admin" """
-        "/path/to/this" | "DELETE" | """"roleX","user","none","admin" """
+        "/path/to/this" | "POST"   | ['roleX', 'user', 'none', 'admin']
+        "/path/to/this" | "DELETE" | ['roleX', 'user', 'none', 'admin']
     }
 }

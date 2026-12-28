@@ -19,75 +19,32 @@
  */
 package features.filters.apivalidator.absolutePaths
 
+import features.filters.apivalidator.WadlPathSpec
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeLogSearch
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
 
-import jakarta.servlet.http.HttpServletResponse
+import java.nio.file.Files
 
-/**
- * Created by jennyvo on 2/17/15.
- */
 @Tag("scaffold.category.XmlParsing")
-class ApiValidatorWadlAbsPathTest extends ReposeValveTest {
-
-    def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-    }
-
+class ApiValidatorWadlAbsPathTest extends WadlPathSpec {
     def setup() {
-        cleanLogDirectory()
-        reposeLogSearch = new ReposeLogSearch(logFile)
+        applyValidatorConfigs('wadlpath/good')
+        applyValidatorConfigs('absolutepathconfig')
     }
 
-    def cleanup() {
+    def "loads the relative WADL for the default validator"() {
+        given:
+        applyValidatorConfigs('absolutepathconfig/relatedconfig')
 
-        if (repose) {
-            repose.stop()
-        }
+        expect:
+        checkWadl(new File(configDirectory, 'generic_pass.wadl'), '404')
     }
 
-    def errorMessage = "WADL Processing Error:"
+    def "loads the absolute WADL from the configured subdirectory"() {
+        given:
+        def wadl = new File(configDirectory, 'relatedconfig/generic_pass.wadl')
+        Files.move(new File(configDirectory, 'generic_pass.wadl').toPath(), wadl.toPath())
 
-    def "when loading validators on startup, should also pass with related path config"() {
-
-        given: "repose is started using a non-uri path for the wadl, in this case the path generic_pass.wadl"
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/absolutepathconfig", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/absolutepathconfig/relatedconfig", params)
-        repose.start([waitOnJmxAfterStarting: false])
-        repose.waitForNon500FromUrl(reposeEndpoint)
-
-        when: "a request is made using the api validator"
-        def resp = deproxy.makeRequest([url: reposeEndpoint + "/test", method: "GET", headers: ['X-Roles': 'test_user']])
-        def List<String> wadlError;
-        wadlError = reposeLogSearch.searchByString(errorMessage)
-
-        then: "wadl error is thrown"
-        wadlError.size() == 0
-    }
-
-    def "when loading validators on startup, should work with absolute wadl path"() {
-
-        given: "repose is started using absolute path for the wadl, in this case the path to generic_pass.wadl"
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/apivalidator/absolutepathconfig", params)
-        repose.start([waitOnJmxAfterStarting: false])
-        repose.waitForNon500FromUrl(reposeEndpoint)
-
-        when: "a request is made using the api validator"
-        def resp = deproxy.makeRequest([url: reposeEndpoint + "/test", method: "GET", headers: ['X-Roles': 'test_user']])
-        def List<String> wadlError;
-        wadlError = reposeLogSearch.searchByString(errorMessage)
-
-        then: "request returns a 404 and and no error wadl error is thrown"
-        wadlError.size() == 0
-        resp.getReceivedResponse().code as Integer == HttpServletResponse.SC_NOT_FOUND
+        expect:
+        checkWadl(wadl, '404')
     }
 }

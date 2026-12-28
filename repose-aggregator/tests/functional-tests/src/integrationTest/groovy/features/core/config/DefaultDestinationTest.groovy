@@ -25,7 +25,6 @@ import org.openrepose.framework.test.ReposeValveTest
 import org.rackspace.deproxy.Deproxy
 import spock.lang.Unroll
 
-import static org.linkedin.groovy.util.concurrent.GroovyConcurrentUtils.waitForCondition
 import static org.openrepose.framework.test.ReposeLauncher.MAX_STARTUP_TIME
 
 @Tag("scaffold.category.Core")
@@ -74,12 +73,7 @@ class DefaultDestinationTest extends ReposeValveTest {
         repose.start(waitOnJmxAfterStarting: false)
 
         then: "error should be logged"
-        waitForCondition(repose.clock, "${MAX_STARTUP_TIME}s", "2s") {
-            new File(reposeLogSearch.logFileLocation).exists()
-        }
-        waitForCondition(repose.clock, "${MAX_STARTUP_TIME}s", "2s") {
-            reposeLogSearch.searchByString(errorMessage).size() != 0
-        }
+        reposeLogSearch.awaitByString(errorMessage, 1, MAX_STARTUP_TIME)
 
         when: "a request is made to Repose"
         deproxy.makeRequest(url: reposeEndpoint)

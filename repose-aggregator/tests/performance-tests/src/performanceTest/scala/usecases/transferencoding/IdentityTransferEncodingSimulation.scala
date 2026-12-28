@@ -35,20 +35,7 @@ class IdentityTransferEncodingSimulation extends AbstractReposeSimulation {
 
   final val BodySize: Int = 10485
 
-  // set up the warm up scenario
-  override val warmupScenario = scenario("Warmup")
-    .forever {
-      exec(postRequest)
-    }
-
-  // set up the main scenario
-  override val mainScenario = scenario("Identity Transfer Encoding Test")
-    .forever {
-      exec(postRequest)
-    }
-
-  // run the scenarios
-  runScenarios()
+  runScenarios("Identity Transfer Encoding Test")(_.forever(postRequest))
 
   // make a request with non-streamed content (using a known-size ByteArrayBody)
   def postRequest: HttpRequestBuilder = {

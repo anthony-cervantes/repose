@@ -132,4 +132,18 @@ class HealthCheckServiceImplTest {
     void shouldNotThrowErrorIfNoIssuesExist() {
         healthCheckServiceProxy.resolveIssue("notAnIssue")
     }
+
+    @Test
+    void deregisteringAnIssueOwnerDoesNotClearOtherOwners() {
+        def other = healthCheckService.register()
+        healthCheckServiceProxy.reportIssue('shared', h2Message, h2Severity)
+        other.reportIssue('shared', h3Message, h3Severity)
+        healthCheckServiceProxy.deregister()
+        assertFalse(healthCheckService.isHealthy())
+        other.resolveIssue('shared')
+        assertTrue(healthCheckService.isHealthy())
+        other.reportIssue('other', h2Message, h2Severity)
+        other.deregister()
+        assertTrue(healthCheckService.isHealthy())
+    }
 }

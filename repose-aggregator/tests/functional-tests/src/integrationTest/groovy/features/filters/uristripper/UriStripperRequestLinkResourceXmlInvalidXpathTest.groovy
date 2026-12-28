@@ -20,35 +20,10 @@
 package features.filters.uristripper
 
 import spock.lang.Tag
-import org.openrepose.framework.test.ReposeValveTest
-import org.rackspace.deproxy.Deproxy
-
-import jakarta.servlet.http.HttpServletResponse
 
 @Tag("scaffold.category.Filters")
-class UriStripperRequestLinkResourceXmlInvalidXpathTest extends ReposeValveTest {
-
+class UriStripperRequestLinkResourceXmlInvalidXpathTest extends InvalidXpathSpec {
     def setupSpec() {
-        deproxy = new Deproxy()
-        deproxy.addEndpoint(properties.targetPort)
-
-        def params = properties.getDefaultTemplateParams()
-        repose.configurationProvider.applyConfigs("common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/common", params)
-        repose.configurationProvider.applyConfigs("features/filters/uristripper/linkresource/request/xml/invalidxpath", params)
-        repose.start()
-    }
-
-    def "when an invalid XPath is configured, repose fails to start"() {
-        given:
-        def requestUrl = "/invalid-xpath/foo/27283/bar"
-
-        when:
-        def mc = deproxy.makeRequest(url: reposeEndpoint + requestUrl)
-
-        then:
-        mc.receivedResponse.code as Integer == HttpServletResponse.SC_SERVICE_UNAVAILABLE
-        reposeLogSearch.searchByString("Configuration update error. Reason: Failed to compile stylesheet").size() > 0
-        reposeLogSearch.searchByString("Filter has not yet initialized... Please check your configuration files and your artifacts directory").size() > 0
+        startUriStripper('linkresource/request/xml/invalidxpath', false)
     }
 }

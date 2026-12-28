@@ -23,7 +23,6 @@ import com.rackspace.com.papi.components.checker.util.HeaderUtil._
 
 import com.rackspace.com.papi.components.checker.util.TenantUtil._
 
-import scala.jdk.CollectionConverters._
 import scala.util.matching.Regex
 
 class HeaderSingle(id : String, label : String, val name : String, val value : Regex,

@@ -33,18 +33,15 @@ import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import io.lemonlabs.uri.encoding.PercentEncoder
 import com.rackspace.com.papi.components.checker.servlet.RequestAttributes._
 import com.rackspace.com.papi.components.checker.util.IdentityTransformPool._
-import com.rackspace.com.papi.components.checker.util.{DateUtils, HeaderMap, ObjectMapperPool}
-import com.rackspace.com.papi.components.checker.util.JSONConverter
+import com.rackspace.com.papi.components.checker.util.{DateUtils, HeaderMap, JSONConverter}
 import com.typesafe.scalalogging.LazyLogging
 import org.w3c.dom.Document
 import net.sf.saxon.om.Sequence
 import net.sf.saxon.s9api.XdmValue
 import net.sf.saxon.s9api.XdmMap
-import net.sf.saxon.Configuration
 
 import scala.jdk.CollectionConverters._
 import scala.collection.mutable.Stack
-
 
 object CheckerServletRequest {
   type MappedRoles = Map[String, List[String]]
@@ -85,17 +82,9 @@ class CheckerServletRequest(val request : HttpServletRequest) extends HttpServle
     }
   }
 
-  val URISegment : Array[String] = parsedRequestURI match {
-    case (Some(u), None) => u.getPath.split("/").filterNot(e => e == "")
-    case (None, Some(e)) => Array[String]()
-    case (Some(u), Some(e)) => val ru = request.getRequestURI
-                               logger.warn (s"Very strange, was simultaneously able to parse the request uri: '{$ru}' and also got a syntax error. Assuming a bad URI.")
-                               Array[String]()
-    case (None, None) => val ru = request.getRequestURI
-                         val e = new URISyntaxException(ru, s"Unable to parse URI, don't know why???")
-                         logger.error ("Very strange, unable to parse the URI, but didn't recieve a URISyntaxException, so I'm generating one anyway", e)
-                         Array[String]()
-  }
+  val URISegment: Array[String] = parsedRequestURI._1
+    .flatMap(uri => Option(uri.getPath))
+    .fold(Array.empty[String])(_.split("/").filter(_.nonEmpty))
 
   private var clearInput = false
 
@@ -103,9 +92,8 @@ class CheckerServletRequest(val request : HttpServletRequest) extends HttpServle
     clearInput = true
   }
 
-  def pathToSegment(uriLevel : Int) : String = {
-    "/" + URISegment.slice(0, uriLevel).reduceLeft( _ + "/" +_ )
-  }
+  def pathToSegment(uriLevel: Int): String =
+    if (uriLevel <= 0) "" else URISegment.iterator.take(uriLevel).mkString("/", "/", "")
 
   def mappedRoles : MappedRoles = {
     Option(request.getAttribute(MAP_ROLES).asInstanceOf[MappedRoles]) match {
@@ -152,7 +140,7 @@ class CheckerServletRequest(val request : HttpServletRequest) extends HttpServle
 
   def popRepresentation : Unit = {
     try {
-      repStack.pop match  {
+      repStack.pop() match {
         case xml   : ParsedXML  => parsedXML  = xml
         case json  : ParsedJSON => parsedJSON = json
         case ParsedNIL  => clearParsedRepresentation
@@ -285,21 +273,15 @@ class CheckerServletRequest(val request : HttpServletRequest) extends HttpServle
   }
 
   override def getHeaders(name: String): util.Enumeration[String] = {
-    // Note: We store a Scala set to prevent inconsistent unions (probably due to primaryHeaderNames
-    // being a Java Enumeration).
-    Option(super.getHeaders(name)) match {
-      case Some(originalHeaders) => (auxiliaryHeaders.get(name).getOrElse(List()) ++ originalHeaders.asScala.toList).toIterator.asJavaEnumeration
-      case None => null
-    }
+    Option(super.getHeaders(name)).map { original =>
+      (auxiliaryHeaders.getOrElse(name, Nil).iterator ++ original.asScala).asJavaEnumeration
+    }.orNull
   }
 
   override def getHeaderNames: util.Enumeration[String] = {
-//    Note: We store a Scala set to prevent inconsistent unions (probably due to primaryHeaderNames
-//            being a Java Enumeration).
-    Option(super.getHeaderNames) match {
-      case Some(originalHeaderNames) => (auxiliaryHeaders.keySet ++ originalHeaderNames.asScala.toList).toIterator.asJavaEnumeration
-      case None => null
-    }
+    Option(super.getHeaderNames).map { original =>
+      (auxiliaryHeaders.keySet ++ original.asScala).iterator.asJavaEnumeration
+    }.orNull
   }
 
   override def getIntHeader(name: String): Int = {
@@ -334,15 +316,10 @@ class CheckerServletRequest(val request : HttpServletRequest) extends HttpServle
         returnTransformer(transformer)
       }
     } else if (parsedJSON != null) {
-      var om : ObjectMapper = null
       try {
-        om = ObjectMapperPool.borrowParser
-        new ByteArrayServletInputStream(om.writeValueAsBytes(parsedJSON))
+        new ByteArrayServletInputStream(JSONConverter.writer.writeValueAsBytes(parsedJSON))
       } finally {
         clearParsedRepresentation
-        if (om != null) {
-          ObjectMapperPool.returnParser(om)
-        }
       }
     } else {
       super.getInputStream

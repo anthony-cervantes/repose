@@ -1,0 +1,15 @@
+{
+  "configuration": {
+    "monitorInterval": 1,
+    "appenders": {
+      "List": {"name": "@name@"}
+    },
+    "loggers": {
+      "root": {"level": "debug", "appender-ref": {"ref": "@name@"}},
+      "logger": {
+        "name": "org.openrepose.core.services.logging.LoggingServiceImplTest",
+        "level": "@level@"
+      }
+    }
+  }
+}

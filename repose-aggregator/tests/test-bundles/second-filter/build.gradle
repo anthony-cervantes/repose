@@ -1,9 +1,4 @@
 dependencies {
-    api "org.scala-lang:scala-library"
     compileOnly 'jakarta.servlet:jakarta.servlet-api'
     compileOnly 'jakarta.inject:jakarta.inject-api'
-}
-
-dependencyCheck {
-    skip = true
 }

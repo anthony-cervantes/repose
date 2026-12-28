@@ -19,6 +19,8 @@
  */
 package features.core.wrappers.response
 
+import org.apache.http.entity.ContentType
+import org.eclipse.jetty.http.HttpStatus
 import spock.lang.Tag
 import org.openrepose.commons.utils.servlet.http.ResponseMode
 import org.openrepose.framework.test.ReposeValveTest
@@ -204,7 +206,7 @@ class ResponseWrapperTest extends ReposeValveTest {
         reposeLogSearch.searchByString("Calls to .*addHeader.* after the response has been committed may be ignored -- the following header may not be modified: $REASON_HEADER_NAME: $REASON_MESSAGE").size() > 0
     }
 
-    def "the reason message is set on the response status line"() {
+    def "Jetty supplies the HTTP reason after a filter sends a custom error"() {
         given: "the first filter will call sendError on the response wrapper"
         def responseCode = 418
         def firstFilterTestCase = TC_SEND_ERROR_WITH_MESSAGE
@@ -227,11 +229,11 @@ class ResponseWrapperTest extends ReposeValveTest {
         and: "the response code is correctly set"
         messageChain.receivedResponse.code as Integer == responseCode
 
-        and: "the response received by the user should contain the message in the body"
-        messageChain.receivedResponse.message == REASON_MESSAGE
+        and: "the custom reason stays off the wire"
+        messageChain.receivedResponse.message == HttpStatus.getMessage(responseCode)
     }
 
-    def "the response body is empty when send error is called after the body is set and response messaging does not rewrite"() {
+    def "the response body is empty when sendError is called after the body is set"() {
         given: "a response code not handled by response messages"
         def responseCode = 418
 
@@ -289,8 +291,8 @@ class ResponseWrapperTest extends ReposeValveTest {
         and: "the response code is correctly set"
         messageChain.receivedResponse.code as Integer == responseCode
 
-        and: "the response received by the user should contain the message in the status line with the correct content type"
-        messageChain.receivedResponse.message == REASON_MESSAGE
+        and: "the container supplies the HTTP status text"
+        messageChain.receivedResponse.message == HttpStatus.getMessage(responseCode)
 
         where:
         [wrapperHeaderMode, wrapperBodyMode] <<
@@ -318,26 +320,24 @@ class ResponseWrapperTest extends ReposeValveTest {
         if (bodyMessage) {
             assert messageChain.receivedResponse.body as String == REASON_MESSAGE
             assert messageChain.receivedResponse.headers.contains(HttpHeaders.CONTENT_TYPE)
-            assert messageChain.receivedResponse.headers.getFirstValue(HttpHeaders.CONTENT_TYPE) == MediaType.TEXT_PLAIN
+            assert ContentType.parse(messageChain.receivedResponse.headers.getFirstValue(HttpHeaders.CONTENT_TYPE)).mimeType == MediaType.TEXT_PLAIN
         }
 
-        and: "the response received by the user should contain the message in the status line"
-        if (statusMessage) {
-            assert messageChain.receivedResponse.message == REASON_MESSAGE
-        }
+        and: "the container supplies the HTTP status text"
+        messageChain.receivedResponse.message == HttpStatus.getMessage(responseCode)
 
         where:
-        firstFilterTestCase                  | secondFilterTestCase              | responseCode || bodyMessage | statusMessage | testDescription
-        TC_SEND_ERROR_UNCOMMIT_SEND_ERROR    | TC_THROW_EXCEPTION                | 413          || false       | true          | "sendError, uncommit, sendError with another wrapper as the original wrapper"
-        TC_CALL_NEXT_FILTER                  | TC_SEND_ERROR_UNCOMMIT_SEND_ERROR | 413          || false       | true          | "sendError, uncommit, sendError with our wrapper as the original wrapper"
-        TC_SEND_ERROR_UNCOMMIT_SET_BODY      | TC_THROW_EXCEPTION                | 200          || true        | false         | "sendError, uncommit/resetError, set the body with another wrapper as the original wrapper"
-        TC_CALL_NEXT_FILTER                  | TC_SEND_ERROR_UNCOMMIT_SET_BODY   | 200          || true        | false         | "sendError, uncommit/resetError, set the body with our wrapper as the original wrapper"
-        TC_SET_BODY_SEND_ERROR               | TC_THROW_EXCEPTION                | 413          || false       | true          | "set the body then sendError with another wrapper as the original wrapper"
-        TC_CALL_NEXT_FILTER                  | TC_SET_BODY_SEND_ERROR            | 413          || false       | true          | "set the body then sendError with out wrapper as the original wrapper"
-        TC_SET_LARGE_BODY_SEND_ERROR         | TC_THROW_EXCEPTION                | 413          || false       | true          | "set a large body then sendError with another wrapper as the original wrapper"
-        TC_CALL_NEXT_FILTER                  | TC_SET_LARGE_BODY_SEND_ERROR      | 413          || false       | true          | "set a large body then sendError with out wrapper as the original wrapper"
-        TC_CALL_NEXT_FILTER_THEN_SEND_ERROR  | TC_SET_BODY                       | 413          || false       | true          | "call next filter, it sets the body, then the first filter calls sendError"
-        TC_OUTPUT_STREAM_SEND_ERROR          | TC_THROW_EXCEPTION                | 413          || false       | true          | "rewrap the response with a new output stream then sendError"
-        TC_OUTPUT_STREAM_SET_BODY_SEND_ERROR | TC_THROW_EXCEPTION                | 413          || false       | true          | "rewrap the response with a new output stream, set the body, then sendError"
+        firstFilterTestCase                  | secondFilterTestCase              | responseCode || bodyMessage | testDescription
+        TC_SEND_ERROR_UNCOMMIT_SEND_ERROR    | TC_THROW_EXCEPTION                | 413          || false       | "sendError, uncommit, sendError with another wrapper as the original wrapper"
+        TC_CALL_NEXT_FILTER                  | TC_SEND_ERROR_UNCOMMIT_SEND_ERROR | 413          || false       | "sendError, uncommit, sendError with our wrapper as the original wrapper"
+        TC_SEND_ERROR_UNCOMMIT_SET_BODY      | TC_THROW_EXCEPTION                | 200          || true        | "sendError, uncommit/resetError, set the body with another wrapper as the original wrapper"
+        TC_CALL_NEXT_FILTER                  | TC_SEND_ERROR_UNCOMMIT_SET_BODY   | 200          || true        | "sendError, uncommit/resetError, set the body with our wrapper as the original wrapper"
+        TC_SET_BODY_SEND_ERROR               | TC_THROW_EXCEPTION                | 413          || false       | "set the body then sendError with another wrapper as the original wrapper"
+        TC_CALL_NEXT_FILTER                  | TC_SET_BODY_SEND_ERROR            | 413          || false       | "set the body then sendError with out wrapper as the original wrapper"
+        TC_SET_LARGE_BODY_SEND_ERROR         | TC_THROW_EXCEPTION                | 413          || false       | "set a large body then sendError with another wrapper as the original wrapper"
+        TC_CALL_NEXT_FILTER                  | TC_SET_LARGE_BODY_SEND_ERROR      | 413          || false       | "set a large body then sendError with out wrapper as the original wrapper"
+        TC_CALL_NEXT_FILTER_THEN_SEND_ERROR  | TC_SET_BODY                       | 413          || false       | "call next filter, it sets the body, then the first filter calls sendError"
+        TC_OUTPUT_STREAM_SEND_ERROR          | TC_THROW_EXCEPTION                | 413          || false       | "rewrap the response with a new output stream then sendError"
+        TC_OUTPUT_STREAM_SET_BODY_SEND_ERROR | TC_THROW_EXCEPTION                | 413          || false       | "rewrap the response with a new output stream, set the body, then sendError"
     }
 }

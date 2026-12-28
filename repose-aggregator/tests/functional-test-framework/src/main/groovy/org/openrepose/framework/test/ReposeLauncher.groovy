@@ -19,14 +19,11 @@
  */
 package org.openrepose.framework.test
 
-import org.apache.http.client.ClientProtocolException
-import org.apache.http.client.HttpClient
-import org.apache.http.client.methods.HttpGet
 import org.apache.http.client.methods.RequestBuilder
-import org.apache.http.impl.client.DefaultHttpClient
 import org.apache.http.impl.client.HttpClients
 
-import static org.linkedin.groovy.util.concurrent.GroovyConcurrentUtils.waitForCondition
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 abstract class ReposeLauncher {
 
@@ -36,24 +33,22 @@ abstract class ReposeLauncher {
 
     abstract void stop()
 
-    abstract void enableDebug()
-
-    abstract boolean areAnyUp()
-
     boolean isUp() {
         this.process?.isAlive() ?: false
     }
 
-    /**
-     * This enables easier debugging from the actual code under test.
-     * This should call or fullfill all of the contracts performed by enableDebug().
-     * This will print the port number to connect the debugger to and suspend the VM until it is connected.
-     */
-    abstract void enableSuspend()
-
-    abstract void addToClassPath(String path)
-
     def static MAX_STARTUP_TIME = 120
+
+    static void awaitCondition(long timeoutSeconds, long intervalSeconds = 1, Closure<Boolean> ready) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+        while (!ready()) {
+            long remaining = deadline - System.nanoTime()
+            if (remaining <= 0) {
+                throw new TimeoutException("Repose did not become ready within ${timeoutSeconds}s")
+            }
+            TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.SECONDS.toNanos(intervalSeconds)))
+        }
+    }
 
     def waitForNon500FromUrl(url, int timeoutInSeconds = MAX_STARTUP_TIME, int intervalInSeconds = 2) {
 
@@ -68,13 +63,15 @@ abstract class ReposeLauncher {
     def waitForResponseCodeFromUrl(url, timeoutInSeconds, int intervalInSeconds, isResponseAcceptable) {
 
         print("\n\nWaiting for repose to start at ${url} \n\n")
-        waitForCondition(clock, "${timeoutInSeconds}s", "${intervalInSeconds}s") {
-            try {
-                print(".")
-                HttpClient client = HttpClients.custom().disableRedirectHandling().build()
-                isResponseAcceptable(client.execute(RequestBuilder.get(url).build()).statusLine.statusCode)
-            } catch (IOException ignored) {
-            } catch (ClientProtocolException ignored) {
+        HttpClients.custom().disableRedirectHandling().build().withCloseable { client ->
+            awaitCondition(timeoutInSeconds, intervalInSeconds) {
+                try {
+                    client.execute(RequestBuilder.get(url).build()).withCloseable { response ->
+                        isResponseAcceptable(response.statusLine.statusCode)
+                    }
+                } catch (IOException ignored) {
+                    false
+                }
             }
         }
         println()

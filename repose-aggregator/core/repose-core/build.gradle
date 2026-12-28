@@ -42,7 +42,6 @@ dependencies {
     api "org.apache.logging.log4j:log4j-iostreams"
     api "org.apache.logging.log4j:log4j-slf4j2-impl"
     api "org.apache.logging.log4j:log4j-jul"
-    api "org.scala-lang:scala-library"
     api "org.apache.httpcomponents:httpclient"
     api "org.apache.httpcomponents:httpcore"
     api "joda-time:joda-time"
@@ -63,25 +62,20 @@ dependencies {
 
     compileOnly "jakarta.servlet:jakarta.servlet-api"
 
-    testImplementation "junit:junit"
+    testImplementation libs.bundles.scalaTest
     testImplementation "org.hamcrest:hamcrest"
     testImplementation "org.apache.groovy:groovy-all"
-    testImplementation "org.scalatest:scalatest_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:junit-4-13_$scalaMajDotMin"
-    testImplementation "org.scalatestplus:mockito-5-23_$scalaMajDotMin"
-    testImplementation "org.mockito:mockito-core"
-    testImplementation "org.apache.logging.log4j:log4j-core-test"
+    testImplementation("org.apache.logging.log4j:log4j-core-test") { transitive = false }
     testImplementation "org.springframework:spring-test"
     testImplementation "org.spockframework:spock-core"
     testImplementation "org.jetbrains:annotations"
     testImplementation "io.opentracing:opentracing-mock"
     testImplementation project(":repose-aggregator:commons:commons-test")
 
-    testEar project(path: ":repose-aggregator:tests:test-bundles:core-test-filter-bundle", configuration: "archives")
-    testEar project(path: ":repose-aggregator:tests:test-bundles:busted-application-name-ear", configuration: "archives")
-    testEar project(path: ":repose-aggregator:tests:test-bundles:busted-web-fragment-ear", configuration: "archives")
-    testEar project(path: ":repose-aggregator:tests:test-bundles:second-filter-bundle", configuration: "archives")
-
+    testEar project(path: ":repose-aggregator:tests:test-bundles:core-test-filter-bundle", configuration: "earElements")
+    testEar project(path: ":repose-aggregator:tests:test-bundles:busted-application-name-ear", configuration: "earElements")
+    testEar project(path: ":repose-aggregator:tests:test-bundles:busted-web-fragment-ear", configuration: "earElements")
+    testEar project(path: ":repose-aggregator:tests:test-bundles:second-filter-bundle", configuration: "earElements")
 }
 
 sourceSets.main.scala.srcDir "src/main/java"
@@ -91,59 +85,32 @@ sourceSets.test.java.srcDirs = []
 
 compileTestGroovy.dependsOn compileTestScala
 
-task copyEars() {
-    description "Copies over ears needed for tests"
-    dependsOn(":repose-aggregator:tests:test-bundles:core-test-filter-bundle:ear",
-              ":repose-aggregator:tests:test-bundles:busted-application-name-ear:ear",
-              ":repose-aggregator:tests:test-bundles:busted-web-fragment-ear:ear",
-              ":repose-aggregator:tests:test-bundles:second-filter-bundle:ear")
-    ext.outputDir = "$buildDir/earFiles/"
-    inputs.files(configurations.testEar)
-    outputs.dir outputDir
-
-    doLast {
-        file(outputDir).mkdirs()
-        copy {
-            from configurations.testEar.files
-            into outputDir
-        }
-    }
+def earDirectory = layout.buildDirectory.dir('earFiles')
+def copyEars = tasks.register('copyEars', Sync) {
+    from configurations.testEar
+    into earDirectory
 }
 
-test.dependsOn copyEars
-
 test {
+    dependsOn copyEars
     systemProperty 'repose.expectedVersion', version.toString()
 }
 
 processResources {
-    inputs.property('reposeVersion', version.toString())
-    inputs.property('reposeVersionName', reposeCodename)
-    expand(reposeVersion: version, reposeVersionName: reposeCodename)
+    def tokens = [reposeVersion: version.toString(), reposeVersionName: 'Falco']
+    inputs.properties(tokens)
+    expand(tokens)
 }
-
 
 processTestResources {
-    inputs.property('earDirectory', copyEars.outputDir.toString())
-    inputs.property('earVersion', version.toString())
-    expand(earDirectory: copyEars.outputDir, earVersion: version)
+    def tokens = [earDirectory: earDirectory.get().asFile.path, earVersion: version.toString()]
+    inputs.properties(tokens)
+    expand(tokens)
 }
-
 
 license {
-    excludes(["**/log4j2.component.properties", "**/test.properties", "**/log4j2-List2.json", "**/log4j2-List1.yaml",
-              "**/log4j2-List1.json", "**/log4j2-List2.yaml"])
+    excludes(["**/log4j2.component.properties", "**/test.properties",
+              "**/LoggingServiceImplTest/log4j2-template.json", "**/LoggingServiceImplTest/log4j2-template.yaml"])
 }
 
-jacocoTestCoverageVerification {
-    violationRules {
-        rules.forEach { rule ->
-            rule.limits.forEach { limit ->
-                if (limit.counter == 'INSTRUCTION' && limit.value == 'COVEREDRATIO') {
-                    // todo: set to the current coverage -- need more coverage, but we don't want the build to fail for the baseline
-                    limit.minimum = 0.49
-                }
-            }
-        }
-    }
-}
+ext.jacocoMinimum = 0.49

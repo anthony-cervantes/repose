@@ -31,7 +31,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Paths;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -165,7 +165,7 @@ public class ValidatorConfigurator {
         }
 
         if (StringUtils.isNotBlank(validatorItem.getDotOutput())) {
-            final String dotPath = StringUriUtilities.formatUri(getPath(validatorItem.getDotOutput(), configRoot));
+            final String dotPath = StringUriUtilities.formatUri(resolveFile(validatorItem.getDotOutput(), configRoot).getAbsolutePath());
             File out = new File(dotPath);
             try {
                 if (out.exists() && out.canWrite() || !out.exists() && out.createNewFile()) {
@@ -180,22 +180,14 @@ public class ValidatorConfigurator {
         return new DispatchResultHandler(scala.jdk.javaapi.CollectionConverters.asScala(handlers).toList());
     }
 
-    private String getPath(String path, String configRoot) {
+    private static File resolveFile(String path, String configRoot) {
         File file = new File(path);
-
-        if (!file.isAbsolute()) {
-            file = new File(configRoot, path);
-        }
-
-        return file.getAbsolutePath();
+        return file.isAbsolute() ? file : new File(configRoot, path);
     }
 
-    private String getWadlPath(String uri, String configRoot) {
-        //If the wadl path is already absolute, just return that rather than prepending the config root
-        if (Paths.get(uri).isAbsolute()) {
-            return new File(uri).toString();
-        } else {
-            return new File(configRoot, uri).toURI().toString();
-        }
+    private static String getWadlPath(String location, String configRoot) {
+        // The checker and the configuration watcher must refer to the same file.
+        File file = location.startsWith("file:") ? new File(URI.create(location)) : resolveFile(location, configRoot);
+        return file.toURI().toString();
     }
 }

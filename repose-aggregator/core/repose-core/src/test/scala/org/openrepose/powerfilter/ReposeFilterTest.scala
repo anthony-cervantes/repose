@@ -36,7 +36,7 @@ import org.apache.logging.log4j.core.LoggerContext
 import org.apache.logging.log4j.core.test.appender.ListAppender
 import org.junit.Assert.assertTrue
 import org.junit.runner.RunWith
-import org.mockito.ArgumentMatchers.{any, anyBoolean, anyString, contains}
+import org.mockito.ArgumentMatchers.{any, anyString, contains}
 import org.mockito.Mockito._
 import org.openrepose.commons.test.MockitoAnswers
 import org.openrepose.commons.utils.http.CommonHttpHeader.TRACE_GUID
@@ -182,6 +182,31 @@ class ReposeFilterTest extends FunSpec
       verify(mockFilter).doFilter(any(classOf[HttpServletRequest]), any(classOf[HttpServletResponse]), any(classOf[FilterChain]))
     }
 
+    it("should release the chain and clear tracing data if reading the request fails") {
+      request = new MockHttpServletRequest(HttpGet.METHOD_NAME, "/") {
+        override def getInputStream: jakarta.servlet.ServletInputStream = throw new java.io.IOException("disconnected")
+      }
+      request.addHeader(TRACE_REQUEST, "true")
+
+      intercept[java.io.IOException](filter.doFilter(request, response, filterChain))
+
+      verify(filterContextList).close()
+      MDC.get(TRACE_REQUEST) shouldBe null
+    }
+
+    it("should release the chain and finish tracing if response finalization fails") {
+      val filterScope = mock[Scope]
+      when(tracer.activateSpan(span)).thenReturn(scope, filterScope)
+      when(responseHeaderService.setVia(any[HttpServletRequest], any[HttpServletResponse])).thenThrow(new IllegalStateException("failed"))
+
+      intercept[IllegalStateException](filter.doFilter(request, response, filterChain))
+
+      verify(filterContextList).close()
+      verify(scope).close()
+      verify(filterScope).close()
+      MDC.get(TRACING_KEY) shouldBe null
+    }
+
     it("should start a span") {
       filter.doFilter(request, response, filterChain)
 
@@ -189,7 +214,7 @@ class ReposeFilterTest extends FunSpec
     }
 
     it("should start a span even with an empty filter list") {
-      filterContextList = new FilterContextList(mock[FilterContextRegistrar], List.empty[FilterContext], None)
+      when(reposeFilterLoader.getFilterContextList).thenReturn(Some(new FilterContextList(mock[FilterContextRegistrar], Nil, None)))
 
       filter.doFilter(request, response, filterChain)
 
@@ -203,7 +228,7 @@ class ReposeFilterTest extends FunSpec
     }
 
     it("should close the span even with an empty filter list") {
-      filterContextList = new FilterContextList(mock[FilterContextRegistrar], List.empty[FilterContext], None)
+      when(reposeFilterLoader.getFilterContextList).thenReturn(Some(new FilterContextList(mock[FilterContextRegistrar], Nil, None)))
 
       filter.doFilter(request, response, filterChain)
 
@@ -254,6 +279,8 @@ class ReposeFilterTest extends FunSpec
     }
 
     it("should return Bad Gateway (502) and rethrow the throwable") {
+      val filterScope = mock[Scope]
+      when(tracer.activateSpan(span)).thenReturn(scope, filterScope)
       when(mockFilter.doFilter(any[HttpServletRequest], any[HttpServletResponse], any[FilterChain])).thenAnswer(answer({ _ =>
         throw new Throwable("abc")
       }))
@@ -265,6 +292,8 @@ class ReposeFilterTest extends FunSpec
       val messageList = listAppender.getEvents.asScala.map(_.getMessage.getFormattedMessage)
       messageList.filter(_.contains("Error encountered while processing filter chain.")) should have length 1
       response.getStatus shouldBe SC_BAD_GATEWAY
+      verify(filterScope).close()
+      verify(scope).close()
     }
 
     it("should verify TRACE_REQUEST was not put in the MDC") {

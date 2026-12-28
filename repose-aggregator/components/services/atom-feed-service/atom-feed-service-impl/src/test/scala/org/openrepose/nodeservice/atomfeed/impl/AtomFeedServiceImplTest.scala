@@ -20,142 +20,135 @@
 package org.openrepose.nodeservice.atomfeed.impl
 
 import java.net.URL
-import org.scalatest.funspec.{AnyFunSpecLike => FunSpecLike}
-import org.scalatest.matchers.should.Matchers
 
-import org.apache.pekko.actor.ActorSystem
-import org.apache.pekko.testkit.{TestKit, TestProbe}
 import io.opentracing.Tracer
 import org.apache.logging.log4j.LogManager
 import org.apache.logging.log4j.core.LoggerContext
 import org.apache.logging.log4j.core.test.appender.ListAppender
+import org.apache.pekko.actor.ActorSystem
+import org.apache.pekko.testkit.TestKit
 import org.junit.runner.RunWith
+import org.mockito.ArgumentCaptor
 import org.mockito.ArgumentMatchers.{eq => isEq, _}
-import org.mockito.Mockito.{verify, when}
+import org.mockito.Mockito.{reset, verify}
 import org.openrepose.commons.config.manager.UpdateListener
 import org.openrepose.core.services.config.ConfigurationService
 import org.openrepose.core.services.httpclient.HttpClientService
-import org.openrepose.core.systemmodel.config._
-import org.openrepose.docs.repose.atom_feed_service.v1.{AtomFeedServiceConfigType, OpenStackIdentityV2AuthenticationType}
-import org.openrepose.nodeservice.atomfeed.impl.actors.NotifierManager.RemoveNotifier
-import org.openrepose.nodeservice.atomfeed.AtomFeedListener
+import org.openrepose.core.systemmodel.config.SystemModel
+import org.openrepose.docs.repose.atom_feed_service.v1.{AtomFeedConfigType, AtomFeedServiceConfigType}
+import org.openrepose.nodeservice.atomfeed.LifecycleEvents.{FEED_CREATED, FEED_DESTROYED, LISTENER_REGISTERED, LISTENER_UNREGISTERED}
+import org.scalatest.funspec.AnyFunSpecLike
+import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.junit.JUnitRunner
 import org.scalatestplus.mockito.MockitoSugar
-import org.scalatest.{BeforeAndAfterEach}
-import org.springframework.beans.factory.config.AutowireCapableBeanFactory
-import org.springframework.context.ApplicationContext
-import org.springframework.test.util.ReflectionTestUtils
 
+import scala.concurrent.duration._
 import scala.jdk.CollectionConverters._
 
 @RunWith(classOf[JUnitRunner])
-class AtomFeedServiceImplTest
-  extends TestKit(ActorSystem()) with FunSpecLike with Matchers with MockitoSugar with BeforeAndAfterEach {
+class AtomFeedServiceImplTest extends TestKit(ActorSystem("TestAtomFeedService")) with AnyFunSpecLike with Matchers with MockitoSugar with AtomFeedTestKit {
+  private val ctx = LogManager.getContext(false).asInstanceOf[LoggerContext]
+  private val appender = ctx.getConfiguration.getAppender("serviceList").asInstanceOf[ListAppender]
+  private val config = mock[ConfigurationService]
 
-  val ctx = LogManager.getContext(false).asInstanceOf[LoggerContext]
-  val serviceListAppender = ctx.getConfiguration.getAppender("serviceList").asInstanceOf[ListAppender]
-
-  var mockConfigService: ConfigurationService = _
-  var mockHttpClientService: HttpClientService = _
-  var mockTracer: Tracer = _
-  var mockAppContext: ApplicationContext = _
-  var mockBeanFactory: AutowireCapableBeanFactory = _
-
-  override def beforeEach() = {
-    mockConfigService = mock[ConfigurationService]
-    mockHttpClientService = mock[HttpClientService]
-    mockAppContext = mock[ApplicationContext]
-    mockTracer = mock[Tracer]
-    mockBeanFactory = mock[AutowireCapableBeanFactory]
-
-    when(mockAppContext.getAutowireCapableBeanFactory).thenReturn(mockBeanFactory)
-
-    serviceListAppender.clear()
+  private def withService(check: AtomFeedServiceImpl => Unit): Unit = {
+    reset(config)
+    appender.clear()
+    val service = new AtomFeedServiceImpl("1.0", "nodeId", mock[HttpClientService], config, mock[Tracer])
+    try check(service)
+    finally service.destroy()
   }
+
+  private def logged(message: String): Boolean =
+    appender.getEvents.asScala.exists(_.getMessage.getFormattedMessage.contains(message))
 
   describe("init") {
     it("should register configuration listeners") {
-      val atomFeedService = new AtomFeedServiceImpl("1.0", "", mockHttpClientService, mockConfigService, mockAppContext, mockTracer)
-
-      atomFeedService.init()
-
-      verify(mockConfigService).subscribeTo(
-        isEq("system-model.cfg.xml"),
-        any[UpdateListener[SystemModel]](),
-        isA(classOf[Class[SystemModel]])
-      )
-      verify(mockConfigService).subscribeTo(
-        isEq("atom-feed-service.cfg.xml"),
-        any[URL](),
-        isA(classOf[UpdateListener[AtomFeedServiceConfigType]]),
-        isA(classOf[Class[AtomFeedServiceConfigType]])
-      )
+      withService(_.init())
+      verify(config).subscribeTo(isEq("system-model.cfg.xml"), any[UpdateListener[SystemModel]](), isA(classOf[Class[SystemModel]]))
+      verify(config).subscribeTo(isEq("atom-feed-service.cfg.xml"), any[URL](),
+        isA(classOf[UpdateListener[AtomFeedServiceConfigType]]), isA(classOf[Class[AtomFeedServiceConfigType]]))
     }
   }
 
   describe("destroy") {
     it("should unregister configuration listeners") {
-      val atomFeedService = new AtomFeedServiceImpl("1.0", "", mockHttpClientService, mockConfigService, mockAppContext, mockTracer)
-
-      atomFeedService.destroy()
-
-      verify(mockConfigService).unsubscribeFrom(isEq("atom-feed-service.cfg.xml"), isA(classOf[UpdateListener[_]]))
-      verify(mockConfigService).unsubscribeFrom(isEq("system-model.cfg.xml"), isA(classOf[UpdateListener[_]]))
+      withService(_.init())
+      verify(config).unsubscribeFrom(isEq("atom-feed-service.cfg.xml"), isA(classOf[UpdateListener[_]]))
+      verify(config).unsubscribeFrom(isEq("system-model.cfg.xml"), isA(classOf[UpdateListener[_]]))
     }
   }
 
   describe("registerListener") {
     it("should register a notifier with a notifier manager") {
-      val atomFeedService = new AtomFeedServiceImpl("1.0", "nodeId", mockHttpClientService, mockConfigService, mockAppContext, mockTracer)
+      withService { service =>
+        val first = new Listener
+        val second = new Listener
+        val firstId = service.registerListener("feedId", first)
+        val secondId = service.registerListener("feedIdTwo", second)
+        firstId should not be empty
+        secondId should not be empty
+        firstId should not equal secondId
+        first.events.expectMsg(LISTENER_REGISTERED)
+        second.events.expectMsg(LISTENER_REGISTERED)
+      }
+    }
+  }
 
-      val listenerIdOne = atomFeedService.registerListener("feedId", mock[AtomFeedListener])
-      val listenerIdTwo = atomFeedService.registerListener("feedIdTwo", mock[AtomFeedListener])
+  describe("configuration updates") {
+    it("keeps unchanged readers and reconnects listeners when their feed returns") {
+      withService { service =>
+        service.init()
+        val updates = ArgumentCaptor.forClass(classOf[UpdateListener[AtomFeedServiceConfigType]])
+        verify(config).subscribeTo(isEq("atom-feed-service.cfg.xml"), any[URL](),
+          updates.capture(), isEq(classOf[AtomFeedServiceConfigType]))
+        val listener = new Listener
+        val id = service.registerListener("updates", listener)
+        listener.events.expectMsg(LISTENER_REGISTERED)
 
-      listenerIdOne shouldBe a[String]
-      listenerIdTwo shouldBe a[String]
-      listenerIdOne should not equal listenerIdTwo
+        def configFor(feedId: String) = {
+          val feed = new AtomFeedConfigType()
+          feed.setId(feedId)
+          feed.setUri("http://localhost/feed")
+          val result = new AtomFeedServiceConfigType()
+          result.getFeed.add(feed)
+          result
+        }
+
+        val callback = updates.getValue
+        callback.configurationUpdated(configFor("updates"))
+        listener.events.expectMsg(10.seconds, FEED_CREATED)
+        callback.configurationUpdated(configFor("updates"))
+        listener.events.expectNoMessage()
+        callback.configurationUpdated(configFor("other"))
+        listener.events.expectMsg(10.seconds, FEED_DESTROYED)
+        callback.configurationUpdated(configFor("updates"))
+        listener.events.expectMsg(10.seconds, FEED_CREATED)
+
+        service.unregisterListener(id)
+        listener.events.expectMsg(LISTENER_UNREGISTERED)
+      }
     }
   }
 
   describe("unregisterListener") {
-    it(s"should unregister a listener when passed a valid listener ID") {
-      val atomFeedService = new AtomFeedServiceImpl("1.0", "nodeId", mockHttpClientService, mockConfigService, mockAppContext, mockTracer)
-
-      val listenerId = "test-listener-id"
-      val notifierManagerProbe = TestProbe()
-      val preListenerNotifierManagers = Map(listenerId -> notifierManagerProbe.ref)
-      ReflectionTestUtils.setField(atomFeedService, "listenerNotifierManagers", preListenerNotifierManagers)
-
-      atomFeedService.unregisterListener(listenerId)
-
-      val postListenerNotifierManagers = ReflectionTestUtils.getField(atomFeedService, "listenerNotifierManagers").asInstanceOf[Map[_, _]]
-
-      notifierManagerProbe.expectMsg(RemoveNotifier(listenerId))
-      postListenerNotifierManagers shouldBe empty
+    it("should unregister a listener when passed a valid listener ID") {
+      withService { service =>
+        val listener = new Listener
+        val id = service.registerListener("feedId", listener)
+        listener.events.expectMsg(LISTENER_REGISTERED)
+        service.unregisterListener(id)
+        listener.events.expectMsg(LISTENER_UNREGISTERED)
+        logged(s"Listener not registered: $id") shouldBe false
+        service.unregisterListener(id)
+        logged(s"Listener not registered: $id") shouldBe true
+      }
     }
 
     it("should report if a listener ID is not registered") {
-      val atomFeedService = new AtomFeedServiceImpl("1.0", "nodeId", mockHttpClientService, mockConfigService, mockAppContext, mockTracer)
-
-      atomFeedService.unregisterListener("notRegisteredFeedId")
-
-      serviceListAppender.getEvents.asScala.exists(_.getMessage.getFormattedMessage.contains("Attempting to unregister")) shouldBe true
-      serviceListAppender.getEvents.asScala.exists(_.getMessage.getFormattedMessage.contains("not registered")) shouldBe true
+      withService(_.unregisterListener("notRegisteredFeedId"))
+      logged("Attempting to unregister") shouldBe true
+      logged("Listener not registered: notRegisteredFeedId") shouldBe true
     }
-  }
-
-  def getSystemModelWithService: SystemModel = {
-    val systemModel = new SystemModel()
-    val nodes = new NodeList()
-    val node = new Node()
-    val services = new ServicesList()
-    val service = new Service()
-    node.setId("nodeId")
-    nodes.getNode.add(node)
-    service.setName(AtomFeedServiceImpl.ServiceName)
-    services.getService.add(service)
-    systemModel.setServices(services)
-    systemModel.setNodes(nodes)
-    systemModel
   }
 }
