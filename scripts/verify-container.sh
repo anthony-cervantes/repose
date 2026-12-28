@@ -16,6 +16,7 @@ trap cleanup EXIT
 docker run --rm --entrypoint /bin/sh "$image" -exc '
     test "$(id -un)" = repose
     test ! -w /usr/share/repose
+    test -x /usr/share/repose/filters
     test ! -w /usr/share/repose/filters
     test -r /usr/share/repose/repose.jar
     test ! -w /usr/share/repose/repose.jar
