@@ -6,9 +6,10 @@ dependencies {
     // Only Jython requires engine-specific initialization in the filter.
     implementation "org.python:jython-standalone"
     runtimeOnly("org.apache.groovy:groovy-all") {
-        // Keep the scripting libraries, but omit the IDE, CLI and test tools.
+        // Keep the existing Ivy engine. Groovy 6 also bundles an optional Maven resolver.
         ['groovy-ant', 'groovy-cli-picocli', 'groovy-console', 'groovy-docgenerator',
-         'groovy-groovydoc', 'groovy-groovysh', 'groovy-swing', 'groovy-test', 'groovy-test-junit5'].each {
+         'groovy-grape-maven', 'groovy-groovydoc', 'groovy-groovysh', 'groovy-swing',
+         'groovy-test', 'groovy-test-junit5', 'groovy-test-junit6'].each {
             exclude group: 'org.apache.groovy', module: it
         }
     }

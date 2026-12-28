@@ -61,7 +61,7 @@ class StageContainerTest(unittest.TestCase):
         archive = self.artifacts / f"filter-bundle/build/distributions/filter-bundle-{self.version}.ear"
         for library in (
             "repose-core-10.1.2", "jetty-server-12", "scala-library-3.10.1",
-            "scala3-library_3-3.10.1", "junit-jupiter-6", "groovy-test-5",
+            "scala3-library_3-3.10.1", "junit-jupiter-6", "groovy-test-5", "groovy-test-junit6-6.0.2",
         ):
             with self.subTest(library=library):
                 with ZipFile(archive, "w") as ear:
