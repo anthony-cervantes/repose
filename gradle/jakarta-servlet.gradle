@@ -76,7 +76,7 @@ abstract class JakartaServletTransform implements TransformAction<ServletTransfo
 }
 
 // Deproxy 0.21 was compiled with Groovy 2's superclass-based super-call
-// convention. Groovy 5 expects the class containing that call as its sender.
+// convention. Groovy 5 and 6 expect the class containing that call as its sender.
 class LegacyGroovySuperVisitor extends ClassVisitor {
     private final String className
 
