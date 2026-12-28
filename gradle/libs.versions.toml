@@ -40,7 +40,7 @@ com-typesafe-config = { module = "com.typesafe:config", version = "1.4.10" }
 org-apache-pekko-pekko-actor-3 = { module = "org.apache.pekko:pekko-actor_3", version.ref = "pekkoVersion" }
 org-apache-pekko-pekko-testkit-3 = { module = "org.apache.pekko:pekko-testkit_3", version.ref = "pekkoVersion" }
 org-playframework-play-json-3 = { module = "org.playframework:play-json_3", version = "3.0.6" }
-com-typesafe-scala-logging-scala-logging-3 = { module = "com.typesafe.scala-logging:scala-logging_3", version = "3.9.6" }
+com-typesafe-scala-logging-scala-logging-3 = { module = "com.typesafe.scala-logging:scala-logging_3", version = "4.0.0" }
 com-jayway-jsonpath-json-path = { module = "com.jayway.jsonpath:json-path", version = "3.0.0" }
 # Forces the version used by jaeger
 com-squareup-okhttp3-okhttp = { module = "com.squareup.okhttp3:okhttp", version = "5.5.1" }
